@@ -86,8 +86,10 @@ ifdef KERNEL_PACK
 iso extra:
 	@echo "$(TARGET) does not support $@ (kernel pack and host helpers only)" >&2; exit 2
 else
+# Prevent CLI MODEL=<file.gguf> from leaking via MAKEFLAGS/env into baremetal/Makefile's .asmbin MODEL.
+iso: MAKEOVERRIDES := $(filter-out MODEL=%,$(MAKEOVERRIDES))
 iso:
-	$(MAKE) -C baremetal iso TARGET=$(TARGET) GGUF="$(MODEL)" $(if $(OUT),ISO_OUT="$(OUT)",)
+	env -u MODEL $(MAKE) -C baremetal iso TARGET=$(TARGET) GGUF="$(MODEL)" $(if $(OUT),ISO_OUT="$(OUT)",)
 
 extra: engine
 	$(MAKE) -C $(KERNELS)/dense/q4k SASS_DEFINES="$(SASS_DEFINES)"
