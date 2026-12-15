@@ -1090,6 +1090,14 @@ xk_hid_to_key:
     je .k_dn
     cmp bl,0x52                         ; Up Arrow
     je .k_up
+    cmp bl,0x4b                         ; Page Up
+    je .k_pgup
+    cmp bl,0x4e                         ; Page Down
+    je .k_pgdn
+    cmp bl,0x4a                         ; Home
+    je .k_home
+    cmp bl,0x4d                         ; End
+    je .k_end
     ; Ctrl+W (HID 0x1a = 'w')
     test byte [xhci_mods],0x11          ; LCtrl or RCtrl
     jz .printable
@@ -1133,6 +1141,18 @@ xk_hid_to_key:
            pop rbx
            ret
 .k_rt:     mov eax,0x84
+           pop rbx
+           ret
+.k_pgup:   mov eax,0x85
+           pop rbx
+           ret
+.k_pgdn:   mov eax,0x86
+           pop rbx
+           ret
+.k_home:   mov eax,0x87
+           pop rbx
+           ret
+.k_end:    mov eax,0x88
            pop rbx
            ret
 .k_f1:     mov eax,0x91

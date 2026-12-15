@@ -655,6 +655,10 @@ read_key_dual:
 .vt_ss3:
     call com1_read_timeout
     jnc .ret_esc
+    cmp al,'H'
+    je .ret_home
+    cmp al,'F'
+    je .ret_end
     cmp al,'P'
     je .ret_f1
     cmp al,'Q'
@@ -673,11 +677,23 @@ read_key_dual:
     je .ret_rt
     cmp al,'D'
     je .ret_lt
+    cmp al,'H'
+    je .ret_home
+    cmp al,'F'
+    je .ret_end
+    cmp al,'5'                          ; \x1b[5~ Page Up
+    je .vt_tilde_pgup
+    cmp al,'6'                          ; \x1b[6~ Page Down
+    je .vt_tilde_pgdn
+    cmp al,'4'                          ; \x1b[4~ End
+    je .vt_tilde_end
     cmp al,'1'
     jne .poll
-    ; \x1b[11~ (F1), \x1b[12~ (F2), \x1b[13~ (F3)
+    ; \x1b[1~ (Home), \x1b[11~ (F1), \x1b[12~ (F2), \x1b[13~ (F3)
     call com1_read_timeout
     jnc .ret_esc
+    cmp al,'~'
+    je .ret_home
     mov bl,al
     call com1_read_timeout              ; consume trailing '~'
     cmp bl,'1'
@@ -758,6 +774,14 @@ read_key_dual:
     je .ret_lt
     cmp al,0x4d
     je .ret_rt
+    cmp al,0x49                         ; Page Up
+    je .ret_pgup
+    cmp al,0x51                         ; Page Down
+    je .ret_pgdn
+    cmp al,0x47                         ; Home
+    je .ret_home
+    cmp al,0x4f                         ; End
+    je .ret_end
     jmp .poll
 .sh_on:
     mov byte [ps2_shift],1
@@ -800,6 +824,24 @@ read_key_dual:
     jmp .done
 .ret_rt:
     mov al,0x84
+    jmp .done
+.vt_tilde_pgup:
+    call com1_read_timeout              ; consume '~'
+.ret_pgup:
+    mov al,0x85
+    jmp .done
+.vt_tilde_pgdn:
+    call com1_read_timeout
+.ret_pgdn:
+    mov al,0x86
+    jmp .done
+.ret_home:
+    mov al,0x87
+    jmp .done
+.vt_tilde_end:
+    call com1_read_timeout
+.ret_end:
+    mov al,0x88
     jmp .done
 .ret_f1:
     mov al,0x91

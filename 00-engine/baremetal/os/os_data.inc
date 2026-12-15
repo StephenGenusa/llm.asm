@@ -512,7 +512,7 @@ k_os_st_1:         db ' | fam=',0
 k_os_st_2:         db ' | ctx=',0
 k_os_st_3:         db ' | layers=',0
 k_os_st_4:         db ' | experts=',0
-k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(Chat) [live during gen!]',10
+k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
                    db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10,0
 
 k_os_c_reset:      db '/reset',0
@@ -529,6 +529,8 @@ k_os_c_tools:      db '/tools',0
 k_os_c_apps:       db '/apps',0
 k_os_c_hud:        db '/hud',0
 k_os_c_font:       db '/font',0
+k_wm_sb_a:         db '[history ',0
+k_wm_sb_b:         db '] PgUp PgDn Home End=live',0
 k_os_font_small:   db 'small',0
 k_os_font_medium:  db 'medium',0
 k_os_font_large:   db 'large',0

@@ -404,7 +404,13 @@ app_tmp_meta:       resb 64
 reserve_align 64
 %include "os/tiny_c_state.inc"
 reserve_align 4096
-chat_log_buf:       resb 16384 * 2
+chat_log_buf:       resb (1<<20) * 2      ; CHAT_LOG_CAP entries (os/wm_split.inc)
+chat_view_off:      resd 1                ; scrollback: 0 = live, nonzero = scrolled
+chat_sb_line:       resd 1                ; scratch for wm_chat_render_view / replay
+chat_sb_col:        resd 1
+chat_sb_saved:      resd 1                ; scratch: anchor captured flag
+chat_log_seq:       resq 1                ; monotonic count of chars pushed to chat_log_buf
+chat_view_anchor:   resq 1                ; seq of first char on top visible scrolled line
 reserve_align 4096
 web_ui_ram_buf:     resb 65536
 reserve_align 4096
