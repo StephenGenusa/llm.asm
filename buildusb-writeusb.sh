@@ -12,6 +12,8 @@
 #
 # Options:
 #   --target ad10x|ga10x   GPU family: ad10x = RTX 40xx (default), ga10x = RTX 30xx
+#   --no-log               don't save the boot log to NVRAM automatically
+#   --diag                 add the photographable bring-up dump (implies the log)
 #   --build-only           build the image, don't write it
 #   --yes                  don't ask for confirmation before writing
 #   --list                 list the model names and the USB disks, then exit
@@ -19,6 +21,7 @@
 # Examples:
 #   ./buildusb-writeusb.sh 9b              # Qwen3.5-9B Q8_0 to the only USB disk
 #   ./buildusb-writeusb.sh 2b sdb
+#   ./buildusb-writeusb.sh qwen4 --diag
 #   ./buildusb-writeusb.sh qwen4 --target ga10x --build-only
 #   ./buildusb-writeusb.sh qwen4,9b,0.8b   # three models, picked from a menu at boot
 set -euo pipefail
@@ -218,6 +221,8 @@ usage() {
     echo
     echo "${B}OPTIONS${N}"
     echo "  --target ad10x|ga10x   GPU: ${C}ad10x${N} = RTX 40xx (default), ${C}ga10x${N} = RTX 30xx"
+    echo "  --no-log               don't save the boot log to NVRAM (default: saved)"
+    echo "  --diag                 add the photographable bring-up dump"
     echo "  --build-only           build the image in scratch/usb/, don't write it"
     echo "  --yes                  skip the \"type the drive name\" confirmation"
     echo "  --list                 show only the models and drives"
@@ -225,6 +230,7 @@ usage() {
     echo "${B}EXAMPLES${N}"
     echo "  ./buildusb-writeusb.sh 9b                 ${D}# Qwen3.5-9B to the only USB drive${N}"
     echo "  ./buildusb-writeusb.sh 2b sdb             ${D}# Qwen3.5-2B to /dev/sdb${N}"
+    echo "  ./buildusb-writeusb.sh qwen4 --diag       ${D}# Qwen4 with the bring-up dump${N}"
     echo "  ./buildusb-writeusb.sh 4b --build-only    ${D}# just make the image${N}"
     echo "  ./buildusb-writeusb.sh qwen4,9b,0.8b      ${D}# several models, menu at boot (first = default)${N}"
 }
@@ -232,7 +238,7 @@ usage() {
 # ---------------------------------------------------------------------------
 # Arguments
 # ---------------------------------------------------------------------------
-TARGET=nvidia-ad10x; BUILD_ONLY=0; YES=0; MODEL_ARG=""; DRIVE=""
+TARGET=nvidia-ad10x; LOG=1; DIAG=""; BUILD_ONLY=0; YES=0; MODEL_ARG=""; DRIVE=""
 while (( $# )); do
     case "$1" in
         --target) shift; case "${1:-}" in
@@ -240,6 +246,8 @@ while (( $# )); do
                       ga10x|nvidia-ga10x|3090|30*) TARGET=nvidia-ga10x ;;
                       *) die "--target must be ad10x or ga10x" ;;
                   esac ;;
+        --no-log) LOG="" ;;
+        --diag) DIAG=1 ;;
         --build-only) BUILD_ONLY=1 ;;
         --yes|-y) YES=1 ;;
         --list|-l) list_all; exit 0 ;;
@@ -282,10 +290,11 @@ fi
 [[ -f $FIRMWARE ]] || die "GSP firmware not found: $FIRMWARE (set FIRMWARE=...)"
 [[ -f $TEST_MODEL ]] || die "build test model not found: $TEST_MODEL (set TEST_MODEL=...)"
 for n in "$REPO/.tools/nasm/bin" "$REPO/scratch/nasm/bin"; do [[ -x $n/nasm ]] && { export PATH="$n:$PATH"; break; }; done
-nasm -v 2>/dev/null | grep -qE 'version (2\.(1[6-9]|[2-9][0-9])|[3-9]\.)' || die "NASM 2.16+ needed"
+nasm -v 2>/dev/null | grep -qE 'version (2\.(1[6-9]|[2-9][0-9])|[3-9]\.)' || die "NASM 2.16+ needed (run scripts/get_nasm.sh)"
 
+flags=""; [[ -n $DIAG ]] && flags="-diag"; [[ -z $DIAG && -n $LOG ]] && flags="-log"
 mkdir -p "$OUT_DIR"
-IMG="$OUT_DIR/llm-asm-${TARGET#nvidia-}-$MODEL_TAG.img"
+IMG="$OUT_DIR/llm-asm-${TARGET#nvidia-}-$MODEL_TAG$flags.img"
 
 payload_sizes=()
 for _i in "${!GGUFS[@]}"; do
@@ -306,9 +315,11 @@ for _i in "${!GGUFS[@]}"; do
     info "        ${GGUFS[_i]}"
     [[ -n ${PLES[_i]} ]] && info "PLE:    ${PLES[_i]}"
 done
-info "Target: $TARGET"
+info "Target: $TARGET${DIAG:+ +diag}${LOG:+ +log}"
 
 mk=(make -s -C "$BM" TARGET="$TARGET" FIRMWARE="$FIRMWARE" GSP_FIRMWARE="$FIRMWARE" MODEL="$TEST_MODEL")
+[[ -n $DIAG ]] && mk+=(DIAG=1)
+[[ -n $LOG ]] && mk+=(LOG=1)
 info "Building the EFI loader and engine"
 "${mk[@]}" qwen35-efi
 info "Packing $IMG"
