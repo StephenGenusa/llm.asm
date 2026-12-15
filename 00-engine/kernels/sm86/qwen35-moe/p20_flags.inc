@@ -1,3 +1,9 @@
+; Decode attention switches to split-K stripes at this position. Shared by the Linux
+; engine (main.asm) and the bare-metal M5 blob (m5/bm_qwen35_main.asm), which use
+; different device files (host_device.asm, m5/m5_device.asm).
+%ifndef STRIPE_POSITION
+%define STRIPE_POSITION 512
+%endif
 ; P20 prefill bisect flags (SM120 builds; no effect on SM86 bytes). Each cut has its
 ; own -DNO_P20_* flag; these two drop groups of them:
 ;   -DNO_P20_IMMA_FUSE  NO_P20_AB_FUSE + NO_P20_SHARED_GU + NO_P20_IMMA_64X64

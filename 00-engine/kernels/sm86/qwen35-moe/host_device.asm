@@ -1,3 +1,8 @@
+; Decode attention switches to split-K stripes at this position (also in p20_flags.inc,
+; for builds such as the bare-metal M5 blob that use another device file).
+%ifndef STRIPE_POSITION
+%define STRIPE_POSITION 512
+%endif
 section .rodata
 bad_gpu: db 'GPU selection, initialization or VRAM allocation failed',10,0
 section .bss
@@ -469,7 +474,7 @@ run_decode_pool:
     push rbx
     push r12
     mov r12d,edi
-    cmp qword [position],1024
+    cmp qword [position],STRIPE_POSITION
     setae al
     cmp al,[dec_long]
     je .geometry_ready
