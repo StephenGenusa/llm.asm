@@ -4,12 +4,14 @@
 ; Linked at fixed VA 0x400000 alongside unmodified qwen35-moe kernels.o,
 ; math.o, and tokenizer.o. Pure model engine driver: parses GGUF (reading
 ; general.name & general.architecture dynamically), auto-sizes 64K FP16 KV,
-; uploads weights to RTX 3090 GDDR6X, populates BOOTX64.EFI's model-agnostic
+; uploads weights to GPU GDDR6X, populates BOOTX64.EFI's model-agnostic
 ; hal/llm_ops.inc vtable, and hands control to os_main_run!
 ; ============================================================================
 
 bits 64
 default rel
+
+%include "../gpu_strings.inc"   ; GPU_CARD etc., per TARGET_DEFINES
 
 %define CHUNK 512
 %define BAREMETAL_BRIDGE 1
@@ -864,9 +866,9 @@ k_tok_tr_close: db '</tool_response>'
 newline:        db 10,0
 k_bm_open:      db 'M3-Engine: Parsing GGUF v3 header in RAM...',10,0
 k_bm_init:      db 'M3-Engine: Building graph geometry & BPE tokenizer...',10,0
-k_bm_upload:    db 'M3-Engine: Uploading weights -> RTX 3090 GDDR6X via 0xC7B5 DMA...',10,0
+k_bm_upload:    db 'M3-Engine: Uploading weights -> ', GPU_CARD, ' GDDR6X via 0xC7B5 DMA...',10,0
 k_bm_alloc:     db 'M3-Engine: Packing IMMA Q8 views, DeltaNet/KV states & decode graph...',10,0
-k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL RTX 3090 (ZERO LINUX!) ***',10,0
+k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL ', GPU_CARD, ' (ZERO LINUX!) ***',10,0
 
 section .bss
 bm_env_ptr:     resq 1

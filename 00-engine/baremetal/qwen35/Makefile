@@ -5,6 +5,8 @@ BASE := ../../kernels/$(GPU_ISA)/dense
 HTTP := ../../runtime/http-server
 SHARED := ../../../shared
 BUILD := build
+# -DGPU_TARGET_* from ../Makefile: selects gpu_strings.inc names (RTX 3090 / RTX 4090).
+TARGET_DEFINES ?=
 ASM := nasm -Werror -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
 
 .PHONY: all clean
@@ -32,8 +34,14 @@ $(BUILD)/tokenizer.o: $(SHARED)/tokenizer.asm $(SHARED)/constants.inc Makefile |
 $(BUILD)/pretok.o: $(SHARED)/pretok.asm $(SHARED)/unicode.inc | $(BUILD)
 	(cd $(SHARED) && nasm -Werror -f elf64 -o $(CURDIR)/$@ pretok.asm)
 
-$(BUILD)/bm_qwen35_main.o: bm_qwen35_main.asm $(wildcard $(QWEN35)/host_*.asm $(QWEN35)/gguf_*.asm) | $(BUILD)
-	$(ASM) -o $@ $<
+# Rewritten only when TARGET_DEFINES change, so switching TARGET rebuilds the bridge.
+.PHONY: $(BUILD)/target.flags.force
+$(BUILD)/target.flags: $(BUILD)/target.flags.force | $(BUILD)
+	@printf '%s\n' '$(TARGET_DEFINES)' > $@.tmp
+	@cmp -s $@ $@.tmp 2>/dev/null && rm -f $@.tmp || mv -f $@.tmp $@
+
+$(BUILD)/bm_qwen35_main.o: bm_qwen35_main.asm ../gpu_strings.inc $(BUILD)/target.flags $(wildcard $(QWEN35)/host_*.asm $(QWEN35)/gguf_*.asm) | $(BUILD)
+	$(ASM) $(TARGET_DEFINES) -o $@ $<
 
 $(BUILD)/qwen35_bm.elf: bm_qwen35.ld $(BUILD)/bm_qwen35_main.o $(BUILD)/kernels.o $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
 	ld -static -nostdlib -z noexecstack -T bm_qwen35.ld -o $@ $(BUILD)/bm_qwen35_main.o $(BUILD)/kernels.o $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
