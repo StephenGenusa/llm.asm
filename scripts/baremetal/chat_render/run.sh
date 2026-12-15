@@ -29,7 +29,7 @@ awk 'NR > 1 && /^entry:/ {exit} NR > 1 {print}' "$B/loader.asm" > macros.inc
 printf 'font:\n%%include "font8x8.inc"\n' > fontdata.inc
 
 # Variables (zeroed 4 KiB) vs functions (return 0) for the auto-stubs.
-DATA=" fb stride width height fb_size cursor_x cursor_y background foreground scroll_top vp_x0 vp_x1 vp_y1 tui_active font_scale chat_font draw_enabled serial_present efi_conout_en chat_log_head chat_log_count chat_view_off chat_sb_line chat_sb_col wm_cur_ctag os_theme wm_focus agent_effort agent_tools_on q35_hud_metrics "
+DATA=" fb stride width height fb_size cursor_x cursor_y background foreground scroll_top vp_x0 vp_x1 vp_y1 tui_active font_scale chat_font draw_enabled serial_present efi_conout_en chat_log_head chat_log_count chat_view_off chat_sb_line chat_sb_col chat_sb_saved chat_log_seq chat_view_anchor wm_cur_ctag os_theme wm_focus agent_effort agent_tools_on q35_hud_metrics "
 : > stubs.inc
 for _ in $(seq 30); do
   if out=$(nasm -f elf64 -I"$B/" -I"$B/os/" harness.asm -o harness.o 2>&1); then break; fi
