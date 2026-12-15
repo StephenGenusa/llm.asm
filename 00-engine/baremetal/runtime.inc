@@ -286,6 +286,16 @@ build_tables:
     mov eax,[r12]
     test eax,eax
     jz .advance
+    cmp eax,11                          ; EfiMemoryMappedIO used by runtime services
+    jne .not_rt_mmio                    ; (e.g. SPI flash for SetVariable): identity UC
+    test byte [r12+39],0x80             ; EFI_MEMORY_RUNTIME (attribute bit 63)
+    jz .advance
+    mov rdi,[r12+8]
+    mov rsi,rdi
+    mov r8,[r12+24]
+    mov r9d,UC_BITS
+    jmp .map
+.not_rt_mmio:
     cmp eax,10
     ja .advance
     mov rdi,[r12+8]
