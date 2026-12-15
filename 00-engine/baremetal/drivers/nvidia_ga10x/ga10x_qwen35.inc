@@ -835,6 +835,15 @@ ga102_run_qwen35:
 %ifdef BM_DIAG
     call q35_diag_vram                  ; D1/D2 lines (make DIAG=1)
 %endif
+%ifdef BM_LOG
+    call bmlog_flush                    ; milestone: GPU up, weights in RAM, engine next
+    say k_bmlog_st
+    mov rax,[bmlog_status]
+    call hex
+    call nl
+%endif
+    lea rax,[bmlog_auto_flush]
+    mov [rbx+248],rax                   ; ENV_LOG_FLUSH
     ; Jump into Qwen3.5 bare-metal engine at VA 0x400000!
     mov rdi,rbx
     mov eax,0x400000

@@ -39,6 +39,7 @@ serial_init:
     ret
 ; Emit preserves all integer registers. The exception path uses UART alone.
 emit_serial_only:
+    call bmlog_putc                     ; persistent log (bmlog.inc)
     cmp byte [serial_present],0
     je .done
     push rcx
@@ -1303,6 +1304,7 @@ shell:
     command c_selftest,guest_test
     command c_gpu,gpu_probe
     command c_net,net_print_status
+    command c_savelog,bmlog_cmd
     command c_shutdown,poweroff
     command c_reboot,reboot
     say unknown
@@ -1321,6 +1323,7 @@ show_help:
     say help_msg
     ret
 reboot:
+    call bmlog_auto_flush               ; keep the session's log (LOG / DIAG builds)
     mov dx,0x64
 .wait:
     in al,dx
@@ -1330,6 +1333,7 @@ reboot:
     out dx,al
     jmp halt
 poweroff:
+    call bmlog_auto_flush
     cmp byte [have_s5],1
     jne .unsupported
     mov dx,[pm1a]

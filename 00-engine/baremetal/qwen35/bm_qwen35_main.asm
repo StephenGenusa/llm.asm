@@ -81,6 +81,7 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define ENV_HUD_REFRESH     136
 %define ENV_HUD_METRICS     144
 %define ENV_VRAM_FREE       152
+%define ENV_LOG_FLUSH       248   ; bmlog_flush in BOOTX64 (persistent UEFI-variable log)
 %define ENV_NET_POLL        160
 %define ENV_NET_REGISTER    168
 %define ENV_NET_INFO        176
@@ -282,8 +283,9 @@ bm_qwen35_entry:
 
     lea rdi,[k_bm_ready]
     call sys_write_str
+    call bm_log_flush                   ; milestone: weights uploaded
 %ifdef BM_DIAG
-    call bm_diag
+    call bm_diag                        ; saves the log itself before its Enter prompt
 %endif
 
     ; Populate shared HUD metrics struct (exact geometry + VRAM breakdown + 64K ctx)
@@ -956,6 +958,7 @@ bm_diag:
     lea rdi,[k_dg_d6]
     call bm_diag_readback
 
+    call bm_log_flush                   ; save D3-D6 before waiting on the keyboard
     lea rdi,[k_dg_wait]
     call sys_write_str
     mov rax,[bm_env_ptr]
@@ -1046,6 +1049,15 @@ bm_diag_readback:
 ; ============================================================================
 gpu_init:
     xor eax,eax
+    ret
+
+bm_log_flush:
+    mov rax,[bm_env_ptr]
+    mov rax,[rax+ENV_LOG_FLUSH]
+    test rax,rax
+    jz .none
+    call rax
+.none:
     ret
 
 gpu_alloc:

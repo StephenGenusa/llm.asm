@@ -36,6 +36,13 @@ k_mcfg: db ` MCFG=`,0
 k_dmar: db ` DMAR=`,0
 k_ivrs: db ` IVRS=`,0
 k_vector: db `exception vector=`,0
+; bmlog.inc: UEFI variable LlmAsmLog-4c4c4d41-534d-4c4f-4721-6c6f67210001
+align 8, db 0
+bmlog_var_guid: dd 0x4c4c4d41
+    dw 0x534d,0x4c4f
+    db 0x47,0x21,0x6c,0x6f,0x67,0x21,0x00,0x01
+bmlog_var_name: dw __utf16__('LlmAsmLog'),0
+k_bmlog_st: db `LOG: saved to UEFI var LlmAsmLog, status `,0
 k_rip: db ` RIP=`,0
 k_cs: db ` CS=`,0
 k_flags: db ` RFLAGS=`,0
@@ -76,7 +83,7 @@ k_xk_hub:   db `hub`,0
 k_xk_nodma: db `USB: no DMA memory for xHCI\r\n`,0
 k_xk_noctl: db `USB: no xHCI controller found\r\n`,0
 prompt: db `m0> `,0
-help_msg: db `help memmap pci acpi pat payload selftest gpu net reboot shutdown\r\n`,0
+help_msg: db `help memmap pci acpi pat payload selftest gpu net savelog reboot shutdown\r\n`,0
 unknown: db `Unknown command\r\n`,0
 k_s5: db `ACPI S5 shutdown\r\n`,0
 no_s5: db `ACPI S5 unavailable\r\n`,0
@@ -90,6 +97,7 @@ c_selftest: db `selftest`,0
 c_gpu: db `gpu`,0
 c_reboot: db `reboot`,0
 c_shutdown: db `shutdown`,0
+c_savelog: db `savelog`,0
 k_no_gpu: db `GPU: no `, GPU_CHIP, ` (`, GPU_PCI_ID, `) found\r\n`,0
 k_pci_cmd: db GPU_CHIP, ` PCI_CMD=`,0
 k_gpu_bar0: db GPU_CHIP, ` BAR0=`,0
