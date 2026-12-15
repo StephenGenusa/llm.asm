@@ -197,6 +197,7 @@ m2_grctx_mem:   resb M2_GRCTX_MEM_BYTES
 background:     resd 1
 scroll_top:     resd 1
 font_scale:     resb 1
+chat_font:      resb 1                  ; CHAT_FONT_* (console.inc), 0 = small
 ps2_shift:      resb 1
 m3_think_mode:  resb 1
 ps2_e0:         resb 1

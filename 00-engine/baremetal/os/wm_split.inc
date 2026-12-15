@@ -251,11 +251,12 @@ wm_chat_replay:
     mov r12d,[chat_log_count]
     test r12d,r12d
     jz .done
-    ; Replay at most last 1600 chars (~35 full lines) so redraw stays <2 ms!
+    ; Replay at most the last 8192 chars: a full pane of the small font
+    ; (92 x 68) plus wrapped lines; older lines scroll off as they are drawn
     mov r13d,r12d
-    cmp r13d,1600
+    cmp r13d,8192
     jbe .cnt_ok
-    mov r13d,1600
+    mov r13d,8192
 .cnt_ok:
     ; start_idx = (chat_log_head - r13d) & CHAT_LOG_MASK
     mov r14d,[chat_log_head]
@@ -264,7 +265,7 @@ wm_chat_replay:
     lea r15,[chat_log_buf]
 
     ; If truncated, advance forward to first '\n' so we start on a clean line
-    cmp r12d,1600
+    cmp r12d,8192
     jbe .rp_lp
 .skip_partial:
     test r13d,r13d

@@ -2742,6 +2742,55 @@ os_main_run:
     jmp .os_lp
 
 .chk_hud:
+    ; "/font [small|medium|large]": chat font size (redraws the chat history)
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_font]
+    mov ecx,5
+    call http_istarts
+    test eax,eax
+    jz .chk_hud_cmd
+    mov al,[agent_input_buf+5]
+    test al,al
+    jz .font_usage
+    cmp al,' '
+    jne .chk_hud_cmd
+    lea rbx,[agent_input_buf+6]
+.font_skip_sp:
+    cmp byte [rbx],' '
+    jne .font_parse
+    inc rbx
+    jmp .font_skip_sp
+.font_parse:
+    xor r8d,r8d                         ; CHAT_FONT_SMALL
+    mov rdi,rbx
+    lea rsi,[k_os_font_small]
+    call tc_streq
+    test eax,eax
+    jnz .font_set
+    mov r8d,CHAT_FONT_MEDIUM
+    mov rdi,rbx
+    lea rsi,[k_os_font_medium]
+    call tc_streq
+    test eax,eax
+    jnz .font_set
+    mov r8d,CHAT_FONT_LARGE
+    mov rdi,rbx
+    lea rsi,[k_os_font_large]
+    call tc_streq
+    test eax,eax
+    jnz .font_set
+.font_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_font_usage]
+    call wm_chat_puts
+    jmp .os_lp
+.font_set:
+    mov [chat_font],r8b
+    call wm_redraw_all                  ; replays the chat history at the new size
+    jmp .os_lp
+
+.chk_hud_cmd:
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_hud]
     call tc_streq
