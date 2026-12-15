@@ -832,6 +832,9 @@ ga102_run_qwen35:
     mov rax,[q35_ple_size]
     mov [rbx+232],rax                   ; ENV_PLE_SIZE
 
+%ifdef BM_DIAG
+    call q35_diag_vram                  ; D1/D2 lines (make DIAG=1)
+%endif
     ; Jump into Qwen3.5 bare-metal engine at VA 0x400000!
     mov rdi,rbx
     mov eax,0x400000
@@ -1048,3 +1051,113 @@ q35_gguf_scalar_size:
     pop rdx
 .done:
     ret
+
+%ifdef BM_DIAG
+; ============================================================================
+; q35_diag_vram (make DIAG=1): compact, photographable VRAM layout, decimal MiB.
+;   D1 VRAM claimed for weights: base, limit, used so far
+;   D2 one line per GSP FB region: base, end, reserved, protected, blacklisted
+; Clobbers nothing.
+; ============================================================================
+q35_diag_vram:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    say k_dg_d1
+    mov rax,[m2_vram_base]
+    call q35_dg_mib
+    say k_dg_lim
+    mov rax,[m2_vram_limit]
+    call q35_dg_mib
+    say k_dg_cur
+    mov rax,[m2_vram_cur]
+    call q35_dg_mib
+    call nl
+    xor r12d,r12d
+.reg:
+    cmp r12d,[m2_static_info+STATIC_REGION_COUNT]
+    jae .out
+    cmp r12d,8
+    jae .out
+    lea rdi,[m2_static_info]
+    mov esi,1600
+    mov edx,r12d
+    call static_region
+    test rax,rax
+    jz .next
+    mov r13,rax
+    say k_dg_d2
+    mov eax,r12d
+    call q35_dg_dec
+    say k_dg_b
+    mov rax,[r13+0]
+    call q35_dg_mib
+    say k_dg_e
+    mov rax,[r13+8]
+    inc rax
+    call q35_dg_mib
+    say k_dg_r
+    mov rax,[r13+16]
+    call q35_dg_mib
+    say k_dg_p
+    movzx eax,byte [r13+30]
+    call q35_dg_dec
+    say k_dg_x
+    movzx eax,byte [r13+31]
+    call q35_dg_dec
+    call nl
+.next:
+    inc r12d
+    jmp .reg
+.out:
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+; rax = bytes -> prints rax >> 20 in decimal
+q35_dg_mib:
+    shr rax,20
+; rax -> decimal
+q35_dg_dec:
+    push rbx
+    push rcx
+    push rdx
+    sub rsp,32
+    lea rbx,[rsp+31]
+    mov byte [rbx],0
+    mov ecx,10
+.d:
+    xor edx,edx
+    div rcx
+    add dl,'0'
+    dec rbx
+    mov [rbx],dl
+    test rax,rax
+    jnz .d
+    mov rdi,rbx
+    call puts
+    add rsp,32
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+%endif

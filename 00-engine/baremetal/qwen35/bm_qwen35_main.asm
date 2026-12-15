@@ -282,6 +282,9 @@ bm_qwen35_entry:
 
     lea rdi,[k_bm_ready]
     call sys_write_str
+%ifdef BM_DIAG
+    call bm_diag
+%endif
 
     ; Populate shared HUD metrics struct (exact geometry + VRAM breakdown + 64K ctx)
     mov rbx,[bm_env_ptr]
@@ -872,6 +875,172 @@ bm_prefill_ids:
 .done:
     ret
 
+%ifdef BM_DIAG
+; ============================================================================
+; bm_diag (make DIAG=1): one photographable screen after the weight upload.
+;   D3  weights MiB, context, weights GPU VA
+;   D4  VRAM readback: bad samples / samples, first bad offset (MiB)
+;   D5  greedy tokens for a fixed raw prompt, with Qwen3.5-9B Q8_0 expected IDs
+;   D6  readback again after GPU compute (weights overwritten by the GPU?)
+; Then waits for Enter so the OS UI does not clear it.
+; ============================================================================
+BM_DIAG_SAMPLES equ 128
+BM_DIAG_CHUNK   equ 65536
+bm_diag:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    lea rdi,[k_dg_d3]
+    call sys_write_str
+    mov rdi,[data_bytes]
+    shr rdi,20
+    call sys_print_u64
+    lea rdi,[k_dg_ctx]
+    call sys_write_str
+    mov rdi,[max_seq]
+    call sys_print_u64
+    lea rdi,[k_dg_va]
+    call sys_write_str
+    mov rdi,[weights]
+    shr rdi,20
+    call sys_print_u64
+    lea rdi,[k_dg_nl]
+    call sys_write_str
+
+    lea rdi,[k_dg_d4]
+    call bm_diag_readback
+
+    ; D5: greedy tokens for a fixed raw prompt (same path as the OS: clear, prefill, decode)
+    call clear_state
+    lea rdi,[bm_dg_ids]
+    lea rsi,[k_dg_prompt]
+    mov edx,k_dg_prompt_len
+    call encode_raw
+    lea rax,[bm_dg_ids]
+    sub rdi,rax
+    shr rdi,2
+    mov r12,rdi                         ; prompt token count
+    lea rdi,[k_dg_d5]
+    call sys_write_str
+    mov rdi,r12
+    call sys_print_u64
+    lea rdi,[k_dg_gen]
+    call sys_write_str
+    test r12,r12
+    jz .d5_done
+    lea rsi,[bm_dg_ids]
+    mov rdx,r12
+    call bm_prefill_ids
+    call greedy_head
+    mov ebx,eax
+    mov r13d,6
+.d5_tok:
+    mov edi,ebx
+    call sys_print_u64
+    lea rdi,[k_dg_sp]
+    call sys_write_str
+    dec r13d
+    jz .d5_done
+    mov edi,ebx
+    call decode_step_and_head
+    mov ebx,eax
+    jmp .d5_tok
+.d5_done:
+    lea rdi,[k_dg_exp]
+    call sys_write_str
+    call clear_state
+
+    lea rdi,[k_dg_d6]
+    call bm_diag_readback
+
+    lea rdi,[k_dg_wait]
+    call sys_write_str
+    mov rax,[bm_env_ptr]
+    lea rdi,[bm_dg_line]
+    mov esi,15
+    call [rax+ENV_READ_LINE]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; rdi = label. Copies BM_DIAG_SAMPLES evenly spaced 64 KiB windows of the uploaded
+; weights back from VRAM through [stage] (copy engine, waits) and compares them with
+; the GGUF bytes in RAM. Prints "<label><bad>/<n> @<first bad MiB>".
+bm_diag_readback:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    call sys_write_str
+    xor r12d,r12d                       ; i
+    xor r13d,r13d                       ; bad count
+    mov r14,-1                          ; first bad offset
+    mov rbp,[data_bytes]
+    cmp rbp,BM_DIAG_CHUNK
+    jb .done
+    sub rbp,BM_DIAG_CHUNK               ; span for sample starts
+.lp:
+    cmp r12d,BM_DIAG_SAMPLES
+    jae .done
+    mov rax,rbp
+    mul r12
+    mov ecx,BM_DIAG_SAMPLES-1
+    div rcx
+    and rax,-256
+    mov r15,rax                         ; sample offset
+    mov rdi,[stage]
+    mov rsi,[weights]
+    add rsi,r15
+    mov edx,BM_DIAG_CHUNK
+    call gpu_dma_copy
+    mov rsi,[stage]
+    mov rdi,[data_base]
+    add rdi,r15
+    mov ecx,BM_DIAG_CHUNK/8
+    repe cmpsq
+    je .next
+    inc r13d
+    cmp r14,-1
+    jne .next
+    mov r14,r15
+.next:
+    inc r12d
+    jmp .lp
+.done:
+    mov edi,r13d
+    call sys_print_u64
+    lea rdi,[k_dg_of]
+    call sys_write_str
+    mov edi,r12d
+    call sys_print_u64
+    cmp r14,-1
+    je .nl
+    lea rdi,[k_dg_at]
+    call sys_write_str
+    mov rdi,r14
+    shr rdi,20
+    call sys_print_u64
+.nl:
+    lea rdi,[k_dg_nl]
+    call sys_write_str
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endif
+
 ; ============================================================================
 ; Bare-Metal Shims replacing nvrm.o & syscalls.o (ZERO Linux syscalls!)
 ; ============================================================================
@@ -1045,6 +1214,23 @@ parse_f32:
 ; Data & BSS
 ; ============================================================================
 section .rodata
+%ifdef BM_DIAG
+k_dg_d3:     db 'D3 wts MiB ',0
+k_dg_ctx:    db ' ctx ',0
+k_dg_va:     db ' va MiB ',0
+k_dg_d4:     db 'D4 readback bad ',0
+k_dg_d6:     db 'D6 after GPU bad ',0
+k_dg_of:     db '/',0
+k_dg_at:     db ' first @MiB ',0
+k_dg_d5:     db 'D5 ids ',0
+k_dg_gen:    db ' gen ',0
+k_dg_sp:     db ' ',0
+k_dg_exp:    db 10,'   9B exp ids 5 gen 11751 13 198 760 6511 314',10,0
+k_dg_wait:   db 'DIAG: photograph this screen, then press Enter',10,0
+k_dg_nl:     db 10,0
+k_dg_prompt: db 'The capital of France is'
+k_dg_prompt_len equ $-k_dg_prompt
+%endif
 k_dummy_path:   db 'MODEL.GGUF',0
 k_gg_name:      db 'general.name',0
 k_gg_arch:      db 'general.architecture',0
@@ -1061,6 +1247,10 @@ k_bm_alloc:     db 'M3-Engine: Packing IMMA Q8 views, DeltaNet/KV states & decod
 k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL ', GPU_CARD, ' (ZERO LINUX!) ***',10,0
 
 section .bss
+%ifdef BM_DIAG
+bm_dg_ids:   resd 64
+bm_dg_line:  resb 16
+%endif
 bm_env_ptr:     resq 1
 bm_saved_rsp:   resq 1
 bm_chunk_in:    resq 1

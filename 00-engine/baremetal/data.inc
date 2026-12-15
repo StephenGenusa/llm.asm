@@ -316,6 +316,17 @@ k_q35_menu_head: db `\r\nModels on this drive:\r\n`,0
 k_q35_menu_ask:  db `Press a number to choose. Enter or no key for 10 seconds starts 1.\r\n`,0
 k_q35_menu_go:   db `Starting `,0
 k_q35_loaded:  db `GGUF v3 loaded into RAM OK!\r\n`,0
+%ifdef BM_DIAG
+k_dg_d1:  db `D1 VRAM MiB base `,0
+k_dg_lim: db ` lim `,0
+k_dg_cur: db ` used `,0
+k_dg_d2:  db `D2 R`,0
+k_dg_b:   db ` b `,0
+k_dg_e:   db ` e `,0
+k_dg_r:   db ` rsv `,0
+k_dg_p:   db ` p`,0
+k_dg_x:   db ` x`,0
+%endif
 ; GGUF scalar sizes by type id 0..12 (u8 i8 u16 i16 u32 i32 f32 bool string array u64 i64 f64)
 q35_gguf_tsize: db 1,1,2,2,4,4,4,1,0,0,8,8,8
 k_q35_ple_load: db `Loading PLE N-gram shard via UEFI BlockIO: `,0

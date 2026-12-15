@@ -7,7 +7,9 @@ include ../targets/$(TARGET).mk
 # Ada (AD10x) shares the Ampere driver sources; only its PCI table lives in drivers/nvidia_ad10x.
 GPU_DRIVER_SRC ?= $(GPU_DRIVER)
 GSP_CHIP ?= GA102
-TARGET_DEFINES := $(filter -DGPU_TARGET_%,$(BAREMETAL_DEFINES))
+# DIAG=1 adds the photographable bring-up dump (D1-D6) to BOOTX64_QWEN35.EFI and qwen35_bm.bin.
+BAREMETAL_DEFINES += $(if $(DIAG),-DBM_DIAG)
+TARGET_DEFINES := $(filter -DGPU_TARGET_% -DBM_DIAG,$(BAREMETAL_DEFINES))
 DRV_DIR := drivers/$(GPU_DRIVER_SRC)
 # SASS kernel pack directory; Ada (sm89) runs the binary-compatible sm86 pack.
 KERNEL_DIR := $(or $(GPU_KERNEL_DIR),$(GPU_ISA))
