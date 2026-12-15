@@ -45,6 +45,9 @@ entry:
     mov [system_table],rdx
     mov rax,[rdx+96]
     mov [bs],rax
+    mov rax,[rdx+88]                    ; EFI_RUNTIME_SERVICES (SetVariable for bmlog)
+    mov [bmlog_rt],rax
+    mov dword [bmlog_cap],BMLOG_CAP_BIG
     ; Detect hypervisor (CPUID.1:ECX[31]) so bare-metal hardware skips VM-only paths
     push rbx
     mov eax,1
@@ -360,6 +363,7 @@ fail:
     call hex
     call nl
 halt:
+    call bmlog_auto_flush               ; persist the log (fail / CPU exception)
     cli
     hlt
     jmp halt
@@ -587,6 +591,7 @@ check_model:
 %include "runtime.inc"
 %include "console.inc"
 %include "mouse.inc"
+%include "bmlog.inc"
 %include "drivers/usb_xhci/xhci_kbd.inc"
 %define GUEST 1
 %include "hal/gpu_ops.inc"

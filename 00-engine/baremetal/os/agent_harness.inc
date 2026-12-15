@@ -3088,6 +3088,26 @@ os_main_run:
 
 .chk_reboot:
     lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_savelog]
+    call tc_streq
+    test eax,eax
+    jz .chk_reboot_cmd
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_savelog_0]
+    call wm_chat_puts
+    mov qword [bmlog_status],-1         ; stays -1 if the flush was skipped
+    call bmlog_flush
+    lea rdi,[k_os_savelog_ok]
+    cmp qword [bmlog_status],0
+    je .savelog_msg
+    lea rdi,[k_os_savelog_bad]
+.savelog_msg:
+    call wm_chat_puts
+    jmp .os_lp
+
+.chk_reboot_cmd:
+    lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_reboot]
     call tc_streq
     test eax,eax

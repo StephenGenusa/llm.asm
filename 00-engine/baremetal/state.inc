@@ -2,6 +2,26 @@ idt: resb 4096
 tss: resb 104
 handle: resq 1
 system_table: resq 1
+; bmlog.inc (sizes here so state.inc assembles without bmlog.inc, e.g. host tests)
+BMLOG_HEAD          equ 4096
+BMLOG_RING          equ 32768               ; power of two
+BMLOG_CAP_BIG       equ 24576               ; first try; firmware may cap variables lower
+bmlog_rt:            resq 1
+bmlog_total:         resq 1
+bmlog_flushed_total: resq 1
+bmlog_status:        resq 1
+bmlog_saved_rsp:     resq 1
+bmlog_flushes:       resd 1
+bmlog_cap:           resd 1
+bmlog_busy:          resb 1
+reserve_align 16
+bmlog_fx:            resb 512
+bmlog_head:          resb BMLOG_HEAD
+bmlog_ring:          resb BMLOG_RING
+bmlog_out:           resb BMLOG_CAP_BIG
+reserve_align 16
+                     resb 65536
+bmlog_stack_top:
 bs: resq 1
 protocol: resq 1
 volume: resq 1

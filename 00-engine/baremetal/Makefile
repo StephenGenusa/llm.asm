@@ -9,7 +9,11 @@ GPU_DRIVER_SRC ?= $(GPU_DRIVER)
 GSP_CHIP ?= GA102
 # DIAG=1 adds the photographable bring-up dump (D1-D6) to BOOTX64_QWEN35.EFI and qwen35_bm.bin.
 BAREMETAL_DEFINES += $(if $(DIAG),-DBM_DIAG)
-TARGET_DEFINES := $(filter -DGPU_TARGET_% -DBM_DIAG,$(BAREMETAL_DEFINES))
+# LOG=1 (implied by DIAG=1) saves the boot log to the UEFI variable LlmAsmLog automatically
+# (milestones, /reboot, /shutdown, on failure); read it with scripts/read_bm_log.sh.
+# Without it only the shell command `savelog` / chat command /savelog writes the variable.
+BAREMETAL_DEFINES += $(if $(or $(DIAG),$(LOG)),-DBM_LOG)
+TARGET_DEFINES := $(filter -DGPU_TARGET_% -DBM_DIAG -DBM_LOG,$(BAREMETAL_DEFINES))
 DRV_DIR := drivers/$(GPU_DRIVER_SRC)
 # SASS kernel pack directory; Ada (sm89) runs the binary-compatible sm86 pack.
 KERNEL_DIR := $(or $(GPU_KERNEL_DIR),$(GPU_ISA))
