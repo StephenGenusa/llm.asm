@@ -18,6 +18,141 @@
 ; Loads GSP.DAT from FAT ESP, allocates 32 MiB engine arena + 32 MiB sysmem
 ; pool, and streams arbitrary-size (>4 GiB) GGUF from BlockIO into RAM!
 ; ----------------------------------------------------------------------------
+; q35_pick_model() -> rcx = the chosen model's {gguf_size, gguf_off, ple_size, ple_off}
+; in q35_sb_buf. Media with several models (pack_usb.sh --add) carry a table:
+;   +64 "ASMLMENU", +72 u32 count, +128 entries of 128 bytes (the four qwords, name[96]).
+; With two or more it lists them and waits for a digit on the firmware keyboard or the
+; serial port; Enter, or Q35_MENU_SECS without a key, starts the first. Any other key
+; stops the countdown. Boot services are still up here. Preserves r12-r15.
+; ----------------------------------------------------------------------------
+%define Q35_MENU_SECS       10
+%define Q35_MENU_MAX        9                   ; keys 1-9
+q35_pick_model:
+    lea rcx,[q35_sb_buf+8]
+    mov rax,'ASMLMENU'
+    cmp [q35_sb_buf+64],rax
+    jne .ret
+    mov eax,[q35_sb_buf+72]
+    cmp eax,2
+    jb .ret
+    push rbx
+    push rbp
+    push r15
+    mov ebp,Q35_MENU_MAX
+    cmp eax,ebp
+    cmova eax,ebp
+    mov ebp,eax                         ; ebp = models offered
+    ; Drop keys typed earlier (the Enter that picked this drive in the firmware's
+    ; boot menu) before printing the menu so a choice pressed during output survives.
+    mov rax,[system_table]
+    mov rdi,[rax+48]
+    test rdi,rdi
+    jz .drain_ser
+    xor esi,esi
+    mov rax,[rdi]                       ; ConIn->Reset(This, FALSE)
+    call efi_call
+.drain_ser:
+    cmp byte [serial_present],0
+    je .show_menu
+    mov ecx,64
+.drain_ser_lp:
+    mov dx,0x3fd
+    in al,dx
+    cmp al,0xff
+    je .show_menu
+    test al,1
+    jz .show_menu
+    mov dx,0x3f8
+    in al,dx
+    dec ecx
+    jnz .drain_ser_lp
+.show_menu:
+    say k_q35_menu_head
+    xor ebx,ebx
+.list:
+    mov al,' '
+    call emit
+    lea eax,[rbx+'1']
+    call emit
+    mov al,'.'
+    call emit
+    mov al,' '
+    call emit
+    call .name
+    call nl
+    inc ebx
+    cmp ebx,ebp
+    jb .list
+    say k_q35_menu_ask
+    mov r15d,Q35_MENU_SECS*20           ; 50 ms polls
+.poll:
+    cmp byte [serial_present],0
+    je .conin
+    mov dx,0x3fd
+    in al,dx
+    cmp al,0xff
+    je .conin
+    test al,1
+    jz .conin
+    mov dx,0x3f8
+    in al,dx
+    movzx eax,al
+    jmp .key
+.conin:
+    mov rax,[system_table]
+    mov rdi,[rax+48]                    ; ConIn (EFI_SIMPLE_TEXT_INPUT_PROTOCOL)
+    test rdi,rdi
+    jz .tick
+    lea rsi,[q35_menu_key]              ; EFI_INPUT_KEY { u16 ScanCode, u16 UnicodeChar }
+    mov rax,[rdi+8]                     ; ReadKeyStroke
+    call efi_call
+    test rax,rax
+    jnz .tick                           ; EFI_NOT_READY
+    movzx eax,word [q35_menu_key+2]
+.key:
+    xor ebx,ebx
+    cmp eax,13
+    je .chosen
+    cmp eax,10
+    je .chosen
+    cmp eax,127
+    ja .other_key
+    sub eax,'1'
+    cmp eax,ebp
+    jae .other_key
+    mov ebx,eax
+    jmp .chosen
+.other_key:
+    mov r15d,-1                         ; some other key: wait for a choice, no countdown
+.tick:
+    mov edi,50000                       ; microseconds
+    boot_call 248                       ; Stall
+    cmp r15d,0
+    jl .poll
+    dec r15d
+    jnz .poll
+    xor ebx,ebx
+.chosen:
+    say k_q35_menu_go
+    call .name
+    call nl
+    mov ecx,ebx
+    shl ecx,7
+    lea rax,[q35_sb_buf+128]
+    add rcx,rax
+    pop r15
+    pop rbp
+    pop rbx
+.ret:
+    ret
+.name:                                  ; print the name of entry ebx
+    mov eax,ebx
+    shl eax,7
+    lea rdi,[q35_sb_buf+128+32]
+    add rdi,rax
+    mov byte [rdi+95],0
+    jmp puts
+
 load_qwen35_payloads:
     ; 1. Load GSP.DAT (manifest entry #1) into payloads[1] using existing load_file
     lea r12,[manifest]
@@ -116,13 +251,14 @@ load_qwen35_payloads:
     jmp .bio_lp
 
 .bio_found:
-    mov rax,[q35_sb_buf+8]
+    call q35_pick_model                 ; rcx -> gguf_size, gguf_off, ple_size, ple_off
+    mov rax,[rcx]
     mov [q35_gguf_size],rax
-    mov rax,[q35_sb_buf+16]
+    mov rax,[rcx+8]
     mov [q35_gguf_off],rax
-    mov rax,[q35_sb_buf+24]
+    mov rax,[rcx+16]
     mov [q35_ple_size],rax
-    mov rax,[q35_sb_buf+32]
+    mov rax,[rcx+24]
     mov [q35_ple_off],rax
     mov qword [q35_ple_pa],0
 

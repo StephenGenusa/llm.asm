@@ -319,6 +319,7 @@ hud_tps_hist:   resb 32
 hud_str_buf:    resb 32
 reserve_align 64
 q35_hud_metrics: resb 128
+q35_menu_key:   resq 1
 reserve_align 4096
 q35_sb_buf:     resb 4096
 %include "net/net_state.inc"

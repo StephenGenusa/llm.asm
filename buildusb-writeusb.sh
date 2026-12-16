@@ -3,7 +3,9 @@
 #
 #   ./buildusb-writeusb.sh MODEL [DRIVE] [options]
 #
-#   MODEL   short name (see --list) or a path to a .gguf file
+#   MODEL   short name (see --list) or a path to a .gguf file. Several, separated by
+#           commas (qwen4,9b,0.8b), go on one drive: the machine then shows a menu at
+#           boot and starts the first one if no key is pressed. At most 9.
 #   DRIVE   sdX or /dev/sdX. Must be a whole USB disk (<= 64 GB). Leave it out
 #           when exactly one qualifying USB disk is plugged in. Internal disks
 #           and USB drives over 64 GB are refused.
@@ -18,6 +20,7 @@
 #   ./buildusb-writeusb.sh 9b              # Qwen3.5-9B Q8_0 to the only USB disk
 #   ./buildusb-writeusb.sh 2b sdb
 #   ./buildusb-writeusb.sh qwen4 --target ga10x --build-only
+#   ./buildusb-writeusb.sh qwen4,9b,0.8b   # three models, picked from a menu at boot
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -138,20 +141,33 @@ fi
 
 gb() { awk -v b="$1" 'BEGIN{printf "%.1f GB", b/1e9}'; }
 
-model_bytes() {   # key -> total bytes of the model (+ PLE); fails if not downloaded
-    local desc g p f t
+# Exact image size produced by qwen35/pack_usb.sh for the given file sizes (bytes):
+# 104 MiB ESP/GPT + 4 KiB superblock + each payload 4 KiB-aligned, rounded up to
+# 1 MiB, plus 1 MiB tail for the backup GPT.
+packed_image_bytes() {
+    local data_end=$(( 104*1024*1024 + 4096 )) sz
+    for sz in "$@"; do
+        data_end=$(( ((data_end + 4095) / 4096) * 4096 + sz ))
+    done
+    echo $(( ((data_end + 1048575) / 1048576) * 1048576 + 1048576 ))
+}
+
+model_file_sizes() {   # key -> prints "<total_bytes> <packed_img_bytes>"; fails if not downloaded
+    local desc g p f gsz psz
     IFS='|' read -r desc g p <<<"${MODELS[$1]}"
     f=$(first_match "$g") || return 1
-    t=$(stat -L -c%s "$f")
+    gsz=$(stat -L -c%s "$f")
     if [[ -n $p ]]; then
         f=$(first_match "$p") || return 1
-        t=$(( t + $(stat -L -c%s "$f") ))
+        psz=$(stat -L -c%s "$f")
+        echo "$(( gsz + psz )) $(packed_image_bytes "$gsz" "$psz")"
+    else
+        echo "$gsz $(packed_image_bytes "$gsz")"
     fi
-    echo "$t"
 }
 
 list_models() {
-    local usb_max=0 d sz k desc g p t note
+    local usb_max=0 d sz k desc g p t img_t note
     for d in $(usb_disks); do
         sz=$(lsblk -bdn -o SIZE "/dev/$d")
         (( sz > usb_max )) && usb_max=$sz
@@ -159,9 +175,9 @@ list_models() {
     printf "  %s%-7s %-42s %9s%s\n" "$B" "NAME" "MODEL" "SIZE" "$N"
     for k in "${MODEL_ORDER[@]}"; do
         IFS='|' read -r desc g p <<<"${MODELS[$k]}"
-        if t=$(model_bytes "$k"); then
+        if read -r t img_t < <(model_file_sizes "$k"); then
             note=""
-            (( usb_max > 0 && t + 200000000 > usb_max )) && note="  ${R}too big for the USB drive${N}"
+            (( usb_max > 0 && img_t > usb_max )) && note="  ${R}too big for the USB drive${N}"
             printf "  %s%-7s%s %-42s %9s%s\n" "$C" "$k" "$N" "$desc" "$(gb "$t")" "$note"
         else
             printf "  %s%-7s %-42s %9s%s\n" "$D" "$k" "$desc" "not downloaded" "$N"
@@ -210,6 +226,7 @@ usage() {
     echo "  ./buildusb-writeusb.sh 9b                 ${D}# Qwen3.5-9B to the only USB drive${N}"
     echo "  ./buildusb-writeusb.sh 2b sdb             ${D}# Qwen3.5-2B to /dev/sdb${N}"
     echo "  ./buildusb-writeusb.sh 4b --build-only    ${D}# just make the image${N}"
+    echo "  ./buildusb-writeusb.sh qwen4,9b,0.8b      ${D}# several models, menu at boot (first = default)${N}"
 }
 
 # ---------------------------------------------------------------------------
@@ -236,7 +253,18 @@ while (( $# )); do
 done
 [[ -n $MODEL_ARG ]] || { usage; exit 0; }
 
-resolve_model "$MODEL_ARG"
+# One or more models; the first is the boot menu's default.
+[[ $MODEL_ARG != *, ]] || die "empty model name in '$MODEL_ARG'"
+IFS=',' read -ra _models <<<"$MODEL_ARG"
+(( ${#_models[@]} >= 1 && ${#_models[@]} <= 9 )) || die "give 1 to 9 models"
+GGUFS=(); PLES=(); DESCS=(); TAGS=()
+for _m in "${_models[@]}"; do
+    [[ -n $_m ]] || die "empty model name in '$MODEL_ARG'"
+    resolve_model "$_m"
+    GGUFS+=("$GGUF"); PLES+=("$PLE"); DESCS+=("$MODEL_DESC"); TAGS+=("$MODEL_TAG")
+done
+MODEL_TAG=$(IFS=+; echo "${TAGS[*]}")
+MODEL_DESC=$(IFS=,; echo "${DESCS[*]}"); MODEL_DESC=${MODEL_DESC//,/, }
 
 # Pick and check the drive before the (long) build, so a mistake fails fast.
 if (( ! BUILD_ONLY )); then
@@ -259,21 +287,36 @@ nasm -v 2>/dev/null | grep -qE 'version (2\.(1[6-9]|[2-9][0-9])|[3-9]\.)' || die
 mkdir -p "$OUT_DIR"
 IMG="$OUT_DIR/llm-asm-${TARGET#nvidia-}-$MODEL_TAG.img"
 
-need=$(( $(stat -L -c%s "$GGUF") + 200*1024*1024 ))
-[[ -n $PLE ]] && need=$(( need + $(stat -L -c%s "$PLE") ))
+payload_sizes=()
+for _i in "${!GGUFS[@]}"; do
+    payload_sizes+=("$(stat -L -c%s "${GGUFS[_i]}")")
+    [[ -n ${PLES[_i]} ]] && payload_sizes+=("$(stat -L -c%s "${PLES[_i]}")")
+done
+img_need=$(packed_image_bytes "${payload_sizes[@]}")
+host_need=$(( img_need + 128*1024*1024 ))
 free=$(df -B1 --output=avail "$OUT_DIR" | tail -1)
-(( free > need )) || die "not enough space in $OUT_DIR for the image ($((need>>30)) GiB needed, $((free>>30)) GiB free)"
+(( free > host_need )) || die "not enough space in $OUT_DIR for the image ($((host_need>>30)) GiB needed, $((free>>30)) GiB free)"
+if (( ! BUILD_ONLY )); then   # before the long build, not after it
+    dev_sz=$(lsblk -bdn -o SIZE "/dev/$DRIVE")
+    (( img_need <= dev_sz )) || die "$MODEL_DESC ($((img_need>>20)) MiB) will not fit on /dev/$DRIVE ($((dev_sz>>20)) MiB)"
+fi
 
-info "Model:  $MODEL_DESC"
-info "        $GGUF"
-[[ -n $PLE ]] && info "PLE:    $PLE"
+for _i in "${!GGUFS[@]}"; do
+    info "Model:  ${DESCS[_i]}"
+    info "        ${GGUFS[_i]}"
+    [[ -n ${PLES[_i]} ]] && info "PLE:    ${PLES[_i]}"
+done
 info "Target: $TARGET"
 
 mk=(make -s -C "$BM" TARGET="$TARGET" FIRMWARE="$FIRMWARE" GSP_FIRMWARE="$FIRMWARE" MODEL="$TEST_MODEL")
 info "Building the EFI loader and engine"
 "${mk[@]}" qwen35-efi
 info "Packing $IMG"
-"${mk[@]}" usb-img GGUF="$GGUF" PLE_GGUF="$PLE" USB_OUT="$IMG"
+pack=("${GGUFS[0]}" "$IMG" build/BOOTX64_QWEN35.EFI build/GSP.DAT "${PLES[0]}" --name "${DESCS[0]}")
+for (( _i = 1; _i < ${#GGUFS[@]}; _i++ )); do
+    pack+=(--add "${GGUFS[_i]}" "${PLES[_i]}" "${DESCS[_i]}")
+done
+( cd "$BM" && bash qwen35/pack_usb.sh "${pack[@]}" )
 
 if (( BUILD_ONLY )); then
     info "Built $IMG (not written: --build-only)"

@@ -293,6 +293,9 @@ block_io_guid: dd 0x964e5b21
     db 0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b
 k_q35_loading: db `Loading GGUF via UEFI BlockIO: `,0
 k_q35_mib:     db ` MiB `,0
+k_q35_menu_head: db `\r\nModels on this drive:\r\n`,0
+k_q35_menu_ask:  db `Press a number to choose. Enter or no key for 10 seconds starts 1.\r\n`,0
+k_q35_menu_go:   db `Starting `,0
 k_q35_loaded:  db `GGUF v3 loaded into RAM OK!\r\n`,0
 ; GGUF scalar sizes by type id 0..12 (u8 i8 u16 i16 u32 i32 f32 bool string array u64 i64 f64)
 q35_gguf_tsize: db 1,1,2,2,4,4,4,1,0,0,8,8,8
