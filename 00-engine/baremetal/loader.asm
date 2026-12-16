@@ -4,6 +4,7 @@
 %define WC_BITS 0x80
 %define HIGH_TEST 0x0000123400000000
 %define HIGH_FB 0x0000222200000000
+%define Q35_PLE_VA 0x0000333300000000   ; PLE table loaded in pieces is mapped here, contiguous
 
 ; rax = firmware function, remaining arguments in SysV order.
 efi_call:

@@ -418,8 +418,36 @@ build_tables:
     mov rsi,[q35_arena_pa]
     mov r8d,8192
     xor r9d,r9d
-%endif
+    call map_pages
+    ; A PLE shard loaded in pieces (q35_alloc_ple) is mapped back to back at
+    ; Q35_PLE_VA. Pieces are 2 MiB aligned, so this costs only PD entries.
+    push rbx
+    push r12
+    xor ebx,ebx
+    mov r12,Q35_PLE_VA
+.ple_map:
+    cmp ebx,[q35_ple_nseg]
+    jae .ple_mapped
+    mov eax,ebx
+    shl eax,4
+    lea rdx,[q35_ple_segs]
+    mov rsi,[rdx+rax]
+    mov r8,[rdx+rax+8]
+    mov rdi,r12
+    add r12,r8
+    add r8,4095
+    shr r8,12
+    xor r9d,r9d
+    call map_pages
+    inc ebx
+    jmp .ple_map
+.ple_mapped:
+    pop r12
+    pop rbx
+    ret
+%else
     jmp map_pages
+%endif
 
 ; Single-owner bump allocator across EfiConventionalMemory descriptors.
 init_allocator:

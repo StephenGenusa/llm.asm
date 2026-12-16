@@ -125,14 +125,12 @@ load_qwen35_payloads:
     mov rax,[q35_sb_buf+32]
     mov [q35_ple_off],rax
     mov qword [q35_ple_pa],0
+    mov qword [q35_ple_va],0
+    mov dword [q35_ple_nseg],0
 
-    say k_q35_loading
-    mov rax,[q35_gguf_size]
-    shr rax,20
-    call print_dec
-    say k_q35_mib
-
-    ; Allocate (gguf_size + 65535) >> 12 pages of contiguous UEFI RAM
+    ; Reserve RAM for the model and the PLE shard before reading anything, so a
+    ; machine without enough RAM stops in seconds with a message, not after the
+    ; long USB read. The model takes (gguf_size + 65535) >> 12 contiguous pages.
     mov rdx,[q35_gguf_size]
     add rdx,65535
     shr rdx,12
@@ -140,7 +138,20 @@ load_qwen35_payloads:
     mov esi,2
     lea rcx,[q35_gguf_pa]
     boot_call 40
-    checked
+    test rax,rax
+    js .no_ram_gguf
+    cmp qword [q35_ple_size],0
+    je .ram_ok
+    call q35_alloc_ple
+    test rax,rax
+    js .no_ram_ple
+.ram_ok:
+
+    say k_q35_loading
+    mov rax,[q35_gguf_size]
+    shr rax,20
+    call print_dec
+    say k_q35_mib
 
     ; Stream primary GGUF shard in 16 MiB chunks via BlockIo->ReadBlocks!
     mov r15,[q35_gguf_pa]
@@ -158,25 +169,49 @@ load_qwen35_payloads:
     ; Optional secondary PLE N-gram GGUF shard (Qwen4-35B-A3B 11 GiB RAM table!)
     cmp qword [q35_ple_size],0
     je .bio_all_done
+    cmp dword [q35_ple_nseg],0
+    je .ple_one
+    say k_q35_ple_segs
+    mov eax,[q35_ple_nseg]
+    call print_dec
+    say k_q35_pieces
+.ple_one:
     say k_q35_ple_load
     mov rax,[q35_ple_size]
     shr rax,20
     call print_dec
     say k_q35_mib
 
-    mov rdx,[q35_ple_size]
-    add rdx,65535
-    shr rdx,12
-    xor edi,edi
-    mov esi,2
-    lea rcx,[q35_ple_pa]
-    boot_call 40
-    checked
-
+    cmp dword [q35_ple_nseg],0
+    jne .ple_pieces
     mov r15,[q35_ple_pa]
     mov rbx,[q35_ple_size]
     mov rdx,[q35_ple_off]
     call .stream_bio_region
+    jmp .ple_read
+.ple_pieces:
+    ; Each piece but the last is a whole number of 2 MiB, so every read
+    ; starts on a block boundary of the drive.
+    xor ecx,ecx
+    mov rdx,[q35_ple_off]
+.ple_piece:
+    push rcx
+    push rdx
+    shl ecx,4
+    lea rax,[q35_ple_segs]
+    mov r15,[rax+rcx]
+    mov rbx,[rax+rcx+8]
+    call .stream_bio_region
+    pop rdx
+    pop rcx
+    shl ecx,4
+    lea rax,[q35_ple_segs]
+    add rdx,[rax+rcx+8]
+    shr ecx,4
+    inc ecx
+    cmp ecx,[q35_ple_nseg]
+    jb .ple_piece
+.ple_read:
     call nl
     mov rax,[q35_ple_pa]
     cmp dword [rax],0x46554747
@@ -184,6 +219,46 @@ load_qwen35_payloads:
     say k_q35_ple_ok
 .bio_all_done:
     ret
+
+.no_ram_gguf:
+    say k_q35_noram
+    say k_q35_nr_gguf
+    mov rax,[q35_gguf_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    call nl
+    call q35_report_free_ram
+    jmp .no_ram_total
+.no_ram_ple:
+    say k_q35_noram
+    say k_q35_nr_ple
+    mov rax,[q35_ple_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    mov al,' '
+    call emit
+    say k_q35_nr_ple2
+    mov rax,[q35_ple_tmp]               ; bytes q35_alloc_ple could place
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    say k_q35_nr_ple3
+    mov rax,[q35_gguf_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    say k_q35_nr_close
+    call nl
+.no_ram_total:
+    say k_q35_nr_total
+    mov rax,[q35_gguf_size]
+    add rax,[q35_ple_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_hint
+    jmp halt
 
 ; Stream RBX bytes from ISO byte offset RDX -> RAM R15 using BlockIO R12/R13/R14.
 .stream_bio_region:
@@ -235,6 +310,181 @@ load_qwen35_payloads:
     jmp .rd_lp
 .rd_done:
     pop rbp
+    ret
+
+; ----------------------------------------------------------------------------
+; q35_alloc_ple() - reserve RAM for the PLE shard (before ExitBootServices).
+; Takes one contiguous block when the firmware has one. Otherwise takes up to
+; Q35_PLE_MAX_SEGS pieces, each 2 MiB aligned, that build_tables maps back to
+; back at Q35_PLE_VA; the engine only reads the table from the CPU, so it needs
+; one virtual range, not one physical one. A 32 GB machine rarely has a free
+; 10.7 GiB block left after the 19 GiB Qwen4 model takes the largest one.
+; Sets q35_ple_pa (first byte), q35_ple_va, q35_ple_nseg, q35_ple_segs.
+; Returns rax >= 0 on success; rax < 0 when RAM runs out, with the bytes it
+; could place in q35_ple_tmp.
+; ----------------------------------------------------------------------------
+; 160 MiB kept free while placing PLE: 128 MiB for later allocations (16 MiB
+; page tables, memory map, and 80+ MiB frame_alloc copies GSP into) plus 32 MiB
+; so even a full overlap with the [4 MiB, 36 MiB) engine window excluded by
+; runtime.inc:frame_alloc still leaves 128 MiB of runtime-usable pages.
+%define Q35_PLE_RESERVE_PAGES 40960
+
+q35_alloc_ple:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov qword [q35_ple_tmp],0
+    xor edi,edi
+    mov esi,2
+    mov edx,Q35_PLE_RESERVE_PAGES
+    lea rcx,[q35_ple_rsv_pa]
+    boot_call 40
+    test rax,rax
+    js .out
+
+    mov rdx,[q35_ple_size]
+    add rdx,65535
+    jc .pieces
+    shr rdx,12
+    xor edi,edi
+    mov esi,2
+    lea rcx,[q35_ple_pa]
+    boot_call 40
+    test rax,rax
+    js .pieces
+    mov rax,[q35_ple_pa]
+    mov [q35_ple_va],rax
+    mov rdi,[q35_ple_rsv_pa]
+    mov esi,Q35_PLE_RESERVE_PAGES
+    boot_call 48                        ; FreePages: hand the headroom back
+    xor eax,eax
+    jmp .out
+
+.pieces:
+    xor r14d,r14d                       ; r14 = bytes placed so far
+    mov r12,[q35_ple_size]
+    add r12,0x1fffff
+    jc .short
+    shr r12,21                          ; r12 = 2 MiB units still to place
+    mov r13,r12                         ; r13 = units to ask for now
+.try:
+    cmp dword [q35_ple_nseg],Q35_PLE_MAX_SEGS
+    jae .short
+    mov rdx,r13
+    shl rdx,9
+    add rdx,511                         ; slack to align the piece to 2 MiB
+    xor edi,edi
+    mov esi,2
+    lea rcx,[q35_ple_tmp]
+    boot_call 40
+    test rax,rax
+    jns .got
+    shr r13,1                           ; no block that big: ask for half
+    jnz .try
+    jmp .short
+.got:
+    mov ebx,[q35_ple_nseg]
+    shl ebx,4
+    lea r15,[q35_ple_segs]
+    add r15,rbx
+    mov rax,[q35_ple_tmp]
+    add rax,0x1fffff
+    and rax,-0x200000
+    mov [r15],rax                       ; piece PA, 2 MiB aligned
+    mov rax,r13
+    shl rax,21
+    mov rcx,[q35_ple_size]
+    sub rcx,r14                         ; bytes still to place
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [r15+8],rax                     ; piece bytes
+    add r14,rax
+    inc dword [q35_ple_nseg]
+    sub r12,r13
+    mov r13,r12
+    jnz .try
+
+    mov rax,[q35_ple_segs]
+    mov [q35_ple_pa],rax
+    mov rax,Q35_PLE_VA
+    mov [q35_ple_va],rax
+    mov rdi,[q35_ple_rsv_pa]
+    mov esi,Q35_PLE_RESERVE_PAGES
+    boot_call 48                        ; FreePages: hand the headroom back
+    xor eax,eax
+    jmp .out
+.short:
+    mov rdi,[q35_ple_rsv_pa]
+    mov esi,Q35_PLE_RESERVE_PAGES
+    boot_call 48
+    mov [q35_ple_tmp],r14               ; bytes found, for the out-of-RAM message
+    mov rax,-1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; q35_report_free_ram() - print free system RAM and the largest free block,
+; from a UEFI memory map snapshot (EfiConventionalMemory only). Prints
+; nothing if the map does not fit in q35_mm_buf.
+; ----------------------------------------------------------------------------
+q35_report_free_ram:
+    push rbx
+    push r12
+    push r13
+    mov qword [q35_mm_len],Q35_MM_BUF_SIZE
+    lea rdi,[q35_mm_len]
+    lea rsi,[q35_mm_buf]
+    lea rdx,[q35_mm_key]
+    lea rcx,[q35_mm_dsize]
+    lea r8,[q35_mm_dver]
+    boot_call 56                        ; GetMemoryMap
+    test rax,rax
+    js .done
+    mov rcx,[q35_mm_dsize]
+    cmp rcx,40                          ; EFI_MEMORY_DESCRIPTOR is at least 40 bytes
+    jb .done
+    cmp qword [q35_mm_len],Q35_MM_BUF_SIZE
+    ja .done
+    lea rbx,[q35_mm_buf]
+    mov rdx,rbx
+    add rdx,[q35_mm_len]
+    xor r12d,r12d                       ; total free pages
+    xor r13d,r13d                       ; largest free block, pages
+.desc:
+    lea rax,[rbx+rcx]
+    cmp rax,rdx
+    ja .sum_done
+    cmp dword [rbx],7                   ; EfiConventionalMemory
+    jne .next
+    mov rax,[rbx+24]                    ; NumberOfPages
+    add r12,rax
+    cmp rax,r13
+    cmova r13,rax
+.next:
+    add rbx,rcx
+    jmp .desc
+.sum_done:
+    say k_q35_nr_free
+    mov rax,r12
+    shr rax,8                           ; pages -> MiB
+    call print_dec
+    say k_q35_nr_big
+    mov rax,r13
+    shr rax,8
+    call print_dec
+    say k_q35_nr_mib
+    call nl
+.done:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -441,7 +691,7 @@ ga102_run_qwen35:
     mov [rbx+208],rax                   ; ENV_LLM_OPS
     lea rax,[os_main_run]
     mov [rbx+216],rax                   ; ENV_OS_RUN
-    mov rax,[q35_ple_pa]
+    mov rax,[q35_ple_va]
     mov [rbx+224],rax                   ; ENV_PLE_BASE (0 if no PLE shard)
     mov rax,[q35_ple_size]
     mov [rbx+232],rax                   ; ENV_PLE_SIZE

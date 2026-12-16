@@ -56,7 +56,8 @@ cd 00-engine
 make iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ga10x OUT=llm-asm-35b.iso
 
 # Flash to USB or attach as UEFI CD-ROM in Proxmox / QEMU (OVMF + VFIO GPU passthrough):
-#   - Machine: q35, BIOS: OVMF (UEFI), RAM: >= 1.5x GGUF size (32 GiB for 35B-A3B)
+#   - Machine: q35, BIOS: OVMF (UEFI), RAM: GGUF size + PLE shard size + ~0.5 GiB (32 GiB is fine for Qwen3.5-35B-A3B;
+#     Qwen4-35B-A3B + PLE needs ~30.4 GiB usable, see "System RAM" in the top-level README)
 #   - Display: standard VGA/GOP (1280x800) + optional COM1 serial console
 #   - Context length auto-scales (64K -> 32K -> 16K -> 8K -> 4K) to your GPU's real free VRAM!
 ```

@@ -288,6 +288,18 @@ q35_model_name: resb Q35_MODEL_NAME_MAX+1   ; general.name of the loaded GGUF, f
 q35_ple_pa:     resq 1
 q35_ple_size:   resq 1
 q35_ple_off:    resq 1
+q35_ple_va:     resq 1                  ; address the engine reads the PLE table at
+q35_ple_tmp:    resq 1
+q35_ple_rsv_pa: resq 1
+q35_ple_nseg:   resq 1                  ; pieces (low dword); 0 = one contiguous block at q35_ple_pa
+Q35_PLE_MAX_SEGS equ 512
+q35_ple_segs:   resq 2*Q35_PLE_MAX_SEGS ; pieces: {2 MiB-aligned PA, bytes}
+q35_mm_len:     resq 1                  ; memory-map snapshot for the out-of-RAM report
+q35_mm_key:     resq 1
+q35_mm_dsize:   resq 1
+q35_mm_dver:    resq 1
+Q35_MM_BUF_SIZE equ 65536
+q35_mm_buf:     resb Q35_MM_BUF_SIZE
 q35_cur_lba:    resq 1
 q35_done_mb:    resq 1
 q35_chunk_act:  resq 1
