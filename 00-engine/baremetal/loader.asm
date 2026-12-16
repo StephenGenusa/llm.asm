@@ -578,6 +578,7 @@ check_model:
 %include "net/ipv4_icmp.inc"
 %include "net/udp_dhcp.inc"
 %include "net/tcp.inc"
+%define HTTP_HAS_FB 1
 %include "net/http_openai.inc"
 %include "drivers/nvidia_ga10x/r610_rpc.asm"
 %include "drivers/nvidia_ga10x/radix3.asm"

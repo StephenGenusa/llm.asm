@@ -45,7 +45,7 @@ class HttpSecurity(unittest.TestCase):
         self.assertEqual(json.loads(body), {"status": "ok"})
 
     def test_authentication(self):
-        for route in (b"GET /v1/models", b"GET /apps/demo", b"GET /preview",
+        for route in (b"GET /v1/models", b"GET /screenshot", b"GET /apps/demo", b"GET /preview",
                       b"POST /v1/chat/completions"):
             for fields in ([], [b"Authorization: Bearer short"],
                            [AUTH[:-1] + b"0"], [b"X-Authorization: Bearer " + TOKEN]):
@@ -144,6 +144,31 @@ class HttpSecurity(unittest.TestCase):
         self.assertEqual(len(content.encode("utf-8")), 32766)
         self.assertTrue(content.endswith("abcdab"))
         self.assertEqual(data["usage"]["completion_tokens"], 8192)
+
+
+    def test_screenshot_bmp_formats(self):
+        # 2x2 padded (stride=3) framebuffer across all 3 UEFI GOP pixel formats:
+        #   s1: BGRX direct copy; s0: RGBX -> BGRX; s2: RGB565 bitmasks -> BGRX.
+        expected = {
+            "s1": (0x00112233, 0x00445566, 0x00778899, 0x00aabbcc),
+            "s0": (0x00112233, 0x00445566, 0x00778899, 0x00aabbcc),
+            "s2": (0x00ff0000, 0x0000ff00, 0x000000ff, 0x00ffffff),
+        }
+        for mode, pixels in expected.items():
+            headers, body = self.exchange(
+                request(b"GET /screenshot HTTP/1.1", HOST, AUTH), 200, mode
+            )
+            self.assertIn(b"Content-Type: image/bmp", headers)
+            self.assertEqual(len(body), 54 + 16)
+            self.assertEqual(body[:2], b"BM")
+            self.assertEqual(int.from_bytes(body[18:22], "little"), 2)
+            self.assertEqual(int.from_bytes(body[22:26], "little", signed=True), -2)
+            self.assertEqual(int.from_bytes(body[30:34], "little"), 0)  # BI_RGB
+            got = tuple(
+                int.from_bytes(body[54 + i * 4 : 58 + i * 4], "little")
+                for i in range(4)
+            )
+            self.assertEqual(got, pixels, f"mode {mode}")
 
 
 if __name__ == "__main__":

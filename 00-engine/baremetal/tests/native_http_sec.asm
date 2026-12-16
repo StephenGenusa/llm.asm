@@ -10,6 +10,7 @@ global _start
 %include "net/tcp_layout.inc"
 
 section .text
+%define HTTP_HAS_FB 1
 %include "net/http_openai.inc"
 
 _start:
@@ -24,7 +25,37 @@ _start:
     je .with_model
     cmp byte [rsi],'b'
     je .with_overflow
+    cmp byte [rsi],'s'
+    je .with_fb
     jmp .slot
+.with_fb:
+    ; argv[1] = "s0" (RGBX), "s1" (BGRX), or "s2" (BitMask RGB565-in-32bit),
+    ; 2x2 framebuffer with stride=3 so row padding is also exercised.
+    mov dword [width],2
+    mov dword [height],2
+    mov dword [stride],3
+    mov qword [fb_size],24
+    movzx eax,byte [rsi+1]
+    sub eax,'0'
+    mov [pixel_format],eax
+    cmp eax,0
+    je .fb_rgbx
+    cmp eax,1
+    je .fb_bgrx
+    lea rax,[fixture_fb_mask]
+    mov [fb],rax
+    mov dword [masks],0x0000f800
+    mov dword [masks+4],0x000007e0
+    mov dword [masks+8],0x0000001f
+    jmp .with_token
+.fb_rgbx:
+    lea rax,[fixture_fb_rgbx]
+    mov [fb],rax
+    jmp .with_token
+.fb_bgrx:
+    lea rax,[fixture_fb_bgrx]
+    mov [fb],rax
+    jmp .with_token
 .with_model:
     lea rdi,[fixture_model]
     call http_set_model_name
@@ -225,6 +256,12 @@ section .rodata
 fixture_token: db '0123456789abcdef0123456789abcdef'
 fixture_app: db 'ok'
 fixture_model: db 'bmnet-snp-mock',0
+fixture_fb_bgrx: dd 0x00112233, 0x00445566, 0xdeadbeef
+                 dd 0x00778899, 0x00aabbcc, 0xdeadbeef
+fixture_fb_rgbx: dd 0xaa332211, 0xbb665544, 0xdeadbeef
+                 dd 0xcc998877, 0xddccbbaa, 0xdeadbeef
+fixture_fb_mask: dd 0x0000f800, 0x000007e0, 0xdeadbeef
+                 dd 0x0000001f, 0x0000ffff, 0xdeadbeef
 
 section .data
 rx: times TCP_RX_BUF_CAP db 0

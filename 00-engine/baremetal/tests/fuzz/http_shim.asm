@@ -19,6 +19,7 @@ global http_req_msg_count, http_req_max_tokens, http_msg_text_cur, http_msg_text
 %include "net/tcp_layout.inc"
 
 section .text
+%define HTTP_HAS_FB 1
 %include "net/http_openai.inc"
 
 ; void http_fuzz_init(void) -- preset a fixed bearer token and register the fixture engine.

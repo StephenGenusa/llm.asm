@@ -60,6 +60,7 @@ k_p_root:        db `/`,0
 k_p_index:       db `/index.html`,0
 k_p_health:      db `/health`,0
 k_p_models:      db `/v1/models`,0
+k_p_shot:        db `/screenshot`,0
 k_p_chat:        db `/v1/chat/completions`,0
 k_p_apps_pre:    db `/apps/`,0
 
@@ -86,6 +87,7 @@ k_http_415:      db `HTTP/1.1 415 Unsupported Media Type\r\n`,0
 k_http_503:      db `HTTP/1.1 503 Service Unavailable\r\n`,0
 k_http_ct_hdr:   db `Content-Type: `,0
 k_ct_json:       db `application/json`,0
+k_ct_bmp:        db `image/bmp`,0
 k_ct_sandbox:    db `text/html; charset=utf-8\r\nContent-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,0
 k_ct_html:       db `text/html; charset=utf-8`,0
 k_http_crlf:     db `\r\n`,0

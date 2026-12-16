@@ -6,6 +6,7 @@
 ;   GET / or /index.html      -> 200 OK embedded dark-mode llm.asm Web Chat UI
 ;   GET /health               -> 200 OK liveness JSON
 ;   GET /v1/models            -> 200 OK OpenAI model list JSON
+;   GET /screenshot           -> 200 OK the screen as a 32-bit BMP
 ;   POST /v1/chat/completions -> OpenAI Chat Completions (stream: true SSE
 ;                                token-by-token OR stream: false JSON)
 ; ============================================================================
@@ -292,6 +293,223 @@ http_send_simple:
     pop r12
     pop rbx
     ret
+
+%ifdef HTTP_HAS_FB
+; ----------------------------------------------------------------------------
+; http_send_screenshot(rdi=tcb) -> eax = 1 sent / 0 no screen or connection lost
+; Sends the framebuffer as a top-down 32-bit BI_RGB (B,G,R,0) BMP: a 54-byte
+; header then pixel rows. Direct-copies when GOP is already BGRX (pixel_format=1
+; or matching bitmasks); otherwise normalizes RGBX (pixel_format=0) or arbitrary
+; PixelBitMask (pixel_format=2) chunks through http_hdr_buf.
+; ----------------------------------------------------------------------------
+http_send_screenshot:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rdi
+    cmp qword [fb],0
+    je .fail
+    mov r12d,[width]
+    mov r13d,[height]
+    test r12d,r12d
+    jz .fail
+    test r13d,r13d
+    jz .fail
+    cmp r12d,16384
+    ja .fail
+    cmp r13d,16384
+    ja .fail
+    mov eax,[stride]
+    cmp eax,r12d
+    jb .fail
+    imul rax,r13
+    shl rax,2                           ; stride * height * 4 bytes touched
+    cmp qword [fb_size],0
+    je .fb_ok
+    cmp rax,[fb_size]
+    ja .fail
+.fb_ok:
+    mov eax,[pixel_format]
+    cmp eax,2
+    ja .fail
+    mov r15,r12
+    imul r15,r13
+    shl r15,2                           ; pixel bytes (<= 16384*16384*4 = 1 GiB)
+
+    lea rdi,[http_hdr_buf]
+    lea r14,[rdi+900]
+    lea rsi,[k_http_200]
+    call http_buf_puts
+    lea rsi,[k_http_ct_hdr]
+    call http_buf_puts
+    lea rsi,[k_ct_bmp]
+    call http_buf_puts
+    lea rsi,[k_http_crlf]
+    call http_buf_puts
+    lea rsi,[k_http_close_cl]
+    call http_buf_puts
+    lea eax,[r15+54]
+    call http_buf_u64
+    lea rsi,[k_http_hdr_end]
+    call http_buf_puts
+    ; BITMAPFILEHEADER (14) + BITMAPINFOHEADER (40)
+    mov word [rdi],'BM'
+    lea eax,[r15+54]
+    mov [rdi+2],eax                     ; file size
+    mov dword [rdi+6],0
+    mov dword [rdi+10],54               ; pixel data offset
+    mov dword [rdi+14],40               ; info header size
+    mov [rdi+18],r12d                   ; width
+    mov eax,r13d
+    neg eax
+    mov [rdi+22],eax                    ; -height: rows run top to bottom
+    mov dword [rdi+26],1 | (32<<16)     ; 1 plane, 32 bits per pixel
+    mov dword [rdi+30],0                ; BI_RGB
+    mov [rdi+34],r15d                   ; image size
+    mov dword [rdi+38],2835             ; 72 dpi
+    mov dword [rdi+42],2835
+    mov qword [rdi+46],0                ; no palette
+    add rdi,54
+    lea rsi,[http_hdr_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov rdi,rbx
+    call tcp_send
+    test eax,eax
+    jz .done
+
+    ; Direct copy for BGRX (pixel_format=1 or BitMask matching B,G,R,x);
+    ; normalize RGBX (pixel_format=0) and other BitMask modes to BGRX.
+    mov r14,[fb]
+    mov eax,[pixel_format]
+    cmp eax,1
+    je .direct
+    cmp eax,2
+    jne .conv_rows
+    cmp dword [masks],0x00ff0000
+    jne .conv_rows
+    cmp dword [masks+4],0x0000ff00
+    jne .conv_rows
+    cmp dword [masks+8],0x000000ff
+    jne .conv_rows
+.direct:
+    cmp r12d,[stride]
+    jne .rows
+    mov rdi,rbx                         ; no padding between rows: one send
+    mov rsi,r14
+    mov edx,r15d
+    call tcp_send
+    jmp .done
+.rows:
+    mov rdi,rbx
+    mov rsi,r14
+    lea edx,[r12d*4]
+    call tcp_send
+    test eax,eax
+    jz .done
+    mov eax,[stride]
+    lea r14,[r14+rax*4]
+    dec r13d
+    jnz .rows
+    mov eax,1
+    jmp .done
+
+.conv_rows:
+    mov rbp,r14                         ; current pixel ptr in row
+    mov r15d,r12d                       ; pixels remaining in row
+.conv_chunk:
+    mov eax,256                         ; 256 pixels = 1024 B (http_hdr_buf)
+    cmp r15d,eax
+    cmovb eax,r15d
+    push rax
+    mov r9d,eax
+    lea r10,[http_hdr_buf]
+    cmp dword [pixel_format],0
+    jne .conv_mask_lp
+.conv_rgbx_lp:
+    mov eax,[rbp]                       ; 0xXXBBGGRR (bytes R,G,B,X)
+    mov edx,eax
+    and eax,0x0000ff00                  ; keep G
+    movzx ecx,dl                        ; R
+    shl ecx,16
+    or eax,ecx
+    shr edx,16
+    movzx edx,dl                        ; B
+    or eax,edx                          ; 0x00RRGGBB (bytes B,G,R,0)
+    mov [r10],eax
+    add rbp,4
+    add r10,4
+    dec r9d
+    jnz .conv_rgbx_lp
+    jmp .conv_send
+.conv_mask_lp:
+    mov edi,[rbp]
+    mov esi,[masks]
+    call .chan8                         ; R
+    mov r11d,eax
+    shl r11d,16
+    mov esi,[masks+4]
+    call .chan8                         ; G
+    shl eax,8
+    or r11d,eax
+    mov esi,[masks+8]
+    call .chan8                         ; B
+    or r11d,eax
+    mov [r10],r11d
+    add rbp,4
+    add r10,4
+    dec r9d
+    jnz .conv_mask_lp
+.conv_send:
+    pop rax
+    sub r15d,eax
+    mov edx,eax
+    shl edx,2
+    mov rdi,rbx
+    lea rsi,[http_hdr_buf]
+    call tcp_send
+    test eax,eax
+    jz .done
+    test r15d,r15d
+    jnz .conv_chunk
+    mov eax,[stride]
+    lea r14,[r14+rax*4]
+    dec r13d
+    jnz .conv_rows
+    mov eax,1
+    jmp .done
+
+.chan8:                                 ; edi=pixel, esi=mask -> eax=0..255 (clobbers rcx,rdx,r8)
+    xor eax,eax
+    test esi,esi
+    jz .chan8_ret
+    bsf ecx,esi
+    mov eax,edi
+    and eax,esi
+    shr eax,cl
+    mov r8d,esi
+    shr r8d,cl
+    cmp r8d,255
+    je .chan8_ret
+    imul rax,255
+    xor edx,edx
+    div r8
+.chan8_ret:
+    ret
+.fail:
+    xor eax,eax
+.done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; Case-insensitive ASCII prefix match: http_istarts(rdi=hay, rsi=needle, ecx=len)
@@ -1870,7 +2088,7 @@ http_try_handle:
     lea rdx,[k_p_models]
     call http_slice_eq
     test eax,eax
-    jz .chk_apps
+    jz .chk_shot
     test ebp,HTTP_AUTHORIZED
     jz .unauthorized
     lea rdi,[http_resp_buf]
@@ -1889,6 +2107,28 @@ http_try_handle:
     lea rdx,[k_ct_json]
     call http_send_simple
     jmp .finish_conn
+
+.chk_shot:
+%ifdef HTTP_HAS_FB
+    ; GET /screenshot (what is on the screen, chat included: token required)
+    mov rdi,[rsp+16]
+    mov esi,[rsp+24]
+    lea rdx,[k_p_shot]
+    call http_slice_eq
+    test eax,eax
+    jz .chk_apps
+    test ebp,HTTP_AUTHORIZED
+    jz .unauthorized
+    cmp qword [fb],0
+    je .not_found
+    cmp dword [width],0
+    je .not_found
+    cmp dword [height],0
+    je .not_found
+    mov rdi,rbx
+    call http_send_screenshot
+    jmp .finish_conn
+%endif
 
 .chk_apps:
 %ifdef QWEN35_ENGINE
