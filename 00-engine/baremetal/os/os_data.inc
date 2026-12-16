@@ -523,14 +523,23 @@ k_os_coding_e:     db ']',10,0
 k_os_reset_msg:    db '[OS reset to factory defaults]',10,0
 k_os_len_lim:      db 10,'[token limit reached]',0
 k_os_tls_on:       db '[Agent Tools: ON]',10,0
+k_os_c_temp:       db '/temp',0
+k_os_temp_0:       db 'Temperature ',0
+k_os_temp_1:       db ' (sampling; /temp 0 = greedy)',10,0
+k_os_temp_greedy:  db ' (greedy: always the most likely token; may loop)',10,0
+k_os_temp_usage:   db 'Usage: /temp 0..2  (e.g. /temp 0.6; 0 = greedy)',10,0
+k_os_stopped:      db ' [stopped]',0
+k_os_dot:          db '.',0
+align 4
+k_os_f1000:        dd 1000.0
 k_os_tls_off:      db '[Agent Tools: OFF]',10,0
 k_os_st_0:         db '[model=',0
 k_os_st_1:         db ' | fam=',0
 k_os_st_2:         db ' | ctx=',0
 k_os_st_3:         db ' | layers=',0
 k_os_st_4:         db ' | experts=',0
-k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
-                   db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10,0
+k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
+                   db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10,0
 
 k_os_c_reset:      db '/reset',0
 k_os_c_clear:      db '/clear',0

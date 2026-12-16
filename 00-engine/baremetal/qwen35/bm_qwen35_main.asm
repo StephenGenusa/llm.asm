@@ -115,6 +115,7 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define LLM_OPS_DECODE_STEP     40
 %define LLM_OPS_COMMIT_LAST     48
 %define LLM_OPS_GET_INFO        56
+%define LLM_OPS_SET_TEMP        64
 
 %define LLM_INFO_NAME_PTR       0
 %define LLM_INFO_ARCH_PTR       8
@@ -162,7 +163,21 @@ bm_qwen35_entry:
     mov qword [gen_count],192
     mov byte [no_think],1
     mov byte [raw_mode],0
-    mov dword [temperature],0
+    ; Sample instead of greedy decoding: Qwen3.5/Qwen4 thinking models loop endlessly
+    ; under greedy decoding. Qwen's recommended thinking-mode settings; /temp changes
+    ; the temperature (0 = greedy).
+    mov dword [temperature],__?float32?__(0.6)
+    mov dword [sample_p],__?float32?__(0.95)
+    mov dword [sample_k],20
+    rdtsc                               ; seed the xorshift sampler (no getrandom here)
+    shl rdx,32
+    or rax,rdx
+    mov rdx,0x9e3779b97f4a7c15
+    xor rax,rdx
+    jnz .seed_ok
+    inc rax
+.seed_ok:
+    mov [rng_state],rax
 
     lea rdi,[k_bm_open]
     call sys_write_str
@@ -315,6 +330,8 @@ bm_qwen35_entry:
     mov [rbx+LLM_OPS_COMMIT_LAST],rcx
     lea rcx,[bm_llm_get_info]
     mov [rbx+LLM_OPS_GET_INFO],rcx
+    lea rcx,[bm_llm_set_temp]
+    mov [rbx+LLM_OPS_SET_TEMP],rcx
 .skip_ops:
 
     ; Bring up bare-metal NIC + DHCPv4 AFTER 20.5 GiB GPU weight upload so
@@ -572,7 +589,15 @@ bm_llm_greedy_head:
     push r13
     push r14
     push r15
+    test dword [temperature],0x7fffffff
+    jz .greedy
+    call project_head                   ; full logits for the sampler
+    call flush_graph
+    call sample_logits
+    jmp .out
+.greedy:
     call greedy_head
+.out:
     pop r15
     pop r14
     pop r13
@@ -589,7 +614,16 @@ bm_llm_decode_step:
     push r13
     push r14
     push r15
+    mov [bm_last_tok],edi
+    lea rsi,[bm_last_tok]
+    mov edx,1
+    call bm_hist_put
+    mov edi,[bm_last_tok]
     call decode_step_and_head
+    test dword [temperature],0x7fffffff
+    jz .picked
+    call sample_logits                  ; decode_step_and_head left the logits in [logits]
+.picked:
     push rax
     mov rcx,[bm_env_ptr]
     mov rcx,[rcx+ENV_HUD_METRICS]
@@ -615,6 +649,7 @@ bm_llm_commit_last:
     mov [bm_last_tok],edi
     lea rsi,[bm_last_tok]
     mov edx,1
+    call bm_hist_put
     call forward
     mov rax,[bm_env_ptr]
     mov rcx,[rax+ENV_HUD_METRICS]
@@ -664,6 +699,38 @@ bm_llm_get_info:
     mov [rdi+LLM_INFO_TOK_TR_CLOSE],eax
     ret
 
+; Record rdx token ids at rsi into sample_history[position..] (the sampler's
+; repeat-penalty window). Preserves rsi, rdx.
+bm_hist_put:
+    push rcx
+    push rsi
+    push rdi
+    mov rdi,[position]
+    lea rcx,[rdi+rdx]
+    cmp rcx,65536                       ; sample_history capacity
+    ja .out
+    lea rdi,[sample_history+rdi*4]
+    mov rcx,rdx
+    cld
+    rep movsd
+.out:
+    pop rdi
+    pop rsi
+    pop rcx
+    ret
+
+; void bm_llm_set_temp(edi = temperature as f32 bits; <=0 or non-finite = greedy)
+bm_llm_set_temp:
+    test edi,0x80000000                 ; negative or -0.0 -> greedy (+0.0)
+    jnz .zero
+    cmp edi,0x7f800000                  ; Inf/NaN -> greedy (+0.0)
+    jae .zero
+    mov [temperature],edi
+    ret
+.zero:
+    mov dword [temperature],0
+    ret
+
 bm_prefill_ids:
     mov [bm_chunk_in],rsi
     mov [bm_chunk_rem],rdx
@@ -676,6 +743,7 @@ bm_prefill_ids:
     cmova rdx,rax
     mov [bm_chunk_sz],rdx
     mov rsi,[bm_chunk_in]
+    call bm_hist_put
     call forward
     mov rax,[bm_env_ptr]
     call [rax+ENV_NET_POLL_RX]

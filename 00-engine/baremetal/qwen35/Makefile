@@ -24,8 +24,9 @@ $(BUILD)/decode_quant.inc: $(QWEN35)/base_kernels/kernels_q4k_dp4a_sm86.asm | $(
 $(BUILD)/kernels.o: $(QWEN35)/kernels.asm $(wildcard $(QWEN35)/kernels_*.asm $(QWEN35)/*.inc) $(BUILD)/decode_quant.inc $(BUILD)/q8_imma.inc | $(BUILD)
 	$(ASM) -o $@ $<
 
-$(BUILD)/math.o: $(SHARED)/math.asm $(SHARED)/isa.inc | $(BUILD)
-	$(ASM) -o $@ $<
+# Bare-metal CPU init only requires AVX/XSAVE, not FMA3; build math.o with AVX1=1.
+$(BUILD)/math.o: $(SHARED)/math.asm $(SHARED)/isa.inc Makefile | $(BUILD)
+	$(ASM) -DAVX1=1 -o $@ $<
 
 # host_tokenizer.asm splits GGUF prompts; this payload has no Linux syscalls.
 $(BUILD)/tokenizer.o: $(SHARED)/tokenizer.asm $(SHARED)/constants.inc Makefile | $(BUILD)

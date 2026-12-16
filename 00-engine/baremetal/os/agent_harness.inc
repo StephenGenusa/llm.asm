@@ -1691,6 +1691,13 @@ ag_stream_feed:
     ret
 
 ; TUI output callback: streams model text directly into Left Chat + COM1
+; agent_apply_temp: send [agent_temp_milli] / 1000 to the engine's sampler.
+agent_apply_temp:
+    cvtsi2ss xmm0,dword [agent_temp_milli]
+    divss xmm0,[k_os_f1000]
+    movd edi,xmm0
+    jmp llm_hal_set_temp
+
 agent_tui_out_cb:
     ; rdi=bytes, esi=len, rdx=ctx -> eax=1
     mov esi,esi
@@ -1730,6 +1737,7 @@ agent_run_steps:
     mov [ag_step_http],r9b
 
     mov [ag_tot_prompt_toks],rdi
+    mov byte [ag_stop_req],0
     mov qword [ag_tot_comp_toks],0
     mov qword [ag_final_tps10],0
     mov qword [ag_finish_reason],0
@@ -1871,6 +1879,8 @@ agent_run_steps:
     call wm_bg_pump
     cmp dword [rsp+40],0
     jne .no_tui_poll
+    cmp byte [ag_stop_req],0            ; Esc in the chat pane: stop this reply
+    jne .user_stop
     call net_poll_rx_only
 .no_tui_poll:
     ; If a complete </tool_call> was just captured -> execute tool & continue KV!
@@ -2088,6 +2098,23 @@ agent_run_steps:
     call ag_flush_tag
     mov qword [ag_finish_reason],0
     mov byte [agent_need_im_end],1
+    jmp .fin_all
+
+.user_stop:
+    ; The reply so far stays in the KV cache (minus the token just shown);
+    ; the next turn closes it with the end-of-turn marker like a normal stop.
+    call ag_flush_tag
+    mov byte [ag_tc_state],0
+    mov dword [ag_tag_len],0
+    mov byte [agent_need_im_end],1
+    mov qword [ag_finish_reason],3
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_stopped]
+    call wm_chat_puts
+    mov byte [ag_in_think],0
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
 
 .fin_all:
     cmp byte [ag_coding_shown],0
@@ -2466,6 +2493,8 @@ os_main_run:
     mov dword [q35_hud_metrics+HM_THINK_ON],1
     mov byte [agent_tools_on],1
     mov byte [agent_http_tools],0
+    mov dword [agent_temp_milli],600    ; sampling temperature 0.6 (/temp)
+    call agent_apply_temp
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
 
@@ -2556,6 +2585,8 @@ os_main_run:
     mov dword [q35_hud_metrics+HM_THINK_ON],1
     mov byte [agent_tools_on],1
     mov byte [agent_http_tools],0
+    mov dword [agent_temp_milli],600    ; sampling temperature 0.6 (/temp)
+    call agent_apply_temp
     call os_theme_init
     call app_fs_init
     mov byte [wm_right_mode],WM_MODE_HUD
@@ -2730,6 +2761,120 @@ os_main_run:
     jmp .os_lp
 
 .chk_apps:
+    ; "/temp [T]": sampling temperature 0..2 (0 = greedy), shown with no argument
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_temp]
+    mov ecx,5
+    call http_istarts
+    test eax,eax
+    jz .chk_apps_cmd
+    lea rbx,[agent_input_buf+5]
+    mov al,[rbx]
+    test al,al
+    jz .temp_show
+    cmp al,' '
+    jne .chk_apps_cmd
+.temp_sp:
+    inc rbx
+    cmp byte [rbx],' '
+    je .temp_sp
+    cmp byte [rbx],0
+    je .temp_show
+    ; parse D[.DDD] -> thousandths in r8d
+    xor r8d,r8d
+    xor ecx,ecx                         ; integer digits seen
+.temp_int:
+    movzx eax,byte [rbx]
+    sub eax,'0'
+    cmp eax,9
+    ja .temp_int_end
+    imul r8d,r8d,10
+    add r8d,eax
+    inc ecx
+    inc rbx
+    cmp r8d,100
+    ja .temp_usage
+    jmp .temp_int
+.temp_int_end:
+    imul r8d,r8d,1000
+    mov r9d,100                         ; place value of the next fraction digit
+    cmp byte [rbx],'.'
+    jne .temp_end
+    inc rbx
+.temp_frac:
+    movzx eax,byte [rbx]
+    sub eax,'0'
+    cmp eax,9
+    ja .temp_end
+    inc ecx
+    imul eax,r9d
+    add r8d,eax
+    mov eax,r9d
+    xor edx,edx
+    mov r10d,10
+    div r10d
+    mov r9d,eax
+    inc rbx
+    jmp .temp_frac
+.temp_end:
+    test ecx,ecx
+    jz .temp_usage
+.temp_trail:
+    cmp byte [rbx],' '
+    jne .temp_chk
+    inc rbx
+    jmp .temp_trail
+.temp_chk:
+    cmp byte [rbx],0
+    jne .temp_usage
+    cmp r8d,2000
+    ja .temp_usage
+    mov [agent_temp_milli],r8d
+    call agent_apply_temp
+.temp_show:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_temp_0]
+    call wm_chat_puts
+    mov eax,[agent_temp_milli]
+    xor edx,edx
+    mov ecx,1000
+    div ecx
+    push rdx
+    mov edi,eax
+    call wm_chat_print_u64
+    lea rdi,[k_os_dot]
+    call wm_chat_puts
+    pop rax                             ; thousandths 0..999 -> ".DDD"
+    mov ecx,10
+    xor edx,edx
+    div ecx
+    add dl,'0'
+    mov [wm_str_buf+2],dl
+    xor edx,edx
+    div ecx
+    add dl,'0'
+    mov [wm_str_buf+1],dl
+    add al,'0'
+    mov [wm_str_buf+0],al
+    mov byte [wm_str_buf+3],0
+    lea rdi,[wm_str_buf]
+    call wm_chat_puts
+    lea rdi,[k_os_temp_1]
+    cmp dword [agent_temp_milli],0
+    jne .temp_tail
+    lea rdi,[k_os_temp_greedy]
+.temp_tail:
+    call wm_chat_puts
+    jmp .os_lp
+.temp_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_temp_usage]
+    call wm_chat_puts
+    jmp .os_lp
+
+.chk_apps_cmd:
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_apps]
     call tc_streq

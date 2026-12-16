@@ -2047,10 +2047,14 @@ wm_bg_pump:
     jmp .k_next
 
 .k_chat:
+    cmp ebx,KEY_ESC
+    jne .k_chat_scroll
+    mov byte [ag_stop_req],1            ; agent_run_steps stops the reply
+    jmp .k_next
+.k_chat_scroll:
     mov edi,ebx
     call wm_chat_scroll_key             ; scroll back while the model is writing
     jmp .k_next
-
 .bg_tab:
     call wm_toggle_focus
     jmp .k_next

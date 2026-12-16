@@ -24,7 +24,8 @@
 %define LLM_OPS_DECODE_STEP     40
 %define LLM_OPS_COMMIT_LAST     48
 %define LLM_OPS_GET_INFO        56
-%define LLM_OPS_TABLE_SIZE      64
+%define LLM_OPS_SET_TEMP        64      ; void(edi = sampling temperature, f32 bits; 0 = greedy)
+%define LLM_OPS_TABLE_SIZE      72
 
 ; Model metadata struct filled by LLM_OPS_GET_INFO (128 bytes):
 %define LLM_INFO_NAME_PTR       0       ; u64 -> NUL-terminated dynamic GGUF name
@@ -89,6 +90,14 @@ llm_hal_prefill:
     jz .ret
     jmp rax
 .ret:
+    ret
+
+llm_hal_set_temp:
+    mov rax,[llm_ops_table+LLM_OPS_SET_TEMP]
+    test rax,rax
+    jz .none
+    jmp rax
+.none:
     ret
 
 llm_hal_greedy_head:
