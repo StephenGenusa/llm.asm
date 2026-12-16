@@ -314,7 +314,65 @@ _start:
     cmp byte [wm_right_mode],WM_MODE_APP
     FAIL_UNLESS e,14
 
-    ; 15. Hiding the arrow leaves none of it behind, whatever was drawn over it meanwhile
+    ; 15. Footer hints: TAB toggles focus, F1/F2/F3 switch the right pane, ESC focuses
+    ;     the chat; the gap between two hints does nothing
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    mov edi,40                          ; TAB:Switch Focus
+    mov esi,785
+    call click
+    cmp byte [wm_focus],WM_FOCUS_RIGHT
+    FAIL_UNLESS e,15
+    mov edi,360+8                       ; ESC:Chat
+    mov esi,785
+    call click
+    cmp byte [wm_focus],WM_FOCUS_CHAT
+    FAIL_UNLESS e,15
+    mov edi,160+8                       ; F1:HUD
+    mov esi,785
+    call click
+    cmp byte [wm_right_mode],WM_MODE_HUD
+    FAIL_UNLESS e,15
+    mov edi,224+8                       ; F2:Apps
+    mov esi,785
+    call click
+    cmp byte [wm_right_mode],WM_MODE_APPS
+    FAIL_UNLESS e,15
+    mov edi,296+8                       ; F3:App
+    mov esi,785
+    call click
+    cmp byte [wm_right_mode],WM_MODE_APP
+    FAIL_UNLESS e,15
+    mov edi,212                         ; between F1:HUD and F2:Apps
+    mov esi,785
+    call click
+    cmp byte [wm_right_mode],WM_MODE_APP
+    FAIL_UNLESS e,15
+    cmp byte [wm_focus],WM_FOCUS_CHAT
+    FAIL_UNLESS e,15
+
+    ; 16. Mode switch while holding a button clears the grab on release:
+    ;     a later click outside the canvas must not deliver a stale release to the app
+    mov edi,APP_CANVAS_X+APP_PX
+    mov esi,APP_CANVAS_Y+APP_PY
+    call move_to
+    mov byte [xhci_mouse_btn],1
+    mov byte [xhci_mouse_press],1
+    call poll                           ; n=5, grabbed by app
+    mov byte [wm_right_mode],WM_MODE_HUD
+    mov byte [xhci_mouse_btn],0
+    call poll                           ; released while in HUD -> clears grab
+    mov byte [wm_right_mode],WM_MODE_APP
+    mov edi,300
+    mov esi,400
+    call click                          ; click+release on chat pane: n must stay 5
+    call wm_render_right_pane
+    mov edi,APP_CANVAS_X+APP_PX+1
+    mov esi,APP_CANVAS_Y+APP_PY+1
+    call pixel
+    cmp eax,0x00a00501                  ; still n=5, b=1 (no spurious release)
+    FAIL_UNLESS e,16
+
+    ; 17. Hiding the arrow leaves none of it behind, whatever was drawn over it meanwhile
     call mouse_hide
     lea rsi,[fbmem]
     mov ecx,1280*800
@@ -330,7 +388,7 @@ _start:
     xor edi,edi
     jmp exit
 .left:
-    mov edi,15
+    mov edi,17
 exit:
     mov eax,60
     syscall

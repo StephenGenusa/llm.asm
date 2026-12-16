@@ -2189,7 +2189,8 @@ wm_bg_pump:
 ; wm_mouse_event() - act on the mouse event mouse_tick just reported (KEY_MOUSE):
 ;   wheel        over the chat: scroll it 3 lines; over the launcher: move the selection
 ;   left press   on a pane: focus it; on a launcher row: run that app;
-;                on a top-bar tab (F1:HUD F2:APPS F3:app): same as the key
+;                on a top-bar tab (F1:HUD F2:APPS F3:app) or a footer hint
+;                (TAB F1 F2 F3 ESC): same as the key
 ;   any button   pressed on the running C app's canvas, and its release wherever
 ;                the pointer is by then: on_mouse(buttons), then redraw the app
 ; Called from wm_read_chat_line and wm_bg_pump, so it works while the model writes.
@@ -2237,6 +2238,39 @@ wm_mouse_event:
     jz .app
     mov r12d,[mouse_x]
     mov r13d,[mouse_y]
+    ; Footer hints (wm_draw_bottom_bar: y 770..799, 8 px text from x 16) act as the keys do:
+    ; "TAB:Switch Focus  F1:HUD  F2:Apps  F3:App  ESC:Chat"
+    lea eax,[r13d-770]
+    cmp eax,30
+    jae .topbar
+    cmp r12d,16
+    jb .app
+    cmp r12d,16+16*8                    ; TAB:Switch Focus
+    jb .foot_tab
+    cmp r12d,16+18*8
+    jb .app
+    cmp r12d,16+24*8                    ; F1:HUD
+    jb .tab_hud
+    cmp r12d,16+26*8
+    jb .app
+    cmp r12d,16+33*8                    ; F2:Apps
+    jb .tab_apps
+    cmp r12d,16+35*8
+    jb .app
+    cmp r12d,16+41*8                    ; F3:App
+    jb .tab_app
+    cmp r12d,16+43*8
+    jb .app
+    cmp r12d,16+51*8                    ; ESC:Chat
+    jae .app
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    jmp .done
+.foot_tab:
+    call wm_toggle_focus
+    jmp .done
+.topbar:
     ; Top-bar tabs (wm_draw_topbar: y 10..35; F1 x 674, F2 x 760, F3 x 854) act as the keys do
     lea eax,[r13d-10]
     cmp eax,26
@@ -2253,6 +2287,7 @@ wm_mouse_event:
     jb .app
     cmp r12d,854+156
     jae .app
+.tab_app:
     cmp dword [wm_active_app],0         ; F3: only when an app has been run
     jl .app
     mov byte [wm_right_mode],WM_MODE_APP
