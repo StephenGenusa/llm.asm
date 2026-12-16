@@ -2189,6 +2189,8 @@ wm_bg_pump:
 ; wm_mouse_event() - act on the mouse event mouse_tick just reported (KEY_MOUSE):
 ;   wheel        over the chat: scroll it 3 lines; over the launcher: move the selection
 ;   left press   on a pane: focus it; on a launcher row: run that app
+;   any button   pressed on the running C app's canvas, and its release wherever
+;                the pointer is by then: on_mouse(buttons), then redraw the app
 ; Called from wm_read_chat_line and wm_bg_pump, so it works while the model writes.
 ; ----------------------------------------------------------------------------
 wm_mouse_event:
@@ -2231,28 +2233,28 @@ wm_mouse_event:
 
 .buttons:
     test byte [mouse_ev_press],1        ; left button went down
-    jz .done
+    jz .app
     cmp r13d,WM_LEFT_Y
-    jb .done
+    jb .app
     cmp r13d,WM_LEFT_Y+WM_LEFT_H
-    jae .done
+    jae .app
     cmp r12d,WM_LEFT_X
-    jb .done
+    jb .app
     cmp r12d,WM_LEFT_X+WM_LEFT_W
     jae .click_right
     cmp byte [wm_focus],WM_FOCUS_CHAT
-    je .done
+    je .app
     mov byte [wm_focus],WM_FOCUS_CHAT
     call wm_draw_topbar
     call wm_draw_focus_borders
-    jmp .done
+    jmp .app
 .click_right:
     cmp r12d,WM_RIGHT_X
-    jb .done
+    jb .app
     cmp r12d,WM_RIGHT_X+WM_RIGHT_W
-    jae .done
+    jae .app
     cmp byte [wm_right_mode],WM_MODE_HUD
-    je .done                            ; the HUD takes no input
+    je .app                             ; the HUD takes no input
     cmp byte [wm_focus],WM_FOCUS_RIGHT
     je .focused
     mov byte [wm_focus],WM_FOCUS_RIGHT
@@ -2260,11 +2262,11 @@ wm_mouse_event:
     call wm_draw_focus_borders
 .focused:
     cmp byte [wm_right_mode],WM_MODE_APPS
-    jne .done
+    jne .app
     ; Launcher rows: 34 px each from APP_CANVAS_Y + 56 (wm_draw_apps_launcher)
     mov eax,[mouse_y]                   ; (the draw calls above do not keep r13)
     sub eax,APP_CANVAS_Y+56
-    jl .done
+    jl .app
     xor edx,edx
     mov ecx,34
     div ecx
@@ -2272,17 +2274,74 @@ wm_mouse_event:
     mov edi,eax
     call wm_launcher_nth_slot
     cmp eax,0
-    jl .done
+    jl .app
     mov [wm_apps_sel],ebx
     mov [wm_active_app],eax
     mov byte [wm_right_mode],WM_MODE_APP
     call wm_draw_topbar
     call wm_draw_focus_borders
     call wm_render_right_pane
+    jmp .done                           ; this click chose the app; it is not sent to it
+
+.app:
+    cmp byte [wm_right_mode],WM_MODE_APP
+    jne .done
+    mov edi,[wm_active_app]
+    cmp edi,0
+    jl .done
+    lea ebx,[edi+1]                     ; 1-based slot token for wm_mouse_grab
+    cmp byte [mouse_ev_press],0
+    je .no_press
+    call wm_mouse_in_canvas             ; a press reaches the app only on its canvas ...
+    jnc .done
+    mov [wm_mouse_grab],bl
+    jmp .send
+.no_press:
+    movzx eax,byte [mouse_btn]
+    cmp al,[mouse_ev_prev]
+    je .done                            ; wheel only
+    cmp [wm_mouse_grab],bl              ; ... and only the app that got the press gets the release,
+    jne .done                           ; wherever the pointer is by then
+.send:
+    mov bl,[mouse_btn]                  ; keep mouse_b() consistent with b on press+release
+    movzx esi,bl
+    or sil,[mouse_ev_press]             ; pressed and released inside one poll: the press first
+    mov [mouse_btn],sil
+    mov edi,[wm_active_app]
+    call app_fs_dispatch_mouse
+    mov [mouse_btn],bl
+    movzx esi,bl
+    mov al,[mouse_ev_press]
+    not al
+    or al,sil
+    cmp al,0xff
+    je .done
+    mov edi,[wm_active_app]             ; ... then the release
+    call app_fs_dispatch_mouse
 .done:
+    cmp byte [mouse_btn],0
+    jne .ret
+    mov byte [wm_mouse_grab],0
+.ret:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; CF = 1 when the pointer is over the app canvas
+wm_mouse_in_canvas:
+    mov eax,[mouse_x]
+    sub eax,APP_CANVAS_X
+    cmp eax,APP_CANVAS_W
+    jae .out
+    mov eax,[mouse_y]
+    sub eax,APP_CANVAS_Y
+    cmp eax,APP_CANVAS_H
+    jae .out
+    stc
+    ret
+.out:
+    clc
     ret
 
 ; ============================================================================
@@ -2506,7 +2565,32 @@ tc_os_call:
     je .do_vtot
     cmp ebx,SYS_LAST_TPS
     je .do_tps
+    cmp ebx,SYS_MOUSE_X
+    je .do_mx
+    cmp ebx,SYS_MOUSE_Y
+    je .do_my
+    cmp ebx,SYS_MOUSE_B
+    je .do_mb
     xor eax,eax
+    jmp .ret
+
+; mouse_x() / mouse_y(): pointer in canvas pixels, -1 when it is not over the canvas
+.do_mx:
+    call wm_mouse_in_canvas
+    mov rax,-1
+    jnc .ret
+    mov eax,[mouse_x]
+    sub eax,APP_CANVAS_X
+    jmp .ret
+.do_my:
+    call wm_mouse_in_canvas
+    mov rax,-1
+    jnc .ret
+    mov eax,[mouse_y]
+    sub eax,APP_CANVAS_Y
+    jmp .ret
+.do_mb:
+    movzx eax,byte [mouse_btn]          ; 1 left, 2 right, 4 middle
     jmp .ret
 
 .do_clear:

@@ -395,7 +395,9 @@ db 'int gpu_temp();    // degrees C',10
 db 'int vram_used();   // MiB (not bytes)',10
 db 'int vram_total();  // MiB (not bytes)',10
 db 'int last_tps();    // tokens/s of the last reply',10
-db 'Callbacks: void on_init(), void on_key(int k), void on_tick(), void on_draw().',10
+db 'int mouse_x(); int mouse_y(); // pointer on the canvas, -1 when outside',10
+db 'int mouse_b();     // buttons held: 1=left 2=right 4=middle',10
+db 'Callbacks: void on_init(), void on_key(int k), void on_tick(), void on_draw(), void on_mouse(int b) (a button went down or up; b as mouse_b()).',10
 db 'Keys: ASCII (0-9, + - * / = c, 13=Enter, 8=BS), 0x81=Up,0x82=Down,0x83=Left,0x84=Right.',10
 db 'Example C app:',10
 db '#include <os.h>',10

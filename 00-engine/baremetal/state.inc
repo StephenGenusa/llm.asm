@@ -362,7 +362,8 @@ mouse_idle:         resb 1
 mouse_btn:          resb 1              ; buttons as of the last event
 mouse_ev_press:     resb 1              ; last event: buttons that went down
 mouse_ev_prev:      resb 1              ; last event: buttons before it
-resb 2
+wm_mouse_grab:      resb 1              ; the running app got a press and is owed the release
+resb 1
 mouse_ev_wheel:     resd 1              ; last event: wheel steps (+ = away from the user)
 mouse_x:            resd 1              ; pointer, screen pixels
 mouse_y:            resd 1
