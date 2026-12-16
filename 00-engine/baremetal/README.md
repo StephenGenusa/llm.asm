@@ -8,6 +8,47 @@ Connect to the IPv4 address and port printed by `/net`. Use the boot token in th
 
 Only the local keyboard or serial console can enable remote tools with `/httptools on`. The local `/tools` permission must also be on. `/httptools off` or `/reset` disables remote tools again. The listener uses plaintext HTTP. [Security and disclosure policy](../../SECURITY.md)
 
+### Chat completions request
+
+`POST /v1/chat/completions` takes the OpenAI chat request. One request is served at a time and each one starts from an empty context, so send the whole conversation every time.
+
+| Field | Accepted | Notes |
+|---|---|---|
+| `messages` | 1 to 64 messages (more are ignored) | Roles `system`, `developer` (same as `system`), `user`, `assistant`, `tool`. `content` is a string or a list of `{"type":"text","text":…}` parts. Other part types are skipped. |
+| `stream` | `true` / `false` | Server-sent `chat.completion.chunk` events ending with `data: [DONE]`. |
+| `stream_options` | `{"include_usage": true}` | Adds a last chunk with `usage` and an empty `choices`. |
+| `max_tokens`, `max_completion_tokens` | 1 to 4096, default 1024 | Values outside the range are clamped. |
+| `temperature` | 0 to 2 | 0 is greedy. Default: the console's `/temp` (0.6 at boot). |
+| `top_p` | 0 to 1 | 0 is greedy. Default 0.95. |
+| `top_k` | 1 to 1000 | Not an OpenAI field. Default 20. |
+| `seed` | integer | Seeds the sampler for this request, so that it can be repeated. |
+| `stop` | a string or up to 4 strings, each up to 63 bytes | The reply ends before the first one that turns up; it is not included. `finish_reason` is `stop`. |
+| `n` | 1 | |
+| `tools` | list of `{"type":"function","function":{…}}` | See below. |
+| `tool_choice` | `"auto"`, `"none"` | |
+| `response_format` | `{"type":"text"}`, `{"type":"json_object"}` | See below. |
+
+A value outside these ranges returns 400 with `Unsupported or out-of-range parameter value`. That covers `n` above 1, `tool_choice` `"required"` or a named function, `response_format` `json_schema`, a fifth stop string, and `json_object` together with `tools`. Fields not in the table (`model`, `user`, `frequency_penalty`, `logprobs`, …) are ignored. `model` in the reply is always the loaded model.
+
+The sampling fields apply to that request only. The console's settings are back afterwards.
+
+`finish_reason` is `stop`, `length` (`max_tokens` reached, or a non-streamed reply over 32 KiB) or `tool_calls`.
+
+**Tools.** The definitions are placed in the system turn in the Qwen tool format, after your own system message if there is one. When the model calls a tool, nothing runs on the appliance: the reply carries `message.tool_calls` (streaming: one `delta.tool_calls` chunk with the complete call) and `finish_reason` `tool_calls`. Run the tool yourself and send the conversation again with the assistant message, including its `tool_calls`, and a `{"role":"tool","content":…}` message with the result. A reply carries at most one call. If the model's call cannot be read as `{"name":…,"arguments":…}` it comes back as ordinary text. Sending `tools`, or any system message, also keeps the appliance's own tools (`/httptools on`) out of that request.
+
+**JSON mode.** With `{"type":"json_object"}` the reply is one JSON object: tokens that would break JSON syntax are never picked, the model cannot stop before the object is closed, and thinking is skipped. Ask for JSON in the prompt as well, as it only constrains the syntax, and leave room in `max_tokens`: a reply that hits the limit is cut off mid-object.
+
+**Size limits.** A request, headers included, is at most 24 KiB (413 beyond that). The decoded message text and the tool definitions share 16 KiB. Tool definitions, tool calls or tool results that do not fit return 400 with `Messages and tools do not fit the request buffer`; plain message text beyond the limit is cut off.
+
+```sh
+curl http://<appliance-ip>:8080/v1/chat/completions \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Three primes as JSON, key \"primes\"."}],
+       "response_format":{"type":"json_object"},"temperature":0,"max_tokens":200}'
+```
+
+With the OpenAI Python client, set `base_url="http://<appliance-ip>:8080/v1"` and `api_key="<token>"`.
+
 ## Historical M0 firmware tests
 
 M0 boots a hand-built AMD64 PE32+ EFI application, loads the Qwen3 ASML v2 model and the GA10x R610 ELF from the boot volume, exits firmware boot services and accepts commands over COM1. Both the El Torito DVD and GPT USB images passed on Q35/KVM with OVMF, 4 GiB of guest RAM and standard VGA. The guest and native test executable run the same NASM firmware-data and page-table code.
