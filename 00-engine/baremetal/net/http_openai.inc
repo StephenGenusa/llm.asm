@@ -17,6 +17,8 @@
 %define HTTP_GEN_BUF_CAP    32768
 %define HTTP_RESP_BUF_CAP   65536
 %define HTTP_SSE_BUF_CAP    2048
+%define HTTP_STOP_MAX       4           ; "stop" sequences per request (OpenAI's limit)
+%define HTTP_STOP_CAP       64          ; each up to 63 bytes
 
 ; Request struct passed to bm_http_generate(rdi=req, rsi=out_stats):
 %define HREQ_MSGS_PTR       0
@@ -708,6 +710,56 @@ json_parse_string:
     call json_hex4
     cmp eax,-1
     je .err
+    ; UTF-16 surrogate pair (\uD800..\uDBFF + \uDC00..\uDFFF) -> 4-byte UTF-8
+    cmp eax,0xd800
+    jb .u_bmp
+    cmp eax,0xdbff
+    ja .u_bmp
+    lea rdx,[rsi+6]
+    cmp rdx,r15
+    ja .u_bmp
+    cmp byte [rsi],'\'
+    jne .u_bmp
+    cmp byte [rsi+1],'u'
+    jne .u_bmp
+    push rsi
+    push rax
+    add rsi,2
+    call json_hex4
+    cmp eax,0xdc00
+    jb .u_not_pair
+    cmp eax,0xdfff
+    ja .u_not_pair
+    pop rdx
+    add rsp,8
+    sub edx,0xd800
+    shl edx,10
+    sub eax,0xdc00
+    or eax,edx
+    add eax,0x10000
+    mov edx,eax
+    shr edx,18
+    or edx,0xf0
+    call .put_dl
+    mov edx,eax
+    shr edx,12
+    and edx,0x3f
+    or edx,0x80
+    call .put_dl
+    mov edx,eax
+    shr edx,6
+    and edx,0x3f
+    or edx,0x80
+    call .put_dl
+    mov edx,eax
+    and edx,0x3f
+    or edx,0x80
+    call .put_dl
+    jmp .lp
+.u_not_pair:
+    pop rax
+    pop rsi
+.u_bmp:
     ; Encode BMP scalar eax as UTF-8 (1, 2, or 3 bytes)
     cmp eax,0x80
     jb .emit_byte
@@ -867,8 +919,11 @@ json_parse_int:
 
 ; ----------------------------------------------------------------------------
 ; http_parse_chat_json(rdi=body, rsi=body_len) -> eax = 1 ok / 0 bad
-; Extracts: http_req_stream (0/1), http_req_max_tokens (1..2048),
-;           http_msgs[0..http_req_msg_count) with unescaped content!
+; Extracts: http_req_stream (0/1), http_req_max_tokens (1..4096),
+;           http_msgs[0..http_req_msg_count) with unescaped content,
+;           stop (a string or up to 4, each up to 63 bytes),
+;           stream_options.include_usage, n (only 1 is accepted).
+; A known field with a value out of range fails with http_req_bad_param = 1.
 ; ----------------------------------------------------------------------------
 http_parse_chat_json:
     push rbx
@@ -881,6 +936,9 @@ http_parse_chat_json:
     mov byte [http_req_stream],0
     mov qword [http_req_max_tokens],1024
     mov qword [http_req_msg_count],0
+    mov byte [http_req_bad_param],0
+    mov dword [http_stop_cnt],0
+    mov byte [http_req_usage],0
     lea rax,[http_msg_text_buf]
     mov [http_msg_text_cur],rax
 
@@ -954,7 +1012,7 @@ http_parse_chat_json:
 .is_mt:
     pop rsi
     test eax,eax
-    jz .chk_msgs
+    jz .chk_stop
     call json_parse_int
     cmp rax,1
     jae .mt_lo
@@ -967,6 +1025,190 @@ http_parse_chat_json:
     mov [http_req_max_tokens],rax
     call json_skip_value                ; skip any fractional suffix if present
     jmp .top_lp
+
+%macro JSON_KEY_IS 1                    ; ZF = 0 when the key just read is %1
+    push rsi
+    lea rdi,[http_json_key]
+    mov esi,r12d
+    lea rdx,[%1]
+    call http_slice_eq
+    pop rsi
+    test eax,eax
+%endmacro
+.chk_stop:
+    JSON_KEY_IS k_jk_stop
+    jz .chk_n
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'"'
+    je .stop_one
+    cmp byte [rsi],'['
+    je .stop_arr
+    cmp byte [rsi],'n'
+    jne .bad_param
+    call json_skip_value                ; null
+    jmp .top_lp
+.stop_one:
+    call .stop_add
+    jmp .top_lp
+.stop_arr:
+    inc rsi
+.stop_lp:
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],']'
+    je .stop_end
+    cmp byte [rsi],','
+    jne .stop_item
+    inc rsi
+    jmp .stop_lp
+.stop_item:
+    cmp byte [rsi],'"'
+    jne .bad_param
+    call .stop_add
+    jmp .stop_lp
+.stop_end:
+    inc rsi
+    jmp .top_lp
+.stop_add:                              ; rsi at the opening quote; returns only when it fits
+    mov eax,[http_stop_cnt]
+    cmp eax,HTTP_STOP_MAX
+    jae .stop_bad
+    shl eax,6                           ; * HTTP_STOP_CAP
+    lea rdi,[http_stop_strs]
+    add rdi,rax
+    mov edx,HTTP_STOP_CAP
+    call json_parse_string
+    cmp rax,-1
+    je .stop_syntax
+    cmp rax,HTTP_STOP_CAP
+    jae .stop_bad                       ; longer than 63 bytes
+    test eax,eax
+    jz .stop_ret                        ; "" stops nothing
+    mov ecx,[http_stop_cnt]
+    lea rdx,[http_stop_lens]
+    mov [rdx+rcx*4],eax
+    inc dword [http_stop_cnt]
+.stop_ret:
+    ret
+.stop_bad:
+    add rsp,8
+    jmp .bad_param
+.stop_syntax:
+    add rsp,8
+    jmp .fail
+.chk_n:
+    JSON_KEY_IS k_jk_n
+    jz .chk_sopts
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'n'                  ; null counts as 1
+    jne .n_num
+    lea rax,[rsi+4]
+    cmp rax,r15
+    ja .bad_param
+    cmp dword [rsi],'null'
+    jne .bad_param
+    add rsi,4
+    jmp .n_delim
+.n_num:
+    cmp byte [rsi],'1'
+    jne .bad_param
+    inc rsi
+    cmp rsi,r15
+    jae .top_lp
+    cmp byte [rsi],'.'
+    jne .n_delim
+    inc rsi                             ; allow 1.0, 1.00, ...
+    cmp rsi,r15
+    jae .bad_param
+    cmp byte [rsi],'0'
+    jne .bad_param
+.n_frac:
+    inc rsi
+    cmp rsi,r15
+    jae .top_lp
+    cmp byte [rsi],'0'
+    je .n_frac
+.n_delim:
+    cmp rsi,r15
+    jae .top_lp
+    movzx eax,byte [rsi]
+    cmp al,','
+    je .top_lp
+    cmp al,'}'
+    je .top_lp
+    cmp al,' '
+    je .top_lp
+    cmp al,9
+    je .top_lp
+    cmp al,10
+    je .top_lp
+    cmp al,13
+    je .top_lp
+    jmp .bad_param
+.chk_sopts:
+    JSON_KEY_IS k_jk_stream_opts
+    jz .chk_msgs
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'{'
+    je .so_obj
+    cmp byte [rsi],'n'
+    jne .bad_param
+    call json_skip_value                ; null
+    jmp .top_lp
+.so_obj:
+    inc rsi
+.so_lp:
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'}'
+    je .so_end
+    cmp byte [rsi],','
+    jne .so_key
+    inc rsi
+    jmp .so_lp
+.so_key:
+    lea rdi,[http_json_val]
+    mov edx,30
+    call json_parse_string
+    cmp rax,-1
+    je .fail
+    mov r12,rax
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],':'
+    jne .fail
+    inc rsi
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    push rsi
+    lea rdi,[http_json_val]
+    mov esi,r12d
+    lea rdx,[k_jk_incl_usage]
+    call http_slice_eq
+    pop rsi
+    test eax,eax
+    jz .so_val
+    cmp byte [rsi],'t'
+    sete byte [http_req_usage]
+.so_val:
+    call json_skip_value
+    jmp .so_lp
+.so_end:
+    inc rsi
+    jmp .top_lp
+.bad_param:
+    mov byte [http_req_bad_param],1
+    jmp .fail
 
 .chk_msgs:
     push rsi
@@ -1047,14 +1289,23 @@ http_parse_chat_json:
     push rsi
     lea rdi,[http_json_val]
     mov esi,eax
+    mov r13d,eax                        ; role length
     lea rdx,[k_jr_system]
     call http_slice_eq
     test eax,eax
+    jnz .r_sys
+    lea rdi,[http_json_val]
+    mov esi,r13d
+    lea rdx,[k_jr_developer]            ; newer clients' name for the system role
+    call http_slice_eq
+    test eax,eax
     jz .r_asst
+.r_sys:
     xor r13d,r13d                       ; 0 = system
     jmp .r_done
 .r_asst:
     lea rdi,[http_json_val]
+    mov esi,r13d
     lea rdx,[k_jr_assistant]
     call http_slice_eq
     test eax,eax
@@ -1360,6 +1611,162 @@ http_sse_token_cb:
     ret
 
 ; ----------------------------------------------------------------------------
+; http_stop_cb(rdi=bytes_ptr, esi=bytes_len, rdx=tcb) -> eax = 1 / 0 stop generating
+; Sits in front of the stream / buffer callback when the request has "stop"
+; sequences. Text goes on to http_inner_cb, except a tail that could still be the
+; start of a stop sequence, which waits in http_stop_hold. When a sequence completes,
+; the text before it is sent, http_stop_hit is set and generation is ended.
+; ----------------------------------------------------------------------------
+http_stop_cb:
+    cmp byte [http_stop_hit],0
+    je .go
+    xor eax,eax
+    ret
+.go:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r13d,esi
+    mov r14,rdx
+    mov dword [http_stop_out_len],0
+.byte:
+    test r13d,r13d
+    jz .flush
+    mov al,[r12]
+    inc r12
+    dec r13d
+    mov r8d,[http_stop_hold_len]
+    lea rdx,[http_stop_hold]
+    mov [rdx+r8],al
+    inc r8d                             ; r8d = held bytes
+    xor ebp,ebp                         ; longest held tail that starts a sequence
+    xor ebx,ebx
+.seq:
+    cmp ebx,[http_stop_cnt]
+    jae .scanned
+    lea rax,[http_stop_lens]
+    mov r15d,[rax+rbx*4]                ; this sequence's length
+    mov r9d,r15d
+    cmp r9d,r8d
+    ja .partial
+    call .tail_eq                       ; the whole sequence is at the end of what is held
+    je .complete
+.partial:
+    dec r9d
+    cmp r9d,r8d
+    cmova r9d,r8d                       ; then its beginnings, longest first
+.tail:
+    cmp r9d,ebp
+    jbe .next                           ; cannot beat what another sequence holds
+    call .tail_eq
+    je .tail_hit
+    dec r9d
+    jmp .tail
+.tail_hit:
+    mov ebp,r9d
+.next:
+    inc ebx
+    jmp .seq
+; ZF = the last r9d held bytes equal the first r9d bytes of sequence ebx
+.tail_eq:
+    lea rsi,[http_stop_hold]
+    add rsi,r8
+    sub rsi,r9
+    lea rdi,[http_stop_strs]
+    mov eax,ebx
+    shl eax,6
+    add rdi,rax
+    mov ecx,r9d
+    test ecx,ecx                        ; (repe with ecx = 0 leaves flags alone)
+    repe cmpsb
+    ret
+.complete:
+    mov byte [http_stop_hit],1
+    mov ebp,r15d
+    call .release                       ; the text before the sequence
+    mov dword [http_stop_hold_len],0
+    call .send
+    test eax,eax
+    jz .out                             ; inner callback rejected prefix: return 0 (abort)
+    mov eax,-1                          ; stop sequence hit: caller stops and counts token
+    jmp .out
+.scanned:
+    call .release
+    cmp dword [http_stop_out_len],128   ; the stream callback takes < 256 bytes a call
+    jb .byte
+    call .send
+    test eax,eax
+    jz .out
+    jmp .byte
+.flush:
+    call .send
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+; Move held[0 .. r8d-ebp) to the out buffer and keep the last ebp bytes held.
+.release:
+    mov ecx,r8d
+    sub ecx,ebp
+    lea rsi,[http_stop_hold]
+    lea rdi,[http_stop_out]
+    mov eax,[http_stop_out_len]
+    add rdi,rax
+    add [http_stop_out_len],ecx
+    rep movsb
+    lea rdi,[http_stop_hold]
+    mov ecx,ebp
+    rep movsb
+    mov [http_stop_hold_len],ebp
+    ret
+.send:
+    mov eax,1
+    mov esi,[http_stop_out_len]
+    test esi,esi
+    jz .sent
+    mov dword [http_stop_out_len],0
+    lea rdi,[http_stop_out]
+    mov rdx,r14
+    call http_inner_cb
+    test eax,eax
+    jnz .sent
+    ; Inner callback rejected output: discard held suffix and block finish flush.
+    mov dword [http_stop_hold_len],0
+    mov byte [http_stop_hit],2
+.sent:
+    ret
+
+; http_stop_finish(rdi=tcb): generation ended without a stop sequence completing:
+; what was still held back is ordinary text after all.
+http_stop_finish:
+    mov esi,[http_stop_hold_len]
+    test esi,esi
+    jz .ret
+    mov dword [http_stop_hold_len],0
+    cmp byte [http_stop_hit],0
+    jne .ret
+    mov rdx,rdi
+    lea rdi,[http_stop_hold]
+    jmp http_inner_cb
+.ret:
+    ret
+
+; http_inner_cb(rdi=bytes_ptr, esi=bytes_len, rdx=tcb) -> eax = 1 / 0 abort
+; Direct dispatch to the inner output callback (no indirect branch in M3 audit).
+http_inner_cb:
+    cmp byte [http_req_stream],0
+    jne http_sse_token_cb
+    jmp http_buf_token_cb
+
+; ----------------------------------------------------------------------------
 ; http_buf_token_cb(rdi=bytes_ptr, esi=bytes_len, rdx=tcb) -> eax = 1 / 0 abort
 ; Non-streaming collector: appends tokens into http_gen_buf & keeps NIC alive.
 ; ----------------------------------------------------------------------------
@@ -1541,6 +1948,11 @@ http_handle_chat:
     lea rdx,[k_ct_json]
     lea rcx,[k_err_badjson]
     mov r8d,K_ERR_BADJSON_LEN
+    cmp byte [http_req_bad_param],0
+    je .send_400
+    lea rcx,[k_err_param]
+    mov r8d,K_ERR_PARAM_LEN
+.send_400:
     call http_send_simple
     jmp .done
 
@@ -1564,7 +1976,7 @@ http_handle_chat:
 
     ; === STREAMING SSE MODE ("stream": true) ===
     lea rax,[http_sse_token_cb]
-    mov [r12+HREQ_STREAM_CB],rax
+    call .use_cb
 
     ; Immediately send HTTP/1.1 200 OK SSE headers before first token!
     mov rdi,rbx
@@ -1578,6 +1990,12 @@ http_handle_chat:
     mov rdi,r12
     lea rsi,[http_gen_stats]
     call [http_gen_fn]
+    mov rdi,rbx
+    call http_stop_finish
+    cmp byte [http_stop_hit],1
+    jne .sse_carry
+    mov qword [http_gen_stats+HSTAT_FINISH],0   ; a stop sequence: "stop"
+.sse_carry:
 
     ; Flush any residual UTF-8 carry bytes
     mov edx,[http_utf8_len]
@@ -1604,6 +2022,30 @@ http_handle_chat:
     lea rsi,[k_sse_done_len_b]
 .sd_b:
     call http_buf_puts
+    cmp byte [http_req_usage],0
+    je .sd_tail
+    lea rsi,[k_sse_done_a]              ; stream_options.include_usage: one more chunk
+    call http_buf_puts
+    call http_model_ptr
+    call http_buf_puts
+    lea rsi,[k_sse_usage_b]
+    call http_buf_puts
+    mov rax,[http_gen_stats+HSTAT_PROMPT_TOKS]
+    call http_buf_u64
+    lea rsi,[k_cmpl_3]
+    call http_buf_puts
+    mov rax,[http_gen_stats+HSTAT_COMP_TOKS]
+    call http_buf_u64
+    lea rsi,[k_cmpl_4]
+    call http_buf_puts
+    mov rax,[http_gen_stats+HSTAT_PROMPT_TOKS]
+    add rax,[http_gen_stats+HSTAT_COMP_TOKS]
+    call http_buf_u64
+    lea rsi,[k_sse_usage_end]
+    call http_buf_puts
+.sd_tail:
+    lea rsi,[k_sse_done_tail]
+    call http_buf_puts
     lea rsi,[http_sse_buf]
     mov rdx,rdi
     sub rdx,rsi
@@ -1615,11 +2057,17 @@ http_handle_chat:
     ; === NON-STREAMING JSON MODE ("stream": false) ===
     mov dword [http_gen_trunc],0
     lea rax,[http_buf_token_cb]
-    mov [r12+HREQ_STREAM_CB],rax
+    call .use_cb
 
     mov rdi,r12
     lea rsi,[http_gen_stats]
     call [http_gen_fn]
+    mov rdi,rbx
+    call http_stop_finish
+    cmp byte [http_stop_hit],1
+    jne .ns_trunc
+    mov qword [http_gen_stats+HSTAT_FINISH],0   ; a stop sequence: "stop"
+.ns_trunc:
     cmp dword [http_gen_trunc],0
     je .ns_finish_ok
     mov qword [http_gen_stats+HSTAT_FINISH],1
@@ -1677,6 +2125,17 @@ http_handle_chat:
 
 .fin_infer:
     mov byte [net_in_infer],0
+    jmp .done
+; rax = the callback for this reply; with "stop" sequences the filter goes in front
+.use_cb:
+    mov dword [http_stop_hold_len],0
+    mov byte [http_stop_hit],0
+    cmp dword [http_stop_cnt],0
+    je .cb_set
+    lea rax,[http_stop_cb]
+.cb_set:
+    mov [r12+HREQ_STREAM_CB],rax
+    ret
 .done:
     pop r15
     pop r14

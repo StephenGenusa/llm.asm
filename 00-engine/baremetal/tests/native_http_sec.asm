@@ -27,6 +27,14 @@ _start:
     je .with_overflow
     cmp byte [rsi],'s'
     je .with_fb
+    cmp byte [rsi],'w'
+    je .with_words
+    cmp byte [rsi],'r'
+    je .with_role
+    cmp byte [rsi],'u'
+    je .with_uni
+    cmp byte [rsi],'o'
+    je .with_stop_ov
     jmp .slot
 .with_fb:
     ; argv[1] = "s0" (RGBX), "s1" (BGRX), or "s2" (BitMask RGB565-in-32bit),
@@ -56,6 +64,38 @@ _start:
     lea rax,[fixture_fb_bgrx]
     mov [fb],rax
     jmp .with_token
+.with_uni:
+    lea rsi,[fixture_token]
+    lea rdi,[http_token]
+    mov ecx,32
+    rep movsb
+    lea rdi,[fixture_generate_uni]
+    call http_register_engine
+    jmp .slot_conn
+.with_stop_ov:
+    lea rsi,[fixture_token]
+    lea rdi,[http_token]
+    mov ecx,32
+    rep movsb
+    lea rdi,[fixture_generate_stop_ov]
+    call http_register_engine
+    jmp .slot_conn
+.with_words:
+    lea rsi,[fixture_token]
+    lea rdi,[http_token]
+    mov ecx,32
+    rep movsb
+    lea rdi,[fixture_generate_words]
+    call http_register_engine
+    jmp .slot_conn
+.with_role:
+    lea rsi,[fixture_token]
+    lea rdi,[http_token]
+    mov ecx,32
+    rep movsb
+    lea rdi,[fixture_generate_role]
+    call http_register_engine
+    jmp .slot_conn
 .with_model:
     lea rdi,[fixture_model]
     call http_set_model_name
@@ -220,6 +260,139 @@ fixture_tok_split: db 'ab', 0xe2
 fixture_tok_cont:  db 0x82, 0xac, '.'
 section .text
 
+fixture_generate_words:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    mov r14,rsi
+    mov qword [r14+HSTAT_PROMPT_TOKS],3
+    mov qword [r14+HSTAT_COMP_TOKS],0
+    mov qword [r14+HSTAT_TPS10],0
+    mov qword [r14+HSTAT_FINISH],0
+    lea rbx,[fixture_words]
+.w_lp:
+    movzx r13d,byte [rbx]
+    test r13d,r13d
+    jz .w_done
+    lea rdi,[rbx+1]
+    mov esi,r13d
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    lea rbx,[rbx+r13+1]
+    test eax,eax
+    jz .w_abort
+    inc qword [r14+HSTAT_COMP_TOKS]
+    cmp eax,1
+    je .w_lp
+    jmp .w_done
+.w_abort:
+    mov qword [r14+HSTAT_FINISH],2
+.w_done:
+    mov eax,1
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+fixture_generate_uni:
+    push r12
+    push r14
+    mov r12,rdi
+    mov r14,rsi
+    mov qword [r14+HSTAT_PROMPT_TOKS],1
+    mov qword [r14+HSTAT_COMP_TOKS],0
+    mov qword [r14+HSTAT_TPS10],0
+    mov qword [r14+HSTAT_FINISH],0
+    lea rdi,[fixture_uni_text]
+    mov esi,FIXTURE_UNI_LEN
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    test eax,eax
+    jz .u_done
+    inc qword [r14+HSTAT_COMP_TOKS]
+.u_done:
+    mov eax,1
+    pop r14
+    pop r12
+    ret
+
+; Emits 32767 'x' bytes then "yzA" with stop="ABC": collector rejects "yz" (only 1 byte
+; left), so "A" held by the stop filter MUST be discarded and never appended.
+fixture_generate_stop_ov:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    mov r14,rsi
+    mov qword [r14+HSTAT_PROMPT_TOKS],1
+    mov qword [r14+HSTAT_COMP_TOKS],0
+    mov qword [r14+HSTAT_TPS10],0
+    mov qword [r14+HSTAT_FINISH],0
+    mov ebx,8191
+.so_lp:
+    lea rdi,[fixture_xxxx]
+    mov esi,4
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    cmp eax,1
+    jne .so_done
+    inc qword [r14+HSTAT_COMP_TOKS]
+    dec ebx
+    jnz .so_lp
+    lea rdi,[fixture_xxxx]
+    mov esi,3
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    cmp eax,1
+    jne .so_done
+    inc qword [r14+HSTAT_COMP_TOKS]
+    lea rdi,[fixture_yza]
+    mov esi,3
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    test eax,eax
+    jz .so_done
+    inc qword [r14+HSTAT_COMP_TOKS]
+.so_done:
+    mov eax,1
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+fixture_generate_role:
+    push r12
+    push r14
+    mov r12,rdi
+    mov r14,rsi
+    mov qword [r14+HSTAT_PROMPT_TOKS],1
+    mov qword [r14+HSTAT_COMP_TOKS],1
+    mov qword [r14+HSTAT_TPS10],0
+    mov qword [r14+HSTAT_FINISH],0
+    lea rdi,[role_buf]
+    lea r14,[rdi+32]
+    lea rsi,[k_role_pfx]
+    call http_buf_puts
+    mov rax,[r12+HREQ_MSGS_PTR]
+    mov rax,[rax]
+    call http_buf_u64
+    lea rsi,[role_buf]
+    sub rdi,rsi
+    mov rdx,[r12+HREQ_CB_CTX]
+    mov r14,rsi
+    mov esi,edi
+    mov rdi,r14
+    call [r12+HREQ_STREAM_CB]
+    mov eax,1
+    pop r14
+    pop r12
+    ret
+
 tcp_send:
     mov eax,1
     mov edi,1
@@ -262,12 +435,31 @@ fixture_fb_rgbx: dd 0xaa332211, 0xbb665544, 0xdeadbeef
                  dd 0xcc998877, 0xddccbbaa, 0xdeadbeef
 fixture_fb_mask: dd 0x0000f800, 0x000007e0, 0xdeadbeef
                  dd 0x0000001f, 0x0000ffff, 0xdeadbeef
+k_role_pfx:    db 'r=',0
+%macro PIECE 1
+    db %%e - %%s
+%%s: db %1
+%%e:
+%endmacro
+fixture_words:                          ; "Hello world! STOP and more END tail"
+    PIECE 'Hello '
+    PIECE 'wor'
+    PIECE 'ld! ST'
+    PIECE 'OP and'
+    PIECE ' more END'
+    PIECE ' tail'
+    db 0
+fixture_uni_text: db 'Hi ',0xf0,0x9f,0x98,0x80,' there'
+FIXTURE_UNI_LEN equ $ - fixture_uni_text
+fixture_xxxx: db 'xxxx'
+fixture_yza:  db 'yzA'
 
 section .data
 rx: times TCP_RX_BUF_CAP db 0
     db 0xa5
 
 section .bss
+role_buf: resb 64
 %imacro reserve_align 1
     resb (-($-$$)) & (%1-1)
 %endmacro

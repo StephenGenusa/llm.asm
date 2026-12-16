@@ -49,6 +49,25 @@ http_gen_len:       resd 1
 http_gen_trunc:     resd 1
 http_gen_req:       resq 8
 http_gen_stats:     resq 4
+http_req_bad_param: resb 1              ; parse failed on a known field's value
+http_stop_hit:      resb 1
+http_req_usage:     resb 1              ; stream_options.include_usage
+resb 5
+; "stop" sequences: output is held back while it could still be the start of one
+%ifndef HTTP_STOP_MAX
+%define HTTP_STOP_MAX 4
+%endif
+%ifndef HTTP_STOP_CAP
+%define HTTP_STOP_CAP 64
+%endif
+http_stop_cnt:      resd 1
+http_stop_hold_len: resd 1
+http_stop_out_len:  resd 1
+resd 1
+http_stop_lens:     resd HTTP_STOP_MAX
+http_stop_strs:     resb HTTP_STOP_MAX * HTTP_STOP_CAP
+http_stop_hold:     resb HTTP_STOP_CAP
+http_stop_out:      resb 256
 net_fmt_buf:        resb 64
 http_json_key:      resb 64
 http_json_val:      resb 64

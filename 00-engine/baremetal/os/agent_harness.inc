@@ -1608,8 +1608,8 @@ ag_stream_feed:
     mov esi,1
     mov rdx,[ag_out_ctx]
     call [ag_out_cb]
-    test eax,eax
-    jz .abort
+    cmp eax,1
+    jne .abort
     jmp .filter_lp
 
 .tag_cont:
@@ -1617,8 +1617,8 @@ ag_stream_feed:
     je .tag_push
     ; Mismatch! Flush held tag bytes, then re-evaluate current byte bl!
     call ag_flush_tag
-    test eax,eax
-    jz .abort
+    cmp eax,1
+    jne .abort
     ; Check if bl starts a fresh "<tool_call>"
     cmp bl,[r14]
     je .tag_push_zero
@@ -1627,8 +1627,8 @@ ag_stream_feed:
     mov esi,1
     mov rdx,[ag_out_ctx]
     call [ag_out_cb]
-    test eax,eax
-    jz .abort
+    cmp eax,1
+    jne .abort
     jmp .filter_lp
 
 .tag_push_zero:
@@ -1835,8 +1835,8 @@ agent_run_steps:
     call ag_stream_feed
     inc qword [rsp+32]
     inc qword [ag_tot_comp_toks]
-    test eax,eax
-    jnz .cb_ok
+    cmp eax,1
+    je .cb_ok
     ; Client aborted (HTTP disconnect)
     mov qword [ag_finish_reason],2
     jmp .fin_all

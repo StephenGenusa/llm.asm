@@ -134,6 +134,100 @@ class HttpSecurity(unittest.TestCase):
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=MESSAGES), 200, "model")
         self.assertEqual(json.loads(reply)["model"], "bmnet-snp-mock")
 
+    def chat(self, extra, status=200, mode="words"):
+        body = b'{"messages":[{"role":"user","content":"hi"}],' + extra + b"}"
+        field = b"Content-Length: " + str(len(body)).encode()
+        return self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), status, mode)
+
+    FULL = "Hello world! STOP and more END tail"
+
+    def words(self, extra, stream=False):
+        """-> (text, finish_reason, usage or None, raw reply) from the fixed-text engine."""
+        if stream:
+            extra += b',"stream":true'
+        _, reply = self.chat(extra, 200, "words")
+        if not stream:
+            data = json.loads(reply)
+            choice = data["choices"][0]
+            return choice["message"]["content"], choice["finish_reason"], data["usage"], reply
+        self.assertTrue(reply.endswith(b"data: [DONE]\n\n"))
+        text, finish, usage = "", None, None
+        for line in reply.decode().split("\n\n"):
+            if not line.startswith("data: {"):
+                continue
+            chunk = json.loads(line[6:])
+            usage = chunk.get("usage", usage)
+            for choice in chunk["choices"]:
+                text += choice["delta"].get("content", "")
+                finish = choice["finish_reason"] or finish
+        return text, finish, usage, reply
+
+    def test_stop_sequences(self):
+        cases = (
+            (b'"stop":"STOP"', "Hello world! "),               # split across two pieces
+            (b'"stop":["zzz","more"]', "Hello world! STOP and "),
+            (b'"stop":"H"', ""),                               # first byte
+            (b'"stop":" tail"', "Hello world! STOP and more END"),
+            (b'"stop":["world! STOPPED","ld"]', "Hello wor"),  # complete beats a longer partial
+            (b'"stop":["o w","o"]', "Hell"),
+        )
+        for stream in (False, True):
+            for extra, want in cases:
+                text, finish, _, _ = self.words(extra, stream)
+                self.assertEqual((text, finish), (want, "stop"), (extra, stream))
+            # nothing matches: all of the text, including a held-back near miss at the end
+            for extra in (b'"stop":"xyz"', b'"stop":" tailX"', b'"stop":null', b'"stop":[]',
+                          b'"stop":""', b'"stop":["","END tail!"]'):
+                text, finish, _, _ = self.words(extra, stream)
+                self.assertEqual((text, finish), (self.FULL, "stop"), (extra, stream))
+        text, _, usage, _ = self.words(b'"stop":"STOP"')
+        self.assertEqual(usage["completion_tokens"], 4)        # ended at the piece that completed it
+        for bad in (b'"stop":["a","b","c","d","e"]', b'"stop":"' + b"x" * 64 + b'"',
+                    b'"stop":[1]', b'"stop":["ok",null]', b'"stop":123', b'"stop":true'):
+            _, reply = self.chat(bad, 400, "words")
+            self.assertIn("parameter", json.loads(reply)["error"]["message"], bad)
+        text, _, _, _ = self.words(b'"stop":"' + b"x" * 63 + b'"')
+        self.assertEqual(text, self.FULL)
+        # Escaped supplementary Unicode surrogate pair matches literal UTF-8 stop output
+        for stop_expr in (b'"stop":"\\ud83d\\ude00"', b'"stop":"\xf0\x9f\x98\x80"'):
+            _, reply = self.chat(stop_expr, 200, "uni")
+            data = json.loads(reply)
+            self.assertEqual(data["choices"][0]["message"]["content"], "Hi ", stop_expr)
+            self.assertEqual(data["choices"][0]["finish_reason"], "stop", stop_expr)
+            self.assertEqual(data["usage"]["completion_tokens"], 1, stop_expr)
+        # Rejected output batch must discard held stop suffix and stay finish_reason=length
+        _, reply = self.chat(b'"stop":"ABC"', 200, "ovstop")
+        data = json.loads(reply)
+        self.assertEqual(data["choices"][0]["finish_reason"], "length")
+        self.assertEqual(len(data["choices"][0]["message"]["content"]), 32767)
+        self.assertFalse(data["choices"][0]["message"]["content"].endswith("A"))
+        self.assertEqual(data["usage"]["completion_tokens"], 8192)
+
+    def test_stream_usage(self):
+        _, _, usage, reply = self.words(b'"stream_options":{"include_usage":true}', stream=True)
+        self.assertEqual(usage, {"prompt_tokens": 3, "completion_tokens": 6, "total_tokens": 9})
+        self.assertLess(reply.index(b'"finish_reason":"stop"'), reply.index(b'"usage"'))
+        for extra in (b'"user":"x"', b'"stream_options":{"include_usage":false}',
+                      b'"stream_options":null', b'"stream_options":{}'):
+            _, _, usage, reply = self.words(extra, stream=True)
+            self.assertIsNone(usage, extra)
+            self.assertNotIn(b"usage", reply)
+        _, reply = self.chat(b'"stream_options":123', 400, "words")
+        self.assertIn("parameter", json.loads(reply)["error"]["message"])
+
+    def test_n_and_developer_role(self):
+        for ok in (b'"n":1', b'"n":null', b'"n":1.0', b'"n":1.00'):
+            self.assertEqual(self.words(ok)[0], self.FULL)
+        for bad in (b'"n":2', b'"n":0', b'"n":16', b'"n":-1', b'"n":1.5', b'"n":"1"', b'"n":false'):
+            _, reply = self.chat(bad, 400, "words")
+            self.assertIn("parameter", json.loads(reply)["error"]["message"], bad)
+        for role, code in ((b"system", 0), (b"developer", 0), (b"user", 1), (b"assistant", 2),
+                           (b"developers", 1), (b"sys", 1)):
+            body = b'{"messages":[{"role":"' + role + b'","content":"x"},{"role":"user","content":"hi"}]}'
+            field = b"Content-Length: " + str(len(body)).encode()
+            _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 200, "role")
+            self.assertEqual(json.loads(reply)["choices"][0]["message"]["content"], f"r={code}", role)
+
     def test_nonstream_buffer_exhaustion_sets_length_and_stops(self):
         field = b"Content-Length: " + str(len(MESSAGES)).encode()
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=MESSAGES), 200, "buf")
