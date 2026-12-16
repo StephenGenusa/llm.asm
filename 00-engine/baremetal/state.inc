@@ -355,6 +355,19 @@ xhci_mouse_press:   resb 1              ; buttons that went down since last read
 xhci_mouse_dx:      resd 1              ; movement and wheel since last read
 xhci_mouse_dy:      resd 1
 xhci_mouse_wheel:   resd 1
+; mouse.inc
+mouse_ready:        resb 1
+mouse_drawn:        resb 1              ; the arrow is on screen at (mouse_x, mouse_y)
+mouse_idle:         resb 1
+mouse_btn:          resb 1              ; buttons as of the last event
+mouse_ev_press:     resb 1              ; last event: buttons that went down
+mouse_ev_prev:      resb 1              ; last event: buttons before it
+resb 2
+mouse_ev_wheel:     resd 1              ; last event: wheel steps (+ = away from the user)
+mouse_x:            resd 1              ; pointer, screen pixels
+mouse_y:            resd 1
+mouse_save:         resd 12*19          ; pixels under the arrow
+resb 4
 %ifdef QWEN35_ENGINE
 ; --- Self-Evolving Bare-Metal OS V1 State (HAL + Theme + WM + AppFS + Agent + TinyC) ---
 reserve_align 64

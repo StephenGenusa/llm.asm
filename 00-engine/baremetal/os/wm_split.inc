@@ -44,9 +44,14 @@
 %define KEY_PGDN            0x86
 %define KEY_HOME            0x87
 %define KEY_END             0x88
+%define KEY_WHEEL_UP        0x89        ; mouse wheel over the chat: 3 lines, not a page
+%define KEY_WHEEL_DN        0x8A
 %define KEY_F1              0x91
 %define KEY_F2              0x92
 %define KEY_F3              0x93
+%ifndef KEY_MOUSE
+%define KEY_MOUSE           0xA0
+%endif
 
 ; Chat history ring (char, color tag): 1M entries * 2 bytes = 2 MiB. Feeds the
 ; PgUp/PgDn scrollback and the theme/font redraw.
@@ -720,7 +725,7 @@ wm_chat_go_live:
 wm_chat_scroll_key:
     cmp edi,KEY_PGUP
     jb .no
-    cmp edi,KEY_END
+    cmp edi,KEY_WHEEL_DN
     ja .no
     push rbx
     push r12
@@ -739,6 +744,11 @@ wm_chat_scroll_key:
     jge .page_ok
     mov edx,1
 .page_ok:
+    cmp ebx,KEY_WHEEL_UP
+    jb .step_ok
+    mov edx,3                           ; wheel: PgUp / PgDn with a 3-line step
+    sub ebx,KEY_WHEEL_UP-KEY_PGUP
+.step_ok:
     ; cur_first = anchored line when scrolled, or max_first when live
     cmp dword [chat_view_off],0
     je .cur_live
@@ -1837,6 +1847,8 @@ wm_read_chat_line:
     je .hk_f2
     cmp eax,KEY_F3
     je .hk_f3
+    cmp eax,KEY_MOUSE
+    je .hk_mouse
 
     ; Route by active pane focus!
     cmp byte [wm_focus],WM_FOCUS_RIGHT
@@ -1901,6 +1913,10 @@ wm_read_chat_line:
 ; === Global Hotkey Handlers ===
 .hk_tab:
     call wm_toggle_focus
+    jmp .rd
+
+.hk_mouse:
+    call wm_mouse_event
     jmp .rd
 
 .hk_f1:
@@ -2029,6 +2045,8 @@ wm_bg_pump:
     je .bg_f2
     cmp ebx,KEY_F3
     je .bg_f3
+    cmp ebx,KEY_MOUSE
+    je .bg_mouse
 
     ; Right-pane keys when focused on App / Launcher
     cmp byte [wm_focus],WM_FOCUS_RIGHT
@@ -2057,6 +2075,9 @@ wm_bg_pump:
     jmp .k_next
 .bg_tab:
     call wm_toggle_focus
+    jmp .k_next
+.bg_mouse:
+    call wm_mouse_event
     jmp .k_next
 .bg_f1:
     mov byte [wm_right_mode],WM_MODE_HUD
@@ -2162,6 +2183,106 @@ wm_bg_pump:
     pop r12
     pop rbx
 .ret:
+    ret
+
+; ----------------------------------------------------------------------------
+; wm_mouse_event() - act on the mouse event mouse_tick just reported (KEY_MOUSE):
+;   wheel        over the chat: scroll it 3 lines; over the launcher: move the selection
+;   left press   on a pane: focus it; on a launcher row: run that app
+; Called from wm_read_chat_line and wm_bg_pump, so it works while the model writes.
+; ----------------------------------------------------------------------------
+wm_mouse_event:
+    push rbx
+    push r12
+    push r13
+    mov r12d,[mouse_x]
+    mov r13d,[mouse_y]
+
+    mov eax,[mouse_ev_wheel]
+    test eax,eax
+    jz .buttons
+    cmp r12d,WM_RIGHT_X
+    jae .wheel_right
+    mov edi,KEY_WHEEL_UP
+    test eax,eax
+    jg .wheel_chat
+    mov edi,KEY_WHEEL_DN
+.wheel_chat:
+    call wm_chat_scroll_key
+    jmp .buttons
+.wheel_right:
+    cmp byte [wm_right_mode],WM_MODE_APPS
+    jne .buttons
+    test eax,eax
+    jl .wheel_dn
+    cmp dword [wm_apps_sel],0
+    jle .buttons
+    dec dword [wm_apps_sel]
+    call wm_draw_apps_launcher
+    jmp .buttons
+.wheel_dn:
+    mov edi,[wm_apps_sel]
+    inc edi
+    call wm_launcher_nth_slot
+    cmp eax,0
+    jl .buttons
+    inc dword [wm_apps_sel]
+    call wm_draw_apps_launcher
+
+.buttons:
+    test byte [mouse_ev_press],1        ; left button went down
+    jz .done
+    cmp r13d,WM_LEFT_Y
+    jb .done
+    cmp r13d,WM_LEFT_Y+WM_LEFT_H
+    jae .done
+    cmp r12d,WM_LEFT_X
+    jb .done
+    cmp r12d,WM_LEFT_X+WM_LEFT_W
+    jae .click_right
+    cmp byte [wm_focus],WM_FOCUS_CHAT
+    je .done
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    jmp .done
+.click_right:
+    cmp r12d,WM_RIGHT_X
+    jb .done
+    cmp r12d,WM_RIGHT_X+WM_RIGHT_W
+    jae .done
+    cmp byte [wm_right_mode],WM_MODE_HUD
+    je .done                            ; the HUD takes no input
+    cmp byte [wm_focus],WM_FOCUS_RIGHT
+    je .focused
+    mov byte [wm_focus],WM_FOCUS_RIGHT
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+.focused:
+    cmp byte [wm_right_mode],WM_MODE_APPS
+    jne .done
+    ; Launcher rows: 34 px each from APP_CANVAS_Y + 56 (wm_draw_apps_launcher)
+    mov eax,[mouse_y]                   ; (the draw calls above do not keep r13)
+    sub eax,APP_CANVAS_Y+56
+    jl .done
+    xor edx,edx
+    mov ecx,34
+    div ecx
+    mov ebx,eax
+    mov edi,eax
+    call wm_launcher_nth_slot
+    cmp eax,0
+    jl .done
+    mov [wm_apps_sel],ebx
+    mov [wm_active_app],eax
+    mov byte [wm_right_mode],WM_MODE_APP
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    call wm_render_right_pane
+.done:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; ============================================================================
