@@ -349,7 +349,12 @@ xhci_kbuf_tail:     resd 1
 xhci_kbuf:          resb 64
 xhci_prev_rep:      resb 8
 xhci_mods:          resb 1
-resb 7
+xhci_mouse:         resb 1              ; a HID boot mouse is live
+xhci_mouse_btn:     resb 1              ; buttons now (bit 0 left, 1 right, 2 middle)
+xhci_mouse_press:   resb 1              ; buttons that went down since last read
+xhci_mouse_dx:      resd 1              ; movement and wheel since last read
+xhci_mouse_dy:      resd 1
+xhci_mouse_wheel:   resd 1
 %ifdef QWEN35_ENGINE
 ; --- Self-Evolving Bare-Metal OS V1 State (HAL + Theme + WM + AppFS + Agent + TinyC) ---
 reserve_align 64
