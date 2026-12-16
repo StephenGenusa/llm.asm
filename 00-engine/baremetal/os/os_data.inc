@@ -67,6 +67,23 @@ chat_fam_table:
     dd k_cf_tr_close   - chat_fam_table
     dd k_cf_nl2        - chat_fam_table
 
+    ; Entry 4: FAM_QWEN4 (see CF_FLAG_QWEN4)
+    dd FAM_QWEN4
+    dd CF_FLAG_IM_TOKS | CF_FLAG_THINK | CF_FLAG_QWEN4
+    dd k_cf_qwen4_name - chat_fam_table
+    dd k_cf_qwen_sys   - chat_fam_table
+    dd k_cf_qwen_usr   - chat_fam_table
+    dd k_cf_qwen_ast   - chat_fam_table
+    dd k_cf_nl         - chat_fam_table
+    dd k_cf_tc_open    - chat_fam_table
+    dd k_cf_tc_close   - chat_fam_table
+    dd k_cf_tr_open    - chat_fam_table
+    dd k_cf_tr_close   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+
+k_cf_qwen4_name:  db 'qwen4_chatml',0
+k_cf_qwen4_tool:  db 'tool',10,0
+k_cf_match_qwen4: db 'qwen4',0
 k_cf_qwen_name:   db 'qwen3_chatml',0
 k_cf_llama_name:  db 'llama3',0
 k_cf_gemma_name:  db 'gemma',0
