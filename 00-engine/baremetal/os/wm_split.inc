@@ -2188,7 +2188,8 @@ wm_bg_pump:
 ; ----------------------------------------------------------------------------
 ; wm_mouse_event() - act on the mouse event mouse_tick just reported (KEY_MOUSE):
 ;   wheel        over the chat: scroll it 3 lines; over the launcher: move the selection
-;   left press   on a pane: focus it; on a launcher row: run that app
+;   left press   on a pane: focus it; on a launcher row: run that app;
+;                on a top-bar tab (F1:HUD F2:APPS F3:app): same as the key
 ;   any button   pressed on the running C app's canvas, and its release wherever
 ;                the pointer is by then: on_mouse(buttons), then redraw the app
 ; Called from wm_read_chat_line and wm_bg_pump, so it works while the model writes.
@@ -2234,6 +2235,40 @@ wm_mouse_event:
 .buttons:
     test byte [mouse_ev_press],1        ; left button went down
     jz .app
+    mov r12d,[mouse_x]
+    mov r13d,[mouse_y]
+    ; Top-bar tabs (wm_draw_topbar: y 10..35; F1 x 674, F2 x 760, F3 x 854) act as the keys do
+    lea eax,[r13d-10]
+    cmp eax,26
+    jae .panes
+    cmp r12d,674
+    jb .app
+    cmp r12d,674+80
+    jb .tab_hud
+    cmp r12d,760
+    jb .app
+    cmp r12d,760+88
+    jb .tab_apps
+    cmp r12d,854
+    jb .app
+    cmp r12d,854+156
+    jae .app
+    cmp dword [wm_active_app],0         ; F3: only when an app has been run
+    jl .app
+    mov byte [wm_right_mode],WM_MODE_APP
+    jmp .tab_draw
+.tab_hud:
+    mov byte [wm_right_mode],WM_MODE_HUD
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    jmp .tab_draw
+.tab_apps:
+    mov byte [wm_right_mode],WM_MODE_APPS
+.tab_draw:
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    call wm_render_right_pane
+    jmp .done
+.panes:
     cmp r13d,WM_LEFT_Y
     jb .app
     cmp r13d,WM_LEFT_Y+WM_LEFT_H

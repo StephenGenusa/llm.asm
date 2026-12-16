@@ -137,6 +137,15 @@ poll:
 .ret:
     ret
 
+; Left click (press, then release) at (edi, esi)
+click:
+    call move_to
+    mov byte [xhci_mouse_btn],1
+    mov byte [xhci_mouse_press],1
+    call poll
+    mov byte [xhci_mouse_btn],0
+    jmp poll
+
 APP_PX equ 50                           ; where the test clicks on the app canvas
 APP_PY equ 100                          ; also inside launcher row 1 (rows are 34 px from +56)
 
@@ -279,7 +288,33 @@ _start:
     cmp dword [xhci_mouse_wheel],0
     FAIL_UNLESS e,13
 
-    ; 14. Hiding the arrow leaves none of it behind, whatever was drawn over it meanwhile
+    ; 14. Top-bar tabs: F1:HUD (also returns focus to the chat), F2:APPS, F3:<app>;
+    ;     a click on the bar outside the tabs changes nothing
+    mov byte [wm_focus],WM_FOCUS_RIGHT
+    mov edi,700
+    mov esi,20
+    call click
+    cmp byte [wm_right_mode],WM_MODE_HUD
+    FAIL_UNLESS e,14
+    cmp byte [wm_focus],WM_FOCUS_CHAT
+    FAIL_UNLESS e,14
+    mov edi,800
+    mov esi,20
+    call click
+    cmp byte [wm_right_mode],WM_MODE_APPS
+    FAIL_UNLESS e,14
+    mov edi,900
+    mov esi,20
+    call click
+    cmp byte [wm_right_mode],WM_MODE_APP
+    FAIL_UNLESS e,14
+    mov edi,400
+    mov esi,20
+    call click
+    cmp byte [wm_right_mode],WM_MODE_APP
+    FAIL_UNLESS e,14
+
+    ; 15. Hiding the arrow leaves none of it behind, whatever was drawn over it meanwhile
     call mouse_hide
     lea rsi,[fbmem]
     mov ecx,1280*800
@@ -295,7 +330,7 @@ _start:
     xor edi,edi
     jmp exit
 .left:
-    mov edi,14
+    mov edi,15
 exit:
     mov eax,60
     syscall

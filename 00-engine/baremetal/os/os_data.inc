@@ -541,7 +541,7 @@ k_os_st_2:         db ' | ctx=',0
 k_os_st_3:         db ' | layers=',0
 k_os_st_4:         db ' | experts=',0
 k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
-                   db 'Mouse: click a pane to focus it, click an app in the launcher to run it, wheel scrolls the chat',10
+                   db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs to switch, an app in the launcher to run it; wheel scrolls the chat',10
                    db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10,0
 
 k_os_c_reset:      db '/reset',0
