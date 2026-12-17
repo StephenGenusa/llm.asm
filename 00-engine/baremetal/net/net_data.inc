@@ -17,6 +17,9 @@ k_net_st_gw:     db ``,0
 %ifdef NET_DNS
 k_net_st_dns:    db `  DNS=`,0
 %endif
+%ifdef NET_HTTP_FETCH
+%include "net/http_fetch_data.inc"
+%endif
 k_net_dhcp_tag:  db ` (DHCP)`,0
 k_net_stat_tag:  db ` (STATIC)`,0
 k_net_st_rx:     db `NET: rx_pkts=`,0

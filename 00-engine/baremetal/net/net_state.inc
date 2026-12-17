@@ -100,6 +100,36 @@ dns_result:         resb 1
 resb 2
 dns_buf:            resb 512
 %endif
+%ifdef NET_HTTP_FETCH
+; net/http_fetch.inc and the TCP client it uses
+reserve_align 8
+%include "net/tcp_client_state.inc"
+reserve_align 8
+hf_host:            resq 1              ; into the URL being fetched
+hf_path:            resq 1
+hf_clen:            resq 1              ; Content-Length, -1 = none
+hf_got:             resq 1              ; body bytes seen
+hf_host_len:        resd 1
+hf_path_len:        resd 1
+hf_port:            resd 1
+hf_status:          resd 1
+hf_hdr_len:         resd 1
+hf_body_len:        resd 1
+hf_chunk_left:      resd 1
+hf_phase:           resb 1
+hf_err:             resb 1
+hf_truncated:       resb 1
+hf_chunked:         resb 1
+hf_chunk_digits:    resb 1
+hf_chunk_ext:       resb 1
+hf_dns_err:         resb 1
+resb 1
+hf_ctype:           resb 64
+hf_location:        resb 256
+hf_req:             resb 1472
+hf_hdr:             resb HF_HDR_CAP
+hf_body:            resb HF_BODY_CAP
+%endif
 net_fmt_buf:        resb 64
 http_json_key:      resb 64
 http_json_val:      resb 64
