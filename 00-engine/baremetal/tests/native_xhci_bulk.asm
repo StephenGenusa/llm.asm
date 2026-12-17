@@ -413,4 +413,5 @@ xhci_active:     resb 1
 xhci_s_drain:    resb 1
 msc_probe_err:   resb 1
 msc_ready:       resb 1
+fat_ok:          resb 1
 boot_part_sigtype: resb 1

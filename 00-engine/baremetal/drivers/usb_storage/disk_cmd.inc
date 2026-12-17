@@ -52,10 +52,15 @@ boot_part_note:
     pop rbx
     ret
 
-; disk_report: one line about the boot drive, if there is one
+; disk_report: the boot drive's file system is taken into use, and one line
+; says what was found. Nothing when there is no boot drive.
 disk_report:
     cmp byte [msc_ready],0
-    jne disk_cmd.have
+    je .ret
+    call fat_mount
+    mov [fat_mount_err],al
+    jmp disk_cmd.have
+.ret:
     ret
 
 ; Shell command "disk"
@@ -118,6 +123,25 @@ disk_cmd:
     mov rax,[msc_part_secs]
     shr rax,11
     call print_dec
+    say k_disk_mib
+    movzx eax,byte [fat_mount_err]
+    test eax,eax
+    jnz .no_files
+    lea rdi,[k_disk_fat32]
+    cmp byte [fat_type],32
+    je .files
+    lea rdi,[k_disk_fat16]
+.files:
+    call puts
+    say k_disk_close
+    ret
+.no_files:
+    push rax
+    say k_disk_nofiles
+    pop rax
+    call fat_err_text
+    mov rdi,rsi
+    call puts
     say k_disk_close
     ret
 
@@ -132,7 +156,125 @@ disk_cmd:
 usbscan_cmd:
     mov byte [boot_part_sigtype],0
     call xhci_kbd_init
-    jmp disk_cmd
+    cmp byte [msc_ready],0
+    je disk_cmd
+    jmp disk_report
+
+; Shell command "fattest" (test builds only): on the boot partition, makes the
+; directory LLMTEST, writes a file of 5000 bytes there and reads it back,
+; replaces it with a line of text, writes and deletes a second file, and checks
+; that the directory then lists the one file. Prints FATTEST PASS, or
+; FATTEST FAIL <step> <FAT_E_* code>.
+fattest_cmd:
+    push rbx
+    push r12
+    mov ebx,1                           ; 1: the file system is in use
+    call fat_mount
+    test eax,eax
+    jnz .fail
+    inc ebx                             ; 2: the directory, made if it is not there
+    lea rsi,[k_ft_dir]
+    mov edi,1
+    call fat_cd
+    test eax,eax
+    jnz .fail
+    inc ebx                             ; 3: 5000 bytes
+    lea rdi,[disktest_a]
+    xor ecx,ecx
+.pattern:
+    imul eax,ecx,13
+    add eax,5
+    mov [rdi+rcx],al
+    inc ecx
+    cmp ecx,5000
+    jb .pattern
+    lea rsi,[k_ft_file]
+    mov edx,5000
+    call fat_write
+    test eax,eax
+    jnz .fail
+    inc ebx                             ; 4: and back
+    lea rsi,[k_ft_file]
+    lea rdi,[disktest_b]
+    mov edx,20*512
+    call fat_read
+    test eax,eax
+    jnz .fail
+    mov eax,99                          ; not what was written
+    cmp edx,5000
+    jne .fail
+    lea rsi,[disktest_a]
+    lea rdi,[disktest_b]
+    mov ecx,5000
+    repe cmpsb
+    jne .fail
+    inc ebx                             ; 5: replaced by a line of text
+    lea rsi,[k_ft_file]
+    lea rdi,[k_ft_text]
+    mov edx,k_ft_text_len
+    call fat_write
+    test eax,eax
+    jnz .fail
+    inc ebx                             ; 6: a second file comes and goes
+    lea rsi,[k_ft_tmp]
+    lea rdi,[disktest_a]
+    mov edx,700
+    call fat_write
+    test eax,eax
+    jnz .fail
+    lea rsi,[k_ft_tmp]
+    call fat_delete
+    test eax,eax
+    jnz .fail
+    inc ebx                             ; 7: one file is listed, with its size
+    lea rdi,[fattest_list]
+    mov ecx,4
+    call fat_list
+    test eax,eax
+    jnz .fail
+    mov eax,99                          ; not what was written
+    cmp edx,1
+    jne .fail
+    cmp dword [fattest_list+12],k_ft_text_len
+    jne .fail
+    inc ebx                             ; 8: the text, read back
+    lea rsi,[k_ft_file]
+    lea rdi,[disktest_b]
+    mov edx,20*512
+    call fat_read
+    test eax,eax
+    jnz .fail
+    mov eax,99                          ; not what was written
+    cmp edx,k_ft_text_len
+    jne .fail
+    lea rsi,[k_ft_text]
+    lea rdi,[disktest_b]
+    mov ecx,k_ft_text_len
+    repe cmpsb
+    jne .fail
+    inc ebx                             ; 9: back to the root
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .fail
+    say k_ft_pass
+    pop r12
+    pop rbx
+    ret
+.fail:
+    mov r12d,eax
+    say k_ft_fail
+    mov eax,ebx
+    call print_dec
+    mov al,' '
+    call emit
+    mov eax,r12d
+    call print_dec
+    call nl
+    pop r12
+    pop rbx
+    ret
 disktest_cmd:
     push rbx
     mov ebx,1

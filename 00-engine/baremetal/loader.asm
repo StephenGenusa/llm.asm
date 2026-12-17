@@ -610,6 +610,7 @@ check_model:
 %include "drivers/usb_xhci/xhci_kbd.inc"
 %ifdef USB_MSC
 %include "drivers/usb_storage/usb_msc.inc"
+%include "drivers/usb_storage/fat.inc"
 %include "drivers/usb_xhci/xhci_bulk.inc"
 %include "drivers/usb_storage/disk_cmd.inc"
 %endif
