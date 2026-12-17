@@ -24,7 +24,7 @@ On the Qwen image the OS can read and write the USB drive it was booted from, af
 Tests: `make build/test_usb_msc && build/test_usb_msc` runs the driver against a simulated drive that stalls, fails, times out and answers wrongly, and the partition finder against GPT, MBR and unpartitioned disks. `make usb-msc-test USB_IMG=<image from make usb-img>` boots a copy of the image in QEMU (no GPU) seven ways: the stick on a SuperSpeed port, behind a hub with the keyboard, after an unrelated stick, on another controller, on a controller with no USB keyboard, with a refused stick on another controller, and plugged in after boot. Each case runs the test-only shell command `disktest` (write and read back 20 blocks in the gap before the first partition, make the drive stall, recover) and checks the blocks in the image file.
 ### Files on the boot partition
 
-`drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it. Nothing in the OS calls it yet except the test command below: it is the layer that saved apps will sit on.
+`drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it. Saved apps (below) sit on it.
 
 | | |
 |---|---|
@@ -35,6 +35,19 @@ Tests: `make build/test_usb_msc && build/test_usb_msc` runs the driver against a
 | Not done | Long file names (their entries are skipped, and deleted with their file), deeper directories, removing a directory, the volume's "dirty" flag. Files get the date 2026-01-01 unless the caller sets one. |
 
 Tests: `make fat-test` (needs `mkfs.fat`, `fsck.fat` and mtools) runs the driver in a Linux process over volumes that `mkfs.fat` made. `fsck.fat` and mtools judge what it wrote, and it reads what they wrote. It covers every file size around the sector and cluster edges, fragmented files and free space, full disk and full directory, a power cut after every possible number of blocks written (new file, replace, delete, new directory, directory growth), every single read or write error, damaged boot sectors, FATs and directories, 400 randomly damaged volumes per FAT type, and it checks throughout that no transfer left the partition. In QEMU, `make usb-msc-test` also runs the test-only command `fattest`, then checks the image's boot partition with `fsck.fat` and mtools and boots the stick again.
+### Saved apps
+
+Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the boot partition, in the directory `/LLMASM`, so that what the model wrote yesterday is there today. Qwen EFI image only.
+
+| | |
+|---|---|
+| Saving | The chat command `/save` saves every app. The model has the tool `app_save(name)` (without a name: every app). Nothing is saved by itself. The built-in `sysmon` is left out of "every app" while it is unchanged, so a copy on the drive cannot hide a newer release's version. |
+| Loading | Every start of the agent screen, and `/reset`, loads all saved apps after the built-in one; a saved app replaces a built-in one of the same name. The tool `app_load(name)` brings the saved version of one app back over what RAM holds. |
+| What a file is | The app's source, under one line with its name: `// llm.asm app: <name>` in `NAME.C`, `<!-- llm.asm app: <name> -->` in `NAME.HTM`. No compiled code is stored: C apps are compiled again when loaded, so every saved app can be read and changed, here or on another computer. A `.C` or `.HTM` file without that line is an app too, named as the file is, so an app can be written on a PC and copied to `/LLMASM`. One that does not compile is loaded with its error, for the model to read and repair. |
+| File names | The app's name in upper case when it is 1 to 8 of `a-z 0-9 _ -`; otherwise four characters of it and four hex digits of a hash of it (`Self Test` is `SELF0416.C`). A file that names another app is never overwritten: the save is refused and says to pick another name. |
+| Limits | Names of 1 to 31 printable ASCII characters without `<` and `>`. C and web apps. At most 16 apps, as in RAM. The same drive limits as above: the stick must be on the keyboard's USB controller, and writing a new image to the stick erases the saved apps with the rest of the EFI partition. |
+
+Tests: `make app-store-test` runs it in a Linux process over the real FAT driver and volumes from `mkfs.fat`, with a stand-in for the app registry; mtools and `fsck.fat` read what it saved, and it loads files they put there. `make app-save-test USB_IMG=...` boots a USB image three times in QEMU and runs the shell command `apptest` (test builds only), which starts the registry as the agent screen does and calls the agent's own tools: write and save; found at the next boot and `app_load`; edited from the host and loaded again.
 ## Historical M0 firmware tests
 
 M0 boots a hand-built AMD64 PE32+ EFI application, loads the Qwen3 ASML v2 model and the GA10x R610 ELF from the boot volume, exits firmware boot services and accepts commands over COM1. Both the El Torito DVD and GPT USB images passed on Q35/KVM with OVMF, 4 GiB of guest RAM and standard VGA. The guest and native test executable run the same NASM firmware-data and page-table code.

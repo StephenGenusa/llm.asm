@@ -37,7 +37,7 @@ LIB.t_cd.argtypes = [ctypes.c_char_p, ctypes.c_int]
 LIB.t_write.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
 LIB.t_read.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
 LIB.t_delete.argtypes = [ctypes.c_char_p]
-LIB.t_list.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+LIB.t_list.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32]
 LIB.t_rd.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
 LIB.t_wr.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
 LIB.t_text.argtypes = [ctypes.c_int]
@@ -280,11 +280,11 @@ class Disk:
     def delete(self, name):
         return LIB.t_delete(name.encode())
 
-    def ls(self, cap=4096):
+    def ls(self, cap=4096, skip=0):
         buf = ctypes.create_string_buffer(cap * 16 + 16)
         ctypes.memset(buf, 0xEE, cap * 16 + 16)
         n = ctypes.c_uint32()
-        rc = LIB.t_list(buf, cap, ctypes.byref(n))
+        rc = LIB.t_list(buf, cap, ctypes.byref(n), skip)
         assert buf.raw[cap * 16:] == b"\xEE" * 16, "list wrote past the buffer"
         out = {}
         for i in range(n.value):
@@ -815,6 +815,12 @@ class Directories(Case):
         self.assertEqual(d.ls(cap=2), (OK, {"F0.BIN": 0, "F1.BIN": 1}))
         self.assertEqual(d.ls(cap=0), (OK, {}))
         self.assertEqual(len(d.ls(cap=5)[1]), 5)
+        self.assertEqual(d.ls(cap=2, skip=2), (OK, {"F2.BIN": 2, "F3.BIN": 3}))     # and goes on from there
+        self.assertEqual(d.ls(cap=2, skip=4), (OK, {"F4.BIN": 4}))
+        self.assertEqual(d.ls(cap=2, skip=5), (OK, {}))
+        self.assertEqual(d.ls(cap=2, skip=99), (OK, {}))
+        d = self.disk(Img(d.vol()).run("mmd", "::/SUB").run("mdel", "::/F1.BIN").put(b"long", "a long name.bin").bytes())
+        self.assertEqual(d.ls(cap=3, skip=1), (OK, {"F2.BIN": 2, "F3.BIN": 3, "F4.BIN": 4}))   # only files count
 
     def test_fat32_root_grows(self):
         d = self.disk(F32())

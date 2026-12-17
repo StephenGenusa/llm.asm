@@ -14,9 +14,11 @@
 ;   fat_write(rsi = name, rdi = from, edx = bytes) -> eax
 ;       Makes the file, or replaces it.
 ;   fat_delete(rsi = name)                   -> eax
-;   fat_list(rdi = to, ecx = room in records) -> eax, edx = records
+;   fat_list(rdi = to, ecx = room in records, esi = files to pass over first)
+;       -> eax, edx = records
 ;       A record is 16 bytes: "NAME.EXT" padded with zeros to 12, then the
-;       size. Files only.
+;       size. Files only. Fewer records than there was room for: that was the
+;       last of them.
 ;   fat_err_text(eax = FAT_E_*)              -> rsi = a sentence
 ;
 ; A name is zero-terminated: 1 to 8 characters, and optionally a dot and 1 to
@@ -1467,16 +1469,19 @@ fat_delete:
     jmp .ret
 
 ; ----------------------------------------------------------------------------
-; fat_list(rdi = to, ecx = room in records) -> eax, edx = records
+; fat_list(rdi = to, ecx = room in records, esi = files to pass over first)
+;   -> eax, edx = records
 ; ----------------------------------------------------------------------------
 fat_list:
     push rbx
+    push rbp
     push r12
     push r13
     push r14
     push r15
     mov r12,rdi
     mov r13d,ecx
+    mov ebp,esi
     xor r14d,r14d                       ; records written
     call fat_begin
     jnz .ret
@@ -1499,6 +1504,11 @@ fat_list:
     je .next
     test byte [r15+11],0x18             ; a directory, the label, part of a long name
     jnz .next
+    test ebp,ebp
+    jz .record
+    dec ebp
+    jmp .next
+.record:
     cmp r14d,r13d
     jae .ok                             ; no more room
     mov rdi,r12
@@ -1548,6 +1558,7 @@ fat_list:
     pop r14
     pop r13
     pop r12
+    pop rbp
     pop rbx
     ret
 
