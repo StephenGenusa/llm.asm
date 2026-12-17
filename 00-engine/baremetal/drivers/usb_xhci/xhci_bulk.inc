@@ -345,6 +345,7 @@ xk_s_forget:
     je .ret
     mov dword [r14+XS_S_SLOT],0
     mov byte [msc_ready],0
+    mov byte [fat_ok],0
     mov byte [msc_probe_err],MSC_P_NOHID
 .ret:
     ret
