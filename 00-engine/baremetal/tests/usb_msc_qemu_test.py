@@ -11,7 +11,8 @@ runs `disktest`, which writes and reads back 20 blocks in the gap before the fir
 makes the drive stall a transfer and recovers. Then the blocks are checked in the image file.
 Cases: the stick on a SuperSpeed root port; behind a full-speed hub with the keyboard; an
 unrelated stick ahead of it; on another controller than the keyboard, and on a controller
-with no USB keyboard at all (not supported: must boot and say so); plugged in after boot. Commands are typed on the USB keyboard where the
+with no USB keyboard at all (not supported: must boot and say so); plugged in after boot; and `fattest`, which writes files on the boot
+partition that fsck.fat and mtools then check. Commands are typed on the USB keyboard where the
 case says so: its reports share the event ring with the drive's transfers.
 """
 import os, shutil, socket, subprocess, sys, tempfile, time
@@ -152,9 +153,40 @@ check("a drive refused on a controller that was shut down is not the reason give
       ":s" in t and "DISK: no USB boot drive" in t and "is not the one this machine booted from" not in t, t)
 print("ok refused elsewhere")
 
+# The file system on the boot partition (drivers/usb_storage/fat.inc): `fattest` makes a directory
+# and files there. fsck.fat and mtools then read the partition out of the image file, the loader
+# must be untouched, and the stick must still boot: the firmware reads the same FAT.
+def esp():
+    with open(disk, "rb") as f:
+        f.seek(2 * 512 + 32); first, last = (int.from_bytes(f.read(8), "little") for _ in range(2))
+        f.seek(first * 512); data = f.read((last - first + 1) * 512)
+    with open(work + "/esp.img", "wb") as f: f.write(data)
+    return work + "/esp.img"
+def tool(*cmd):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
+    return p.returncode, p.stdout
+TEXT = b"written by the llm.asm file system self-test\n"
+wipe()
+t = run("files", f"{XHCI} -device usb-kbd,bus=xhci.0 {STICK},bootindex=1", ["disk", "fattest", "usb:fattest"])
+check("files: the disk line names the file system", "(100 MiB, FAT32)" in t, t)
+check("files: fattest, twice, the second typed on the USB keyboard", t.count("FATTEST PASS") == 2, t)
+part = esp()
+rc, out = tool("fsck.fat", "-n", part)
+check("files: fsck.fat finds nothing wrong", rc == 0, out.decode())
+check("files: the file is there for mtools", tool("mcopy", "-i", part, "::/LLMTEST/SELFTEST.TXT", "-") == (0, TEXT), t)
+rc, out = tool("mdir", "-b", "-i", part, "::/LLMTEST")
+check("files: and nothing else in its directory", out.split() == [b"::/LLMTEST/SELFTEST.TXT"], out.decode())
+check("files: the loader is as it was", tool("mcopy", "-i", part, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
+t = run("files-again", f"{XHCI} -device usb-kbd,bus=xhci.0 {STICK},bootindex=1", ["fattest"])
+check("files: the stick boots again, and the files are replaced", "FATTEST PASS" in t, t)
+rc, out = tool("fsck.fat", "-n", esp())
+check("files: fsck.fat still finds nothing wrong", rc == 0, out.decode())
+print("ok files         ", next(l for l in t.split("\n") if l.startswith("DISK:")))
+
 wipe()
 t = run("hotplug", f"{XHCI} {VIRTIO} -device usb-kbd,bus=xhci.0", ["disk", "mon:device_add usb-storage,bus=xhci.0,drive=stick,id=hot", "usbscan", "disktest", "usb:disk"])
 check("hotplug: none, then found after usbscan", "DISK: no USB boot drive" in t and "DISKTEST PASS" in t and on_disk(), t)
+check("hotplug: its file system is in use", "(100 MiB, FAT32)" in t, t)
 check("hotplug: the USB keyboard works after the rescan", t.count("boot partition at block 2048") >= 2, t)
 print("ok hotplug")
 

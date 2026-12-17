@@ -21,7 +21,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test usb-msc-ci media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test usb-msc-ci fat-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -427,6 +427,16 @@ build/test_usb_msc: tests/native_usb_msc.asm drivers/usb_storage/usb_msc.inc dri
 build/test_xhci_bulk: tests/native_xhci_bulk.asm drivers/usb_xhci/xhci_bulk.inc | build
 	nasm -Werror -f elf64 $< -o build/native_xhci_bulk.o
 	ld -z noexecstack -Ttext-segment=0x180000000 -o $@ build/native_xhci_bulk.o
+
+# The FAT layer as a shared library, which takes no absolute address either (like the EFI
+# image above 4 GiB). tests/test_fat.py runs it over volumes made by mkfs.fat; fsck.fat and
+# mtools judge the result.
+build/libfat_test.so: tests/native_fat.asm drivers/usb_storage/fat.inc drivers/usb_storage/fat_state.inc | build
+	nasm -Werror -f elf64 $< -o build/native_fat.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_fat.o
+
+fat-test: build/libfat_test.so tests/test_fat.py
+	python3 tests/test_fat.py build/libfat_test.so
 
 # USB mass storage in QEMU (no GPU): USB_IMG is an image from `make usb-img`. The EFI is built
 # with the test-only shell commands disktest and usbscan (USB_MSC_SELFTEST).
