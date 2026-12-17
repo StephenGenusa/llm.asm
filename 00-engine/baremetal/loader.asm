@@ -10,6 +10,7 @@
 %define NET_TCP_CLIENT 1                ; net/tcp_client.inc
 %define NET_HTTP_FETCH 1                ; net/http_fetch.inc: the agent's http_get tool
 %define TCPC_SYN_TRIES 3                ; give up on a dead server after 7 s
+%define USB_MSC 1                       ; the USB drive the machine booted from (drivers/usb_storage)
 %endif
 
 ; rax = firmware function, remaining arguments in SysV order.
@@ -87,6 +88,11 @@ entry:
     checked
     mov rdi,[protocol]
     mov rdi,[rdi+24]
+%ifdef USB_MSC
+    push rdi
+    call boot_part_note                 ; which partition this image came from
+    pop rdi
+%endif
     lea rsi,[fs_guid]
     lea rdx,[protocol]
     boot_call 152
@@ -353,6 +359,9 @@ entry:
     je .xhci_done
     say xhci_ready_msg
 .xhci_done:
+%ifdef USB_MSC
+    call disk_report
+%endif
 %ifndef QWEN35_ENGINE
     call net_stack_init
 %endif
@@ -599,6 +608,11 @@ check_model:
 %include "mouse.inc"
 %include "bmlog.inc"
 %include "drivers/usb_xhci/xhci_kbd.inc"
+%ifdef USB_MSC
+%include "drivers/usb_storage/usb_msc.inc"
+%include "drivers/usb_xhci/xhci_bulk.inc"
+%include "drivers/usb_storage/disk_cmd.inc"
+%endif
 %define GUEST 1
 %include "hal/gpu_ops.inc"
 %include "hal/net_ops.inc"
