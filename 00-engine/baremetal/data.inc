@@ -103,6 +103,14 @@ k_disk_other: db `: the USB drive found is not the one this machine booted from`
 c_disktest:   db `disktest`,0
 c_usbscan:    db `usbscan`,0
 c_fattest:    db `fattest`,0
+c_apptest:    db `apptest`,0
+k_at_name:    db `Self Test`,0
+K_AT_NAME_LEN equ $-k_at_name-1
+k_at_v1:      db `#include <os.h>\nint n = 1;\nvoid on_draw() { clear(0x102030); num(8, 8, n, 0xffffff); }\n`,0
+k_at_v2:      db `#include <os.h>\nint n = 2;\nvoid on_draw() { clear(0x302010); num(8, 8, n, 0xffffff); }\n`,0
+k_at_nl:      db `\r\n`,0
+k_at_saved:   db `APPTEST SAVED\r\n`,0
+k_at_loaded:  db `APPTEST LOADED\r\n`,0
 k_ft_dir:     db `LLMTEST`,0
 k_ft_file:    db `SELFTEST.TXT`,0
 k_ft_tmp:     db `TMP.BIN`,0

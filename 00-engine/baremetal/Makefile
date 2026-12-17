@@ -27,7 +27,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test app-store-test app-save-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -440,6 +440,19 @@ build/libfat_test.so: tests/native_fat.asm drivers/usb_storage/fat.inc drivers/u
 	nasm -Werror -f elf64 $< -o build/native_fat.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_fat.o
 
+# Saved apps (os/app_store.inc) over the same disk and the real FAT driver, with a stand-in for
+# the app registry. The registry's constants are cut out of os/app_fs.inc, so they cannot drift.
+build/app_fs_defs.inc: os/app_fs.inc | build
+	grep '^%define' $< > $@
+
+build/libapp_store_test.so: tests/native_app_store.asm tests/native_fat.asm os/app_store.inc os/app_store_state.inc \
+		drivers/usb_storage/fat.inc drivers/usb_storage/fat_state.inc build/app_fs_defs.inc | build
+	nasm -Werror -f elf64 $< -o build/native_app_store.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_app_store.o
+
+app-store-test: build/libapp_store_test.so tests/test_app_store.py
+	python3 tests/test_app_store.py build/libapp_store_test.so
+
 fat-test: build/libfat_test.so tests/test_fat.py
 	python3 tests/test_fat.py build/libfat_test.so
 
@@ -452,6 +465,11 @@ build/usbmsc/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* driv
 usb-msc-test: build/usbmsc/BOOTX64.EFI tests/usb_msc_qemu_test.py
 	@if [ -z "$(USB_IMG)" ]; then echo "Usage: make usb-msc-test USB_IMG=/path/to/usb.img (from make usb-img)"; exit 1; fi
 	python3 tests/usb_msc_qemu_test.py "$(USB_IMG)" build/usbmsc/BOOTX64.EFI build/usbmsc/qemu
+
+# Saved apps across reboots, in QEMU, through the agent's tools (shell command apptest).
+app-save-test: build/usbmsc/BOOTX64.EFI tests/app_store_qemu_test.py
+	@if [ -z "$(USB_IMG)" ]; then echo "Usage: make app-save-test USB_IMG=/path/to/usb.img (from make usb-img)"; exit 1; fi
+	python3 tests/app_store_qemu_test.py "$(USB_IMG)" build/usbmsc/BOOTX64.EFI build/usbmsc/qemu_apps
 
 test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_dns build/test_http_fetch
 	build/test_rtl8168h

@@ -383,6 +383,8 @@ boot_dp:            resq 1              ; the boot device's EFI device path (bef
 %include "drivers/usb_storage/usb_msc_state.inc"
 %include "drivers/usb_storage/fat_state.inc"
 fat_mount_err:      resb 1              ; why the boot partition's file system is not in use (FAT_E_*)
+reserve_align 8
+%include "os/app_store_state.inc"
 %ifdef USB_MSC_SELFTEST
 disktest_a:         resb 20*512
 disktest_b:         resb 20*512

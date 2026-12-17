@@ -1311,6 +1311,7 @@ shell:
     command c_disktest,disktest_cmd
     command c_usbscan,usbscan_cmd
     command c_fattest,fattest_cmd
+    command c_apptest,apptest_cmd
 %endif
 %endif
     command c_shutdown,poweroff

@@ -652,6 +652,9 @@ check_model:
 %include "os/chat_families.inc"
 %include "os/tiny_c.inc"
 %include "os/app_fs.inc"
+%ifdef USB_MSC
+%include "os/app_store.inc"
+%endif
 %include "os/wm_split.inc"
 %include "os/agent_harness.inc"
 %include "drivers/nvidia_ga10x/ga10x_qwen35.inc"
