@@ -381,12 +381,16 @@ msc_probe_err:      resb 1              ; why no USB drive was kept: MSC_E_* or 
 reserve_align 8
 boot_dp:            resq 1              ; the boot device's EFI device path (before ExitBootServices)
 %include "drivers/usb_storage/usb_msc_state.inc"
+%include "drivers/usb_storage/fat_state.inc"
+fat_mount_err:      resb 1              ; why the boot partition's file system is not in use (FAT_E_*)
 %ifdef USB_MSC_SELFTEST
 disktest_a:         resb 20*512
 disktest_b:         resb 20*512
 xk_s_trace:         resb 8
 xk_s_log_n:         resd 1
 xk_s_log:           resb 64
+fattest_n:          resd 1
+fattest_list:       resb 4*16
 %endif
 %endif
 ; mouse.inc

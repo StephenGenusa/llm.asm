@@ -595,6 +595,7 @@ xhci_kbd_init:
     mov byte [xhci_mouse_press],0
 %ifdef USB_MSC
     mov byte [msc_ready],0
+    mov byte [fat_ok],0                 ; and its file system is not in use
     mov byte [msc_probe_err],0
 %endif
     mov dword [xhci_mouse_dx],0
@@ -629,6 +630,7 @@ xhci_kbd_init:
     ; What an earlier controller's drive was or was not says nothing about
     ; this one. Kept: that the boot drive itself went down with its controller.
     mov byte [msc_ready],0
+    mov byte [fat_ok],0
     cmp byte [msc_probe_err],MSC_P_NOHID
     je .probe_err_kept
     mov byte [msc_probe_err],0
