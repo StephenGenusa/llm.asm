@@ -241,10 +241,12 @@ t_delete:
     mov rsi,rdi
     jmp fat_delete
 
-; t_list(buffer, max, &count)
+; t_list(buffer, max, &count, files to pass over)
 t_list:
     push rdx
+    mov eax,ecx
     mov ecx,esi
+    mov esi,eax
     call fat_list
     pop rcx
     mov [rcx],edx
