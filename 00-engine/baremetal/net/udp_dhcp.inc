@@ -96,6 +96,10 @@ net_udp_rx:
     rol r8w,8                           ; src_port
     movzx r9d,word [rdx+2]
     rol r9w,8                           ; dst_port
+%ifdef NET_DNS
+    cmp r8d,53
+    je net_dns_rx                       ; net/dns.inc
+%endif
     cmp r9d,DHCP_PORT_CLIENT
     jne .ret
     cmp r8d,DHCP_PORT_SERVER
@@ -291,11 +295,25 @@ net_dhcp_rx:
     jmp .opt_nxt
 .chk_srv:
     cmp al,54                           ; Server Identifier
+%ifdef NET_DNS
+    jne .chk_dns
+%else
     jne .opt_nxt
+%endif
     cmp r15d,4
     jb .opt_nxt
     mov r9d,[r13+rcx+2]
     jmp .opt_nxt
+%ifdef NET_DNS
+.chk_dns:
+    cmp al,6                            ; Domain Name Server: the first one
+    jne .opt_nxt
+    cmp r15d,4
+    jb .opt_nxt
+    mov eax,[r13+rcx+2]
+    mov [dhcp_offered_dns],eax
+    jmp .opt_nxt
+%endif
 .opt_pad:
     inc ecx
     jmp .opt_lp
@@ -342,6 +360,10 @@ net_dhcp_rx:
     mov r10d,[dhcp_offered_gw]
 .gw_ok:
     mov [net_gw],r10d
+%ifdef NET_DNS
+    mov eax,[dhcp_offered_dns]
+    mov [net_dns],eax
+%endif
     mov byte [dhcp_state],DHCP_STATE_BOUND
     mov byte [net_dhcp_ok],1
 
@@ -372,6 +394,9 @@ net_dhcp_acquire:
     mov dword [dhcp_server_ip],0
     mov dword [dhcp_offered_mask],NET_STATIC_MASK
     mov dword [dhcp_offered_gw],0
+%ifdef NET_DNS
+    mov dword [dhcp_offered_dns],0
+%endif
     mov byte [dhcp_state],DHCP_STATE_DISCOVER
     mov byte [dhcp_bcast],0             ; start with standard unicast (0x0000), toggle on retry
     mov byte [net_dhcp_ok],0
@@ -439,6 +464,9 @@ net_dhcp_acquire:
     mov dword [net_ip],NET_STATIC_IP
     mov dword [net_mask],NET_STATIC_MASK
     mov dword [net_gw],NET_STATIC_GW
+%ifdef NET_DNS
+    mov dword [net_dns],0               ; dns_resolve asks the gateway
+%endif
     mov byte [net_dhcp_ok],0
     call net_arp_announce
     xor eax,eax
