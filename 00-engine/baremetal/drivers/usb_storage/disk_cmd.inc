@@ -229,6 +229,7 @@ fattest_cmd:
     inc ebx                             ; 7: one file is listed, with its size
     lea rdi,[fattest_list]
     mov ecx,4
+    xor esi,esi
     call fat_list
     test eax,eax
     jnz .fail
@@ -442,5 +443,99 @@ disktest_cmd:
     mov ecx,20*512
     repe cmpsb
 .rb_ret:
+    ret
+; ----------------------------------------------------------------------------
+; apptest_cmd() - shell command "apptest": saved apps, through the agent's own
+; tools (os/app_store.inc), each answer printed as the model would get it.
+; Starts the app registry as a boot does, which loads what is saved. If the
+; app "Self Test" did not come from the drive it is written and saved (APPTEST
+; SAVED); if it did, it is changed in RAM and loaded back (APPTEST LOADED).
+; ----------------------------------------------------------------------------
+apptest_cmd:
+    push rbx
+    call app_fs_init
+    xor esi,esi
+    call .args
+    lea rsi,[k_tn_app_list]
+    call .tool
+    lea rdi,[k_at_name]
+    mov esi,K_AT_NAME_LEN
+    call app_fs_find
+    cmp eax,0
+    jge .loaded
+    lea rsi,[k_at_v1]
+    call .args
+    lea rsi,[k_tn_app_write]
+    call .tool
+    lea rsi,[k_tn_app_save]
+    call .tool
+    mov dword [ag_arg_name_len],0       ; and all of them
+    lea rsi,[k_tn_app_save]
+    call .tool
+    lea rdi,[k_at_saved]
+    call puts
+    pop rbx
+    ret
+.loaded:
+    lea rsi,[k_tn_app_read]
+    call .tool
+    lea rsi,[k_at_v2]
+    call .args
+    lea rsi,[k_tn_app_write]
+    call .tool
+    lea rsi,[k_tn_app_load]
+    call .tool
+    lea rsi,[k_tn_app_read]
+    call .tool
+    lea rdi,[k_at_loaded]
+    call puts
+    pop rbx
+    ret
+.args:                                  ; rsi = the code, or 0
+    lea rdi,[ag_arg_name]
+    lea rdx,[k_at_name]
+    mov ecx,K_AT_NAME_LEN+1
+.name:
+    mov al,[rdx]
+    mov [rdi],al
+    inc rdx
+    inc rdi
+    dec ecx
+    jnz .name
+    mov dword [ag_arg_name_len],K_AT_NAME_LEN
+    mov word [ag_arg_lang],'c'
+    mov dword [ag_arg_lang_len],1
+    mov dword [ag_arg_open],0
+    lea rdi,[ag_arg_code]
+    xor ecx,ecx
+    test rsi,rsi
+    jz .code_end
+.code:
+    mov al,[rsi+rcx]
+    test al,al
+    jz .code_end
+    mov [rdi+rcx],al
+    inc ecx
+    jmp .code
+.code_end:
+    mov byte [rdi+rcx],0
+    mov [ag_arg_code_len],ecx
+    ret
+.tool:                                  ; rsi = the tool's name
+    lea rdi,[ag_tool_name]
+    xor ecx,ecx
+.tname:
+    mov al,[rsi+rcx]
+    mov [rdi+rcx],al
+    inc ecx
+    test al,al
+    jnz .tname
+    dec ecx
+    mov [ag_tool_name_len],ecx
+    call agent_exec_tool
+    lea rdi,[agent_tool_resp]
+    call puts
+    lea rdi,[k_at_nl]
+    call puts
     ret
 %endif

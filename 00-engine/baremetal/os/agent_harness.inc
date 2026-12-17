@@ -890,6 +890,25 @@ agent_exec_tool:
     pop rdi
     test eax,eax
     jnz .t_http_get
+%ifdef USB_MSC
+    ; 10. app_save, 11. app_load (os/app_store.inc)
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_app_save]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_app_save
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_app_load]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_app_load
+%endif
 
     lea rsi,[k_ar_unknown_tool]
     call http_buf_puts
@@ -1427,6 +1446,127 @@ agent_exec_tool:
     lea rsi,[k_ar_close_q]
     call http_buf_puts
     jmp .finish
+
+%ifdef USB_MSC
+; --- Tool 9: app_save ---
+.t_app_save:
+    mov eax,FAT_E_NOTMOUNTED
+    cmp byte [fat_ok],0
+    je .as_fail
+    cmp dword [ag_arg_name_len],0
+    jne .sv_one
+    push rdi                            ; no name: all of them
+    call app_store_save_all
+    pop rdi
+    mov r12d,eax
+    mov r13d,edx
+    lea rsi,[k_ar_sv_all]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ar_sv_not]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    jmp .as_logged
+.sv_one:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call app_fs_find
+    pop rdi
+    cmp eax,0
+    jl .as_none
+    push rdi
+    mov edi,eax
+    call app_store_save
+    pop rdi
+    test eax,eax
+    jnz .as_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_sv_file]
+    call http_buf_puts
+    lea rsi,[app_store_fname]
+    call http_buf_puts
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    jmp .as_logged
+
+; --- Tool 10: app_load ---
+.t_app_load:
+    mov eax,FAT_E_NOTMOUNTED
+    cmp byte [fat_ok],0
+    je .as_fail
+    lea r12,[k_ar_sv_noname]
+    cmp dword [ag_arg_name_len],0
+    je .as_fail_text
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    mov r9d,[ag_arg_open]
+    call app_store_load
+    pop rdi
+    test eax,eax
+    jnz .as_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+.as_logged:
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+.as_none:
+    lea rsi,[k_ar_not_found]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    lea rsi,[k_ar_not_found]
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+.as_fail:                               ; eax = FAT_E_* or APP_E_*
+    lea r12,[app_last_err]              ; the compiler's own words, when it has any
+    cmp eax,APP_E_COMPILE
+    jne .as_text
+    cmp byte [r12],0
+    jne .as_fail_text
+.as_text:
+    push rdi
+    call app_store_err_text
+    pop rdi
+    mov r12,rsi
+.as_fail_text:                          ; r12 = the sentence
+    lea rsi,[k_ar_ok_false]
+    call http_buf_puts
+    push rdi
+    mov rdi,r12
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    mov rsi,r12
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    mov rsi,r12
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+%endif
 
 ; --- Tool 7: read_web_ui ---
 .t_read_webui:
@@ -3172,6 +3312,46 @@ os_main_run:
     jmp .os_lp
 
 .chk_reboot_cmd:
+%ifdef USB_MSC
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_save]
+    call tc_streq
+    test eax,eax
+    jz .chk_reboot_cmd2
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    cmp byte [fat_ok],0
+    jne .save_go
+    lea rdi,[k_os_save_none]
+    call wm_chat_puts
+    mov eax,FAT_E_NOTMOUNTED
+    call app_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    jmp .save_nl
+.save_go:
+    lea rdi,[k_os_save_0]
+    call wm_chat_puts
+    call app_store_save_all
+    mov ebx,edx
+    mov edi,eax
+    call wm_chat_print_u64
+    lea rdi,[k_os_save_1]
+    call wm_chat_puts
+    test ebx,ebx
+    jz .save_nl
+    lea rdi,[k_os_save_2]
+    call wm_chat_puts
+    mov edi,ebx
+    call wm_chat_print_u64
+    lea rdi,[k_os_save_3]
+    call wm_chat_puts
+.save_nl:
+    lea rdi,[k_os_save_nl]
+    call wm_chat_puts
+    jmp .os_lp
+.chk_reboot_cmd2:
+%endif
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_reboot]
     call tc_streq
