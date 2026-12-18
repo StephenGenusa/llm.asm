@@ -28,6 +28,9 @@ dns_fuzz_out:  resb 271                 ; the longest query dns_build_query can 
 cz_dnsout:     resb 256
 alignb 64
 
+section .data
+fuzz_qname: db 7,"example",3,"com",0
+
 section .text
 net_udp_send:
 net_poll_rx_only:
@@ -45,6 +48,7 @@ dns_fuzz_parse:
     movzx edx,word [rdi]
     rol dx,8
 .call:
+    lea rcx,[fuzz_qname]
     jmp dns_parse_reply
 
 ; int dns_fuzz_build(const void* name /rdi/, unsigned long len /rsi/) -> length / 0
