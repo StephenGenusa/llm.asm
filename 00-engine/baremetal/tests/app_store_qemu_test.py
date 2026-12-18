@@ -65,8 +65,8 @@ def read_loc(loc):
         f.seek(loc[0] * 512); return f.read(loc[1] * 512)
 esp_sha_before = hashlib.sha256(read_loc(ESP_LOC)).hexdigest()
 
-def boot(name):
-    """Boot, run apptest; -> the serial text and the tools' answers."""
+def boot(name, cmd="apptest"):
+    """Boot, run one shell command; -> the serial text and the tools' answers."""
     out = f"{work}/{name}"; os.makedirs(out); shutil.copy(OVMF_VARS, out + "/vars.fd")
     q = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "4G", "-smp", "2",
         "-display", "none", "-vga", "std", "-no-reboot",
@@ -95,14 +95,14 @@ def boot(name):
                 if prompts and log.count(b"m0> ") >= prompts: return True
             return False
         if not pump(240, 1): raise SystemExit(f"{name}: no shell prompt (see {out}/serial.log)")
-        for ch in "apptest\r":
+        for ch in cmd + "\r":
             ser.send(ch.encode()); pump(0.05)
-        if not pump(60, 2): raise SystemExit(f"{name}: apptest did not return (see {out}/serial.log)")
+        if not pump(60, 2): raise SystemExit(f"{name}: {cmd} did not return (see {out}/serial.log)")
         mon.sendall(b"quit\n"); q.wait(timeout=10)
     finally:
         if q.poll() is None: q.kill()
     text = log.decode(errors="replace").replace("\r", "")
-    text = text[text.index("apptest"):]
+    text = text[text.index(cmd):]
     return text, [json.loads(l) for l in text.split("\n") if l.startswith("{")]
 
 def check(what, cond, text):
@@ -114,7 +114,7 @@ def on_drive():
 
 check("before: nothing is saved on the image", on_drive() is None, "")
 t, r = boot("1-save")
-check("first boot: only the built-in app", len(r) == 4 and names(r[0]) == {"sysmon": ("c", "ready")}, t)
+check("first boot: only the built-in app, and no docs", len(r) == 4 and names(r[0]) == {"sysmon": ("c", "ready")} and r[0]["docs"] == [], t)
 check("first boot: the app compiles", r[1].get("ok") is True and r[1]["name"] == NAME, t)
 check("first boot: app_save names the file", r[2] == {"ok": True, "name": NAME, "file": "/LLMASM/" + FILE}, t)
 check("first boot: saving all saves it, and not the built-in app", r[3] == {"ok": True, "saved": 1, "not_saved": 0}, t)
@@ -149,4 +149,15 @@ rc, out = tool("fsck.fat", "-n", work + "/target.img")
 check("the file system is still clean", rc == 0, out.decode())
 if DATA_LOC:
     check("LLM_ASM_ESP still untouched after all 3 boots", hashlib.sha256(read_loc(ESP_LOC)).hexdigest() == esp_sha_before, "")
+# The model's notes (os/doc_fs.inc), through its tools.
+DOC1 = '# Self Test\n\nShows n. Next: "v3" counts clicks.\n'
+t, r = boot("4-docs", "doctest")
+check("docs: none before one is written", len(r) == 6 and r[0] == {"ok": False, "error": "Doc not found"}, t)
+check("docs: doc_write", r[1] == {"ok": True, "name": NAME, "bytes": len(DOC1)}, t)
+check("docs: doc_read gives the text back", r[2] == {"ok": True, "name": NAME, "text": DOC1}, t)
+check("docs: app_list names it", r[3]["docs"] == [NAME] and NAME in names(r[3]), t)
+check("docs: a write without text is refused", r[4] == {"ok": False, "error": "the text is empty"}, t)
+check("docs: and leaves the doc", r[5] == r[2], t)
+check("docs: done", "DOCTEST DONE" in t, t)
+print("ok docs: written, read back, listed")
 print("ok saved apps: written and saved, loaded at the next boot, app_load, edited elsewhere;", "/LLMASM/" + FILE)

@@ -92,6 +92,7 @@ app_fs_init:
     rep stosq
     mov byte [app_last_err],0
     mov dword [wm_active_app],-1
+    call doc_fs_init                    ; the notes go with the apps (os/doc_fs.inc)
 
     call web_ui_ram_init
 

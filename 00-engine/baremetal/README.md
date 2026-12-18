@@ -108,6 +108,19 @@ Tests: `make pack-usb-test` builds images from stand-in files and reads them bac
 
 Tests: `make fat-test` (needs `mkfs.fat`, `fsck.fat` and mtools) runs the driver in a Linux process over volumes that `mkfs.fat` made. `fsck.fat` and mtools judge what it wrote, and it reads what they wrote. It covers every file size around the sector and cluster edges, fragmented files and free space, full disk and full directory, a power cut after every possible number of blocks written (new file, replace, delete, new directory, directory growth), every single read or write error, damaged boot sectors, FATs and directories, 400 randomly damaged volumes per FAT type, and it checks throughout that no transfer left the partition. In QEMU, `make usb-msc-test` also runs the test-only command `fattest`, then checks the image's boot partition with `fsck.fat` and mtools and boots the stick again.
 
+### The model's notes
+
+The model can write Markdown down and read it back (`os/doc_fs.inc`): what an app does, what is left to do. Without this it had no way to keep plain text, only C and web apps.
+
+| | |
+|---|---|
+| Tools | `doc_write(name, text)` writes or replaces a doc. `doc_read(name)` returns it. `app_list()` answers `{"apps":[...],"docs":["name",...]}`. |
+| Names | 1 to 31 printable ASCII characters without `<`, `>`, `"` and `\`. A doc with the name of an app is that app's notes; a doc needs no app. |
+| Limits | 16 docs, 8191 bytes each. A doc cannot be removed, only written again. A refused write (no text, too long, bad name, a 17th doc) changes nothing. |
+| Lifetime | RAM: gone at power off, and at `/reset`, like apps that are not saved. |
+
+Tests: `make doc-fs-test` runs the registry in a Linux process. `make app-save-test` also runs the test-only shell command `doctest` in QEMU, which calls the two tools and `app_list` as the model would and checks their answers.
+
 ### Saved apps
 
 Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the `LLM_ASM_DATA` partition (or the boot partition on images without one), in the directory `/LLMASM`, so that what the model wrote yesterday is there today without modifying the EFI boot partition. Qwen EFI image only.

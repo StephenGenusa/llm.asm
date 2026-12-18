@@ -375,7 +375,7 @@ db '</tool_call>',10
 db 'Tools:',10
 db '- inspect_os(): returns live theme, GPU, IP, active pane/app, installed apps.',10
 db '- set_theme({...}): update theme in ONE call, e.g. {"preset":"matrix"} or {"accent":"#ff00ff","bg_canvas":"#0a0014","bg_chat":"#140024","bg_panel":"#1a0032","bg_bar":"#140024","text":"#f0e6ff","border_focus":"#ff00ff"}. Presets: default,matrix,doom,cyberpunk,amber,solar. Keys: preset,accent,background,bg_canvas,bg_chat,bg_panel,bg_bar,text,border_focus.',10
-db '- app_list(): list apps in RAM-FS.',10
+db '- app_list(): list apps and docs in RAM-FS.',10
 db '- app_read(name): read source code of an app.',10
 db '- app_write(name, code, lang="c", open=true): save, compile & hot-reload C app live in Right Pane (or lang="web" HTML at /apps/<name>).',10
 db '- app_run(name): open an existing app in Right Pane.',10
@@ -383,6 +383,8 @@ db '- app_run(name): open an existing app in Right Pane.',10
 db '- app_save(name): save an app to the boot drive, so it is still there after a reboot. Without a name: all apps.',10
 db '- app_load(name, open=true): bring back the saved version of an app.',10
 %endif
+db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
+db '- doc_read(name): read notes back. To continue earlier work: app_list, then doc_read and app_read.',10
 db '- read_web_ui(): read the editable :8080/preview HTML.',10
 db '- patch_web_ui(find, replace) or patch_web_ui(html): edit the sandboxed :8080/preview page.',10
 db '- http_get(url): fetch a web page or LAN service over plain http:// (https does NOT work) and return its status and the first 8 KB of the body. Redirects are not followed.',10
@@ -425,6 +427,8 @@ k_tn_app_run:      db 'app_run',0
 k_tn_read_webui:   db 'read_web_ui',0
 k_tn_patch_webui:  db 'patch_web_ui',0
 k_tn_http_get:     db 'http_get',0
+k_tn_doc_write:    db 'doc_write',0
+k_tn_doc_read:     db 'doc_read',0
 %ifdef USB_MSC
 k_tn_app_save:     db 'app_save',0
 k_tn_app_load:     db 'app_load',0
@@ -446,6 +450,7 @@ k_aj_arguments:    db 'arguments',0
 k_aj_key:          db 'key',0
 k_aj_value:        db 'value',0
 k_aj_code:         db 'code',0
+k_aj_text:         db 'text',0
 k_aj_lang:         db 'lang',0
 k_aj_open:         db 'open',0
 k_aj_url:          db 'url',0
@@ -481,6 +486,11 @@ k_ar_al_lg:        db '","lang":"',0
 k_ar_al_st:        db '","status":"',0
 k_ar_al_act:       db '","active":',0
 k_ar_al_end:       db ']}',0
+k_ar_al_docs:      db '],"docs":[',0
+k_ar_quote:        db '"',0
+k_ar_dw_bytes:     db '","bytes":',0
+k_ar_dr_text:      db '","text":"',0
+k_ar_doc_none:     db 'Doc not found',0
 k_ar_c:            db 'c',0
 k_ar_web:          db 'web',0
 k_ar_asm:          db 'asm',0
