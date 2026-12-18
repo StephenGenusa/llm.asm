@@ -593,11 +593,19 @@ doctest_cmd:
     call apptest_cmd.tool
     lea rsi,[k_tn_app_list]             ; the doc: changed since it was saved
     call apptest_cmd.tool
+    lea rsi,[k_tn_app_unload]           ; so it may not leave RAM
+    call apptest_cmd.tool
     lea rsi,[k_tn_app_load]
     call apptest_cmd.tool
     lea rsi,[k_tn_doc_read]
     call apptest_cmd.tool
     lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_unload]           ; saved: out of RAM, the files kept
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_load]             ; and back
     call apptest_cmd.tool
     lea rsi,[k_tn_app_delete]           ; the app, its doc and their two files
     call apptest_cmd.tool

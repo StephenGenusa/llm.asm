@@ -20,7 +20,7 @@ T.WORK.mkdir(parents=True, exist_ok=True)
 
 LIB = T.LIB
 OK, E_IO, E_NOFS, E_CORRUPT, E_NOTFOUND, E_FULL, E_NAME, E_BIG, E_TYPE, E_DIRFULL, E_WP, E_NOTMOUNTED = range(12)
-E_CLASH, E_LANG, E_COMPILE = 20, 21, 22
+E_CLASH, E_LANG, E_COMPILE, E_UNSAVED = 20, 21, 22, 23
 C, WEB, ASM, DOC = 1, 2, 3, 4            # DOC: what os/app_store.inc calls a doc's file, no app language
 DOC_CAP = 8192
 READY, ERROR = 1, 2
@@ -44,6 +44,7 @@ LIB.t_as_load_doc.argtypes = [ctypes.c_char_p, ctypes.c_uint]
 LIB.t_as_delete.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
 DEL_C, DEL_WEB, DEL_DOC = 1, 2, 4       # app_store_delete: the files it removed
 LIB.t_as_scan_out.argtypes, LIB.t_as_scan_out.restype = [ctypes.c_uint], ctypes.c_void_p
+LIB.t_as_unload.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
 NOT_SAVED, SAVED, CHANGED = 0, 1, 2     # app_store_scan: an app or doc in RAM against the drive
 ONLY_MAX, ONLY_SZ = 24, 34
 LIB.t_as_text.argtypes = [ctypes.c_int]
@@ -159,6 +160,12 @@ def scan():
         else:
             assert st_doc[slot] == 0, slot
     return code, a, dd, sorted(only)
+
+
+def unload(name):
+    """(code, what left RAM: 1 the app, 2 the doc)"""
+    what = ctypes.c_uint(99)
+    return LIB.t_as_unload(name.encode(), len(name), ctypes.byref(what)), what.value
 
 
 def save_all3():
@@ -919,6 +926,79 @@ class WhatIsSaved(Case):
         self.assertEqual(scan()[0], E_NOTMOUNTED)
 
 
+class Unload(Case):
+    """Out of RAM, the files kept: only what is on the drive as it is in RAM."""
+
+    def test_what_is_saved_leaves_ram_and_stays_on_the_drive(self):
+        d = self.disk(T.F16())
+        put("calc", b"int a;")
+        dput("calc", b"notes")
+        put("page", b"<p>", WEB)
+        dput("plan", b"p")
+        put("other", b"int o;")
+        self.assertEqual(save_all3(), (3, 2, 0))
+        before = d.vol()
+        self.assertEqual(unload("calc"), (OK, 3))
+        self.assertEqual(unload("page"), (OK, 1))
+        self.assertEqual(unload("plan"), (OK, 2))
+        self.assertEqual((list(apps()), list(docs())), (["other"], []))
+        self.assertEqual(d.vol(), before)                       # not a byte of the drive
+        self.assertEqual(unload("calc"), (E_NOTFOUND, 0))       # not in RAM any more
+        self.assertEqual(scan()[3], sorted([(C, "calc"), (DOC, "calc"), (WEB, "page"), (DOC, "plan")]))
+        self.assertEqual(load("calc"), OK)                      # and back from there
+        self.assertEqual(dload("calc"), OK)
+        self.assertEqual((apps()["calc"][2], docs()["calc"]), (b"int a;", b"notes"))
+
+    def test_what_would_be_lost_stays_in_ram(self):
+        d = self.disk(T.F16())
+        put("never", b"int a;")
+        put("calc", b"int a;")
+        dput("calc", b"notes")
+        put("both", b"int a;")
+        dput("both", b"notes")
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        self.assertEqual(LIB.t_as_save_doc(dslot("calc")), OK)
+        self.assertEqual(LIB.t_as_save(slot_of("both")), OK)    # its doc is not saved
+        ram = (apps(), docs())
+        self.assertEqual(unload("never"), (E_UNSAVED, 0))
+        self.assertEqual(unload("both"), (E_UNSAVED, 0))        # neither goes when one cannot
+        dput("calc", b"notes, changed")
+        self.assertEqual(unload("calc"), (E_UNSAVED, 0))
+        self.assertEqual((apps(), docs()), (ram[0], dict(ram[1], calc=b"notes, changed")))
+        self.assertEqual(LIB.t_as_save_doc(dslot("calc")), OK)
+        put("calc", b"int changed;")
+        self.assertEqual(unload("calc"), (E_UNSAVED, 0))
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        self.assertEqual(unload("calc"), (OK, 3))
+        self.assertEqual(unload("nobody"), (E_NOTFOUND, 0))
+        self.assertIn(b"save", LIB.t_as_text(E_UNSAVED))
+
+    def test_when_the_drive_cannot_be_read_nothing_leaves(self):
+        d = self.disk(T.F16())
+        put("calc", b"int a;")
+        dput("calc", b"notes")
+        self.assertEqual(save_all3(), (1, 1, 0))
+        vol = d.vol()
+        k = 0
+        while True:
+            k += 1
+            self.disk(vol)
+            LIB.t_set(T.S_RFAIL, k)
+            code, what = unload("calc")
+            fired = LIB.t_get(T.S_RFAIL) == 0
+            LIB.t_set(T.S_RFAIL, 0)
+            if not fired:
+                break
+            self.assertEqual((code, what), (E_IO, 0), k)
+            self.assertEqual((list(apps()), list(docs())), (["calc"], ["calc"]))
+        self.assertGreater(k, 2)
+        self.assertEqual((code, what), (OK, 3))
+        put("calc", b"int a;")
+        self.disk(bytes(1 << 20), mount=False)
+        self.assertEqual(unload("calc"), (E_NOTMOUNTED, 0))
+        self.assertEqual(list(apps()), ["calc"])
+
+
 class WhenItCannot(Case):
     def test_apps_that_cannot_be_saved_do_not_stop_the_others(self):
         d = self.disk(T.F16())
@@ -998,7 +1078,7 @@ class WhenItCannot(Case):
             self.assertEqual(d.read("NONE.C"), (E_NOTFOUND, 0))  # back in the root
 
     def test_every_error_has_a_sentence(self):
-        texts = {code: LIB.t_as_text(code) for code in list(range(1, 12)) + [E_CLASH, E_LANG, E_COMPILE]}
+        texts = {code: LIB.t_as_text(code) for code in list(range(1, 12)) + [E_CLASH, E_LANG, E_COMPILE, E_UNSAVED]}
         self.assertEqual(len(set(texts.values())), len(texts))
         self.assertTrue(all(len(t) > 10 for t in texts.values()))
         self.assertIn(b"saved", texts[E_NOTFOUND])              # its own words where the driver's would mislead

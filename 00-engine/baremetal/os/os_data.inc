@@ -386,6 +386,7 @@ db '- app_run(name): open an existing app in Right Pane.',10
 %ifdef USB_MSC
 db '- app_save(name): save an app and the doc of that name to the boot drive, so they are still there after a reboot. Without a name: all apps and docs.',10
 db '- app_load(name, open=true): bring back the saved version of an app and its doc.',10
+db '- app_unload(name): take a saved app and its doc out of RAM to make room; the files stay and app_load brings them back.',10
 %endif
 db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
 db '- doc_read(name): read notes back. To continue earlier work: app_list, then doc_read and app_read.',10
@@ -450,6 +451,17 @@ k_os_del_app:      db 'the app, ',0
 k_os_del_doc:      db 'its doc, ',0
 k_os_del_files:    db ' saved files',0
 k_os_del_nl:       db 10,0
+k_os_unl_0:        db 'Unloaded ',0
+k_os_unl_kept:     db 'the saved files stay (app_load brings them back)',0
+k_os_unl_none:     db 'Nothing in RAM has that name: no app, no doc',0
+k_os_unl_fail:     db 'not unloaded: ',0
+k_os_unl_usage:    db 'Usage: /unload name (the app and the doc of that name out of RAM; their saved files stay)',0
+%ifdef USB_MSC
+k_os_c_unload:     db '/unload',0
+k_tn_app_unload:   db 'app_unload',0
+k_ar_unl_noname:   db 'app_unload needs the name of the app or doc',0
+k_ar_unl_none:     db 'nothing in RAM has that name: no app, no doc',0
+%endif
 %ifdef USB_MSC
 k_tn_app_save:     db 'app_save',0
 k_tn_app_load:     db 'app_load',0
@@ -613,7 +625,8 @@ k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(sto
                    db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
                    db '      /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
-                   db '      /save (the apps, to the boot drive: they are loaded again at every boot)',10
+                   db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
+                   db '      /unload name (out of RAM when it is saved; the files stay)',10
 %endif
                    db 0
 

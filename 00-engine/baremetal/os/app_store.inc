@@ -26,6 +26,9 @@
 ;       app_store_st_doc say of each slot whether it is not saved, saved, or
 ;       changed since; app_store_only lists the app and doc files whose app
 ;       or doc is not in RAM (the first APP_STORE_ONLY_MAX of them).
+;   app_store_unload(rsi = name, ecx = length) -> eax, edx = what left RAM
+;       The app and the doc of that name out of RAM, their files kept: only
+;       when each is on the drive as it is in RAM (APP_E_UNSAVED otherwise).
 ; app_store_save_all saves them after the apps (ecx = docs saved; edx counts
 ; the docs not saved too) and app_store_load_all loads them (ecx = docs loaded,
 ; edx counts the .MD files that could not be).
@@ -56,6 +59,7 @@
 %define APP_E_LANG      21              ; not a C or web app
 %define APP_E_COMPILE   22              ; loaded, and the registry refused it (app_last_err says why)
 %define APP_STORE_DOC   4               ; where a language is asked for: a doc's file (no app language)
+%define APP_E_UNSAVED   23              ; not on the drive as it is in RAM
 %define APP_STORE_CAP   (APP_SRC_CAP+128)   ; the largest file of ours
 %define APP_STORE_PAGE  64              ; files listed at a time
 %define APP_STORE_ONLY_MAX 24           ; app_store_scan: files not in RAM that it lists
@@ -926,6 +930,73 @@ app_store_scan:
     ret
 
 ; ----------------------------------------------------------------------------
+; app_store_unload(rsi = name, ecx = length) -> eax = 0, FAT_E_NOTFOUND (no
+; app and no doc of that name in RAM), APP_E_UNSAVED or FAT_E_*;
+; edx = what left RAM: bit 0 the app, bit 1 the doc
+; Nothing leaves unless all of it can. The drive is read, not written.
+; ----------------------------------------------------------------------------
+app_store_unload:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rsi
+    mov r13d,ecx
+    mov rdi,r12
+    mov esi,r13d
+    call app_fs_find
+    mov ebx,eax                         ; the app's slot or -1
+    mov rdi,r12
+    mov esi,r13d
+    call doc_fs_find
+    mov r14d,eax                        ; the doc's
+    mov eax,ebx
+    and eax,r14d
+    cmp eax,-1
+    mov eax,FAT_E_NOTFOUND
+    je .fail
+    call app_store_scan
+    test eax,eax
+    jnz .fail
+    mov eax,APP_E_UNSAVED
+    cmp ebx,0
+    jl .doc_saved
+    lea rdx,[app_store_st_app]
+    cmp byte [rdx+rbx],APP_ST_SAVED
+    jne .fail
+.doc_saved:
+    cmp r14d,0
+    jl .go
+    lea rdx,[app_store_st_doc]
+    cmp byte [rdx+r14],APP_ST_SAVED
+    jne .fail
+.go:
+    xor r12d,r12d
+    cmp ebx,0
+    jl .doc
+    mov edi,ebx
+    call app_fs_delete
+    or r12d,1
+.doc:
+    cmp r14d,0
+    jl .done
+    mov edi,r14d
+    call doc_fs_delete
+    or r12d,2
+.done:
+    xor eax,eax
+    mov edx,r12d
+    jmp .out
+.fail:
+    xor edx,edx
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; app_store_delete(rsi = name, ecx = length) -> eax = 0 or FAT_E_*,
 ;                                               edx = the files removed
 ; A file is removed when it is this name's: the one app_store_file gives for
@@ -1016,6 +1087,9 @@ app_store_err_text:
     lea rsi,[k_as_e_compile]
     cmp eax,APP_E_COMPILE
     je .ret
+    lea rsi,[k_as_e_unsaved]
+    cmp eax,APP_E_UNSAVED
+    je .ret
     lea rsi,[k_as_e_name]
     cmp eax,FAT_E_NAME
     je .ret
@@ -1030,6 +1104,7 @@ app_store_err_text:
     ret
 
 k_as_e_clash:    db `another app or doc is saved in the same file; use a different name`,0
+k_as_e_unsaved:  db `it is not on the boot drive as it is in RAM: save it first (app_save), or delete it (app_delete)`,0
 k_as_e_lang:     db `only C and web apps can be saved`,0
 k_as_e_compile:  db `the saved app was read but could not be installed`,0
 k_as_e_name:     db `an app with this name cannot be saved: use 1 to 31 plain ASCII characters, no < or >`,0

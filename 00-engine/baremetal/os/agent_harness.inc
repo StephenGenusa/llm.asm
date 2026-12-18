@@ -1043,6 +1043,14 @@ agent_exec_tool:
     test eax,eax
     jnz .t_app_delete
 %ifdef USB_MSC
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_app_unload]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_app_unload
     ; 12. app_save, 13. app_load (os/app_store.inc)
     push rdi
     lea rdi,[ag_tool_name]
@@ -1514,6 +1522,8 @@ agent_exec_tool:
     lea rsi,[k_ar_true]
 .del_doc:
     call http_buf_puts
+    cmp r13d,0                          ; app_unload: no file is removed
+    jl .del_close
     lea rsi,[k_ar_del_files]
     call http_buf_puts
     xor eax,eax                         ; how many of the three files
@@ -1524,6 +1534,7 @@ agent_exec_tool:
     bt r13d,2
     adc eax,0
     call http_buf_u64
+.del_close:
     lea rsi,[k_ar_close]
     call http_buf_puts
     push rdi
@@ -1532,6 +1543,31 @@ agent_exec_tool:
     call ag_log_tool_ui
     pop rdi
     jmp .finish
+
+%ifdef USB_MSC
+; --- Tool: app_unload(name): the app and the doc of that name out of RAM, their files kept ---
+.t_app_unload:
+    lea r12,[k_ar_unl_noname]
+    cmp dword [ag_arg_name_len],0
+    je .doc_fail
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    call app_store_unload
+    pop rdi
+    mov ebx,edx
+    mov r13d,-1
+    test eax,eax
+    jz .del_done
+    lea r12,[k_ar_unl_none]
+    cmp eax,FAT_E_NOTFOUND
+    je .doc_fail
+    push rdi
+    call app_store_err_text
+    pop rdi
+    mov r12,rsi
+    jmp .doc_fail
+%endif
 
 ; --- Tool: doc_read(name) ---
 .t_doc_read:
@@ -3703,12 +3739,26 @@ os_main_run:
 
 .chk_reboot_cmd:
     ; "/delete name": the app, the doc and the saved files of that name
+    mov byte [os_cmd_unload],0
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_delete]
     mov ecx,7
     call http_istarts
     test eax,eax
+    jnz .del_cmd
+%ifdef USB_MSC
+    ; "/unload name": the same out of RAM only, when it is saved (as long a word, parsed alike)
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_unload]
+    mov ecx,7
+    call http_istarts
+    test eax,eax
     jz .chk_save_cmd
+    mov byte [os_cmd_unload],1
+%else
+    jmp .chk_save_cmd
+%endif
+.del_cmd:
     lea rbx,[agent_input_buf+7]
     cmp byte [rbx],0
     je .del_usage
@@ -3737,12 +3787,32 @@ os_main_run:
     mov edi,CTAG_MUTED
     call wm_chat_set_tag
     pop rsi
+%ifdef USB_MSC
+    cmp byte [os_cmd_unload],0
+    je .del_call
+    mov ecx,esi
+    mov rsi,rbx
+    call app_store_unload
+    mov ecx,-1                          ; no file is removed
+    cmp eax,FAT_E_NOTFOUND
+    jne .del_called
+    xor eax,eax                         ; nothing of the name in RAM: said as for /delete
+    xor edx,edx
+    xor ecx,ecx
+    jmp .del_called
+.del_call:
+%endif
     mov rdi,rbx
     call app_fs_delete_named
+.del_called:
     test eax,eax
     jz .del_report
-    push rax                            ; the drive failed: why
+    push rax                            ; the drive failed, or it is not saved: why
     lea rdi,[k_os_del_fail]
+    cmp byte [os_cmd_unload],0
+    je .del_fail_put
+    lea rdi,[k_os_unl_fail]
+.del_fail_put:
     call wm_chat_puts
     pop rax
 %ifdef USB_MSC
@@ -3756,12 +3826,20 @@ os_main_run:
     or eax,ecx
     jnz .del_some
     lea rdi,[k_os_del_none]
+    cmp byte [os_cmd_unload],0
+    je .del_none_put
+    lea rdi,[k_os_unl_none]
+.del_none_put:
     call wm_chat_puts
     jmp .del_nl
 .del_some:
     push rcx                            ; files
     push rdx                            ; what left RAM
     lea rdi,[k_os_del_0]
+    cmp byte [os_cmd_unload],0
+    je .del_word
+    lea rdi,[k_os_unl_0]
+.del_word:
     call wm_chat_puts
     mov rdi,rbx
     call wm_chat_puts
@@ -3779,6 +3857,9 @@ os_main_run:
     call wm_chat_puts
 .del_r_files:
     pop rcx
+    lea rdi,[k_os_unl_kept]
+    cmp ecx,0
+    jl .del_r_tail
     xor edi,edi
     bt ecx,0
     adc edi,0
@@ -3788,12 +3869,17 @@ os_main_run:
     adc edi,0
     call wm_chat_print_u64
     lea rdi,[k_os_del_files]
+.del_r_tail:
     call wm_chat_puts
     jmp .del_nl
 .del_usage:
     mov edi,CTAG_MUTED
     call wm_chat_set_tag
     lea rdi,[k_os_del_usage]
+    cmp byte [os_cmd_unload],0
+    je .del_usage_put
+    lea rdi,[k_os_unl_usage]
+.del_usage_put:
     call wm_chat_puts
 .del_nl:
     lea rdi,[k_os_del_nl]
