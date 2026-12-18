@@ -375,7 +375,11 @@ db '</tool_call>',10
 db 'Tools:',10
 db '- inspect_os(): returns live theme, GPU, IP, active pane/app, installed apps.',10
 db '- set_theme({...}): update theme in ONE call, e.g. {"preset":"matrix"} or {"accent":"#ff00ff","bg_canvas":"#0a0014","bg_chat":"#140024","bg_panel":"#1a0032","bg_bar":"#140024","text":"#f0e6ff","border_focus":"#ff00ff"}. Presets: default,matrix,doom,cyberpunk,amber,solar. Keys: preset,accent,background,bg_canvas,bg_chat,bg_panel,bg_bar,text,border_focus.',10
+%ifdef USB_MSC
+db '- app_list(): list apps and docs in RAM-FS; "saved" says whether each is on the boot drive as it is in RAM.',10
+%else
 db '- app_list(): list apps and docs in RAM-FS.',10
+%endif
 db '- app_read(name): read source code of an app.',10
 db '- app_write(name, code, lang="c", open=true): save, compile & hot-reload C app live in Right Pane (or lang="web" HTML at /apps/<name>).',10
 db '- app_run(name): open an existing app in Right Pane.',10
@@ -508,6 +512,13 @@ k_ar_al_st:        db '","status":"',0
 k_ar_al_act:       db '","active":',0
 k_ar_al_end:       db ']}',0
 k_ar_al_docs:      db '],"docs":[',0
+k_ar_al_saved:     db ',"saved":"',0
+k_ar_sv_no:        db 'no',0
+k_ar_sv_yes:       db 'yes',0
+k_ar_sv_changed:   db 'changed',0
+k_ar_al_only:      db '],"not_loaded":[',0
+k_ar_al_kind:      db '","kind":"',0
+k_ar_doc:          db 'doc',0
 k_ar_quote:        db '"',0
 k_ar_dw_bytes:     db '","bytes":',0
 k_ar_dr_text:      db '","text":"',0

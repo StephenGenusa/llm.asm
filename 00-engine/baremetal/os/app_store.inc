@@ -21,6 +21,11 @@
 ;   app_store_delete(rsi = name, ecx = length) -> eax, edx = files removed
 ;       Every file of that name: its source in either language and its doc
 ;       (edx: bit 0 the .C, bit 1 the .HTM, bit 2 the .MD). RAM is not touched.
+;   app_store_scan()                    -> eax
+;       RAM against the drive, writing nothing: app_store_st_app and
+;       app_store_st_doc say of each slot whether it is not saved, saved, or
+;       changed since; app_store_only lists the app and doc files whose app
+;       or doc is not in RAM (the first APP_STORE_ONLY_MAX of them).
 ; app_store_save_all saves them after the apps (ecx = docs saved; edx counts
 ; the docs not saved too) and app_store_load_all loads them (ecx = docs loaded,
 ; edx counts the .MD files that could not be).
@@ -53,6 +58,11 @@
 %define APP_STORE_DOC   4               ; where a language is asked for: a doc's file (no app language)
 %define APP_STORE_CAP   (APP_SRC_CAP+128)   ; the largest file of ours
 %define APP_STORE_PAGE  64              ; files listed at a time
+%define APP_STORE_ONLY_MAX 24           ; app_store_scan: files not in RAM that it lists
+%define APP_STORE_ONLY_SZ  34
+%define APP_ST_NOT_SAVED 0
+%define APP_ST_SAVED     1
+%define APP_ST_CHANGED   2
 
 k_as_dir:       db 'LLMASM',0
 k_as_hdr_c:     db '// llm.asm app: '
@@ -773,6 +783,140 @@ app_store_load_all:
     mov eax,r12d
     mov edx,r13d
     mov ecx,[app_store_ndocs]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; app_store_scan() -> eax = 0, or FAT_E_* and the states are not to be used
+; ----------------------------------------------------------------------------
+app_store_scan:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    lea rdi,[app_store_st_app]          ; the states and the count: nothing is saved
+    xor eax,eax
+    mov ecx,16+16+4
+    rep stosb
+    xor r14d,r14d                       ; files listed so far
+    lea rsi,[k_as_dir]
+    xor edi,edi
+    call fat_cd
+    cmp eax,FAT_E_NOTFOUND
+    je .ok
+    test eax,eax
+    jnz .out
+.page:
+    lea rdi,[app_store_list]
+    mov ecx,APP_STORE_PAGE
+    mov esi,r14d
+    call fat_list
+    test eax,eax
+    jnz .back
+    mov ebp,edx
+    xor ebx,ebx
+.file:
+    cmp ebx,ebp
+    jae .paged
+    mov eax,ebx
+    shl eax,4
+    lea r15,[app_store_list]
+    add r15,rax
+    mov rax,[r15]
+    mov [app_store_fname],rax
+    mov eax,[r15+8]
+    mov [app_store_fname+8],eax
+    lea rsi,[app_store_fname]
+    call app_store_ext
+    test eax,eax
+    jz .next
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    cmp eax,FAT_E_BIG                   ; no file of ours
+    je .next
+    test eax,eax
+    jnz .back
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    mov r12d,eax                        ; its kind
+    cmp eax,APP_STORE_DOC
+    je .doc
+    lea rdi,[app_store_name]
+    mov esi,[app_store_nlen]
+    call app_fs_find
+    cmp eax,0
+    jl .only
+    mov r13d,eax
+    mov edi,eax
+    call app_meta_ptr
+    cmp [rax+AM_LANG],r12d              ; in RAM in the other language: not this file's app
+    jne .only
+    mov r15d,[rax+AM_SRC_LEN]
+    mov edi,r13d
+    call app_src_ptr
+    lea rdx,[app_store_st_app]
+    jmp .compare
+.doc:
+    lea rdi,[app_store_name]
+    mov esi,[app_store_nlen]
+    call doc_fs_find
+    cmp eax,0
+    jl .only
+    mov r13d,eax
+    mov edi,eax
+    call doc_meta_ptr
+    mov r15d,[rax+DM_LEN]
+    mov edi,r13d
+    call doc_text_ptr
+    lea rdx,[app_store_st_doc]
+.compare:                               ; rax = the text in RAM, r15d = its length, rdx + r13 = its state
+    add rdx,r13
+    mov byte [rdx],APP_ST_CHANGED
+    cmp r15d,[app_store_slen]
+    jne .next
+    mov rsi,rax
+    mov rdi,[app_store_src]
+    mov ecx,r15d
+    repe cmpsb                          ; (no bytes: the flags of the lengths stand)
+    jne .next
+    mov byte [rdx],APP_ST_SAVED
+    jmp .next
+.only:
+    mov eax,[app_store_only_n]
+    cmp eax,APP_STORE_ONLY_MAX
+    jae .next
+    imul edi,eax,APP_STORE_ONLY_SZ
+    lea rdx,[app_store_only]
+    add rdi,rdx
+    inc eax
+    mov [app_store_only_n],eax
+    mov [rdi],r12b
+    mov ecx,[app_store_nlen]
+    mov [rdi+1],cl
+    add rdi,2
+    lea rsi,[app_store_name]
+    rep movsb
+.next:
+    inc ebx
+    jmp .file
+.paged:
+    add r14d,ebp
+    cmp ebp,APP_STORE_PAGE
+    je .page
+.ok:
+    xor eax,eax
+.back:
+    call app_store_root
+.out:
     pop r15
     pop r14
     pop r13

@@ -43,6 +43,9 @@ LIB.t_as_save_doc.argtypes = [ctypes.c_uint]
 LIB.t_as_load_doc.argtypes = [ctypes.c_char_p, ctypes.c_uint]
 LIB.t_as_delete.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
 DEL_C, DEL_WEB, DEL_DOC = 1, 2, 4       # app_store_delete: the files it removed
+LIB.t_as_scan_out.argtypes, LIB.t_as_scan_out.restype = [ctypes.c_uint], ctypes.c_void_p
+NOT_SAVED, SAVED, CHANGED = 0, 1, 2     # app_store_scan: an app or doc in RAM against the drive
+ONLY_MAX, ONLY_SZ = 24, 34
 LIB.t_as_text.argtypes = [ctypes.c_int]
 LIB.t_as_text.restype = ctypes.c_char_p
 LIB.t_as_ext.argtypes = [ctypes.c_char_p]
@@ -134,6 +137,28 @@ def delete(name):
     name = name.encode() if isinstance(name, str) else name
     kinds = ctypes.c_uint(99)
     return LIB.t_as_delete(name, len(name), ctypes.byref(kinds)), kinds.value
+
+
+def scan():
+    """(code, {app: state}, {doc: state}, [(kind, name) of files that are not in RAM])"""
+    code = LIB.t_as_scan()
+    st_app, st_doc = ctypes.string_at(LIB.t_as_scan_out(0), SLOTS), ctypes.string_at(LIB.t_as_scan_out(1), SLOTS)
+    n = struct.unpack("<I", ctypes.string_at(LIB.t_as_scan_out(2), 4))[0]
+    raw = ctypes.string_at(LIB.t_as_scan_out(3), ONLY_MAX * ONLY_SZ)
+    only = [(raw[i * ONLY_SZ], raw[i * ONLY_SZ + 2:i * ONLY_SZ + 2 + raw[i * ONLY_SZ + 1]].decode("latin-1")) for i in range(n)]
+    a, dd = {}, {}
+    for slot in range(SLOTS):
+        meta = ctypes.string_at(LIB.t_as_meta(slot), 36)
+        if struct.unpack_from("<I", meta, 32)[0]:
+            a[meta[:32].split(b"\0")[0].decode("latin-1")] = st_app[slot]
+        else:
+            assert st_app[slot] == 0, slot
+        name = ctypes.string_at(LIB.t_ds_meta(slot), 32).split(b"\0")[0]
+        if name:
+            dd[name.decode("latin-1")] = st_doc[slot]
+        else:
+            assert st_doc[slot] == 0, slot
+    return code, a, dd, sorted(only)
 
 
 def save_all3():
@@ -803,6 +828,95 @@ class Delete(Case):
                     self.assertEqual(img.names("LLMASM"), self.others)
                     self.assertEqual(T.damage(img.fsck()[1]), [])   # (a failed write can leave a cluster no file owns)
             self.assertGreater(k, 3)
+
+
+class WhatIsSaved(Case):
+    """RAM against the drive: what is saved, what has changed since, and what is on the drive only."""
+
+    def test_states(self):
+        d = self.disk(T.F16())
+        put("same", b"int a;")
+        put("changed", b"int a;")
+        put("shorter", b"int abc;")
+        put("page", b"<p>", WEB)
+        dput("same", b"notes")
+        dput("changed", b"notes")
+        dput("Self Test", b"notes")
+        self.assertEqual(scan(), (OK, dict.fromkeys(["same", "changed", "shorter", "page"], NOT_SAVED),
+                                  dict.fromkeys(["same", "changed", "Self Test"], NOT_SAVED), []))    # no /LLMASM yet
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+        self.assertEqual(save_all3(), (4, 3, 0))
+        writes = LIB.t_get(T.S_WCALLS)
+        put("changed", b"int b;")                               # the same length, another byte
+        put("shorter", b"int abc")                              # one byte less
+        dput("changed", b"notes!")
+        put("new", b"int n;")
+        dput("new", b"n")
+        self.assertEqual(scan(), (OK, {"same": SAVED, "changed": CHANGED, "shorter": CHANGED, "page": SAVED, "new": NOT_SAVED},
+                                  {"same": SAVED, "changed": CHANGED, "Self Test": SAVED, "new": NOT_SAVED}, []))
+        self.assertEqual(LIB.t_get(T.S_WCALLS), writes)         # looking writes nothing
+        self.assertEqual(d.read("SAME.C"), (E_NOTFOUND, 0))     # back in the root
+        self.assertEqual(apps()["changed"][2], b"int b;")       # and RAM is as it was
+        self.assertEqual(docs()["changed"], b"notes!")
+
+    def test_what_is_on_the_drive_and_not_in_ram(self):
+        d = self.disk(T.F16())
+        put("calc", b"int a;")
+        put("page", b"<p>", WEB)
+        put("Self Test", b"int s;")
+        dput("calc", b"notes")
+        dput("plan", b"p")
+        self.assertEqual(save_all3(), (3, 2, 0))
+        img = d.img()
+        img.put(b"int h;", "LLMASM/HAND.C")
+        img.put(b"by hand", "LLMASM/README.MD")
+        img.put(b"text", "LLMASM/NOTES.TXT")
+        img.put(bytes(SRC_CAP + 500), "LLMASM/HUGE.C")          # no file of ours
+        d = self.reboot(Case.disk(self, img.bytes()))
+        put("calc", b"int a;")                                  # two of the five are in RAM
+        dput("plan", b"p")
+        self.assertEqual(scan(), (OK, {"calc": SAVED}, {"plan": SAVED},
+                                  sorted([(WEB, "page"), (C, "Self Test"), (DOC, "calc"), (C, "hand"), (DOC, "readme")])))
+        put("page", b"int now_c;")                              # the name in RAM in the other language: the file is not its
+        self.assertEqual(scan()[1:3], ({"calc": SAVED, "page": NOT_SAVED}, {"plan": SAVED}))
+        self.assertEqual(scan()[3], sorted([(WEB, "page"), (C, "Self Test"), (DOC, "calc"), (C, "hand"), (DOC, "readme")]))
+
+    def test_more_files_than_the_list_holds(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        for i in range(ONLY_MAX + 5):
+            img.put(b"int a;", "LLMASM/A%d.C" % i)
+        for i in range(70):                                     # and more files than one listing holds
+            img.put(b"x", "LLMASM/N%d.TXT" % i)
+        img.put(b"int z;", "LLMASM/ZLAST.C")
+        self.disk(img.bytes())
+        put("zlast", b"int z;")
+        code, a, dd, only = scan()
+        self.assertEqual((code, a, len(only)), (OK, {"zlast": SAVED}, ONLY_MAX))    # the list is full; the states are right
+
+    def test_when_the_drive_cannot_be_read(self):
+        d = self.disk(T.F16())
+        put("calc", b"int a;")
+        dput("calc", b"n")
+        self.assertEqual(save_all3(), (1, 1, 0))
+        vol = d.vol()
+        d = self.disk(vol)
+        self.assertEqual(scan()[0], OK)
+        k = 0
+        while True:
+            k += 1
+            d = self.disk(vol)
+            LIB.t_set(T.S_RFAIL, k)
+            code = scan()[0]
+            fired = LIB.t_get(T.S_RFAIL) == 0
+            LIB.t_set(T.S_RFAIL, 0)
+            if not fired:
+                break
+            self.assertEqual(code, E_IO, k)                     # said so: the states are not to be believed
+            self.assertEqual(d.read("CALC.C"), (E_NOTFOUND, 0))
+        self.assertGreater(k, 2)
+        self.disk(bytes(1 << 20), mount=False)
+        self.assertEqual(scan()[0], E_NOTMOUNTED)
 
 
 class WhenItCannot(Case):

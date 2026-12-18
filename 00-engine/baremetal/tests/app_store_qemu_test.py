@@ -108,6 +108,7 @@ def boot(name, cmd="apptest"):
 def check(what, cond, text):
     if not cond: raise SystemExit(f"FAIL {what}\n{text[-2500:]}")
 def names(listing): return {a["name"]: (a["lang"], a["status"]) for a in listing["apps"]}
+def saved(listing): return {a["name"]: a["saved"] for a in listing["apps"]}
 def on_drive():
     rc, out = tool("mdir", "-b", "-i", PART, "::/LLMASM")
     return sorted(out.decode().split()) if rc == 0 else None
@@ -131,6 +132,7 @@ else:
 
 t, r = boot("2-load")
 check("second boot: the app is there when the registry starts", len(r) == 5 and names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready")}, t)
+check("second boot: and listed as saved, the built-in one as not", saved(r[0]) == {"sysmon": "no", NAME: "yes"}, t)
 check("second boot: with its source", r[1] == {"ok": True, "name": NAME, "lang": "c", "code": V1}, t)
 check("second boot: changed in RAM", r[2].get("ok") is True, t)
 check("second boot: app_load", r[3] == {"ok": True, "name": NAME}, t)
@@ -156,7 +158,7 @@ t, r = boot("4-docs", "doctest")
 check("docs: none before one is written", len(r) == 8 and r[0] == {"ok": False, "error": "Doc not found"}, t)
 check("docs: doc_write", r[1] == {"ok": True, "name": NAME, "bytes": len(DOC1)}, t)
 check("docs: doc_read gives the text back", r[2] == {"ok": True, "name": NAME, "text": DOC1}, t)
-check("docs: app_list names it", r[3]["docs"] == [NAME] and NAME in names(r[3]), t)
+check("docs: app_list names it, not saved yet; the app is", r[3]["docs"] == [{"name": NAME, "saved": "no"}] and saved(r[3])[NAME] == "yes" and r[3]["not_loaded"] == [], t)
 check("docs: a write without text is refused", r[4] == {"ok": False, "error": "the text is empty"}, t)
 check("docs: and leaves the doc", r[5] == r[2], t)
 check("docs: app_save saves the app and the doc of its name", r[6] == {"ok": True, "name": NAME, "file": "/LLMASM/" + FILE, "doc": "/LLMASM/" + DOCFILE}, t)
@@ -167,14 +169,15 @@ check("docs: it is the text under its name", tool("mcopy", "-i", PART, "::/LLMAS
 open(work + "/notes.md", "w").write("# By hand\n")                      # and one written on another computer
 assert tool("mcopy", "-i", PART, work + "/notes.md", "::/LLMASM/NOTES.MD")[0] == 0
 t, r = boot("5-docs-again", "doctest")
-check("docs, next boot: the doc is there before anything is asked", len(r) == 8 and r[0] == {"ok": True, "name": NAME, "text": DOC1}, t)
+check("docs, next boot: the doc is there before anything is asked", len(r) == 9 and r[0] == {"ok": True, "name": NAME, "text": DOC1}, t)
 check("docs, next boot: changed in RAM", r[1] == {"ok": True, "name": NAME, "bytes": 14}, t)
-check("docs, next boot: app_load brings the app and its doc back", r[2] == {"ok": True, "name": NAME, "doc": True}, t)
-check("docs, next boot: as saved", r[3] == r[0], t)
-check("docs, next boot: the file written elsewhere is a doc too", sorted(r[4]["docs"]) == [NAME, "notes"], t)
-check("delete: the app, its doc and both files", r[5] == {"ok": True, "name": NAME, "app": True, "doc": True, "files": 2}, t)
-check("delete: neither is listed any more", NAME not in names(r[6]) and r[6]["docs"] == ["notes"] and "hand" in names(r[6]), t)
-check("delete: asked again, nothing has that name", r[7] == {"ok": False, "error": "nothing has that name: no app, no doc, no saved file"}, t)
+check("docs, next boot: app_list says it has changed since it was saved", {"name": NAME, "saved": "changed"} in r[2]["docs"] and saved(r[2])[NAME] == "yes", t)
+check("docs, next boot: app_load brings the app and its doc back", r[3] == {"ok": True, "name": NAME, "doc": True}, t)
+check("docs, next boot: as saved", r[4] == r[0], t)
+check("docs, next boot: both docs are saved, the one written elsewhere too", sorted(d["name"] + ":" + d["saved"] for d in r[5]["docs"]) == [NAME + ":yes", "notes:yes"] and r[5]["not_loaded"] == [], t)
+check("delete: the app, its doc and both files", r[6] == {"ok": True, "name": NAME, "app": True, "doc": True, "files": 2}, t)
+check("delete: neither is listed any more", NAME not in names(r[7]) and r[7]["docs"] == [{"name": "notes", "saved": "yes"}] and saved(r[7])["hand"] == "yes" and saved(r[7])["sysmon"] == "no", t)
+check("delete: asked again, nothing has that name", r[8] == {"ok": False, "error": "nothing has that name: no app, no doc, no saved file"}, t)
 check("delete: the two files are off the drive, the others stay", on_drive() == ["::/LLMASM/HAND.C", "::/LLMASM/NOTES.MD"], str(on_drive()))
 check("docs, next boot: done", "DOCTEST LOADED" in t, t)
 open(work + "/target.img", "wb").write(read_loc(TARGET_LOC))

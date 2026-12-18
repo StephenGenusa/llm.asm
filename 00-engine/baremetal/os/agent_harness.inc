@@ -679,6 +679,14 @@ ag_append_apps_array:
     lea rsi,[k_ar_true]
 .p_ac:
     call http_buf_puts
+%ifdef USB_MSC
+    cmp byte [ag_list_saved],0          ; app_list, with the drive looked at: ,"saved":"yes"
+    je .no_saved
+    lea rax,[app_store_st_app]
+    movzx eax,byte [rax+rbx]
+    call ag_append_saved
+.no_saved:
+%endif
     lea rsi,[k_ar_close]
     call http_buf_puts
     inc r12d
@@ -691,12 +699,77 @@ ag_append_apps_array:
     pop rbx
     ret
 
-; Helper: the names of the docs, as "a","b" (rdi = cursor, r14 = end -> rdi)
+%ifdef USB_MSC
+; Helper: ,"saved":"no|yes|changed" for a state of app_store_scan in eax (rdi = cursor -> rdi)
+ag_append_saved:
+    push rbx
+    mov ebx,eax
+    lea rsi,[k_ar_al_saved]
+    call http_buf_puts
+    lea rsi,[k_ar_sv_no]
+    cmp ebx,APP_ST_SAVED
+    jb .word
+    lea rsi,[k_ar_sv_yes]
+    je .word
+    lea rsi,[k_ar_sv_changed]
+.word:
+    call http_buf_puts
+    lea rsi,[k_ar_quote]
+    call http_buf_puts
+    pop rbx
+    ret
+
+; Helper: the app and doc files on the drive whose app or doc is not in RAM, after
+; app_store_scan, as {"name":"x","kind":"c|web|doc"},... (rdi = cursor -> rdi)
+ag_append_not_loaded:
+    push rbx
+    push r12
+    xor ebx,ebx
+.lp:
+    cmp ebx,[app_store_only_n]
+    jae .done
+    imul eax,ebx,APP_STORE_ONLY_SZ
+    lea r12,[app_store_only]
+    add r12,rax
+    test ebx,ebx
+    jz .name
+    cmp rdi,r14
+    jae .done
+    mov byte [rdi],','
+    inc rdi
+.name:
+    lea rsi,[k_ar_al_nm]
+    call http_buf_puts
+    lea rsi,[r12+2]
+    movzx edx,byte [r12+1]
+    call json_escape_append
+    lea rsi,[k_ar_al_kind]
+    call http_buf_puts
+    lea rsi,[k_ar_c]
+    cmp byte [r12],APP_LANG_WEB
+    jb .kind
+    lea rsi,[k_ar_web]
+    je .kind
+    lea rsi,[k_ar_doc]
+.kind:
+    call http_buf_puts
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    inc ebx
+    jmp .lp
+.done:
+    pop r12
+    pop rbx
+    ret
+%endif
+
+; Helper: the docs, as {"name":"a"},... and with "saved" where app_list looked at the
+; drive (rdi = cursor, r14 = end -> rdi)
 ag_append_docs_array:
     push rbx
     push r12
     xor ebx,ebx
-    xor r12d,r12d                       ; names written
+    xor r12d,r12d                       ; docs written
 .lp:
     push rdi
     mov edi,ebx
@@ -712,11 +785,21 @@ ag_append_docs_array:
     inc rdi
 .name:
     push rax
-    lea rsi,[k_ar_quote]
+    lea rsi,[k_ar_al_nm]
     call http_buf_puts
     pop rsi                             ; a name holds nothing that JSON escapes
     call http_buf_puts
     lea rsi,[k_ar_quote]
+    call http_buf_puts
+%ifdef USB_MSC
+    cmp byte [ag_list_saved],0
+    je .no_saved
+    lea rax,[app_store_st_doc]
+    movzx eax,byte [rax+rbx]
+    call ag_append_saved
+.no_saved:
+%endif
+    lea rsi,[k_ar_close]
     call http_buf_puts
     inc r12d
 .nxt:
@@ -1297,12 +1380,33 @@ agent_exec_tool:
 
 ; --- Tool 3: app_list ---
 .t_app_list:
+%ifdef USB_MSC
+    mov byte [ag_list_saved],0          ; with a drive in use: each one against what is saved
+    cmp byte [fat_ok],0
+    je .al_go
+    push rdi
+    call app_store_scan
+    pop rdi
+    test eax,eax                        ; the drive did not read: listed without
+    jnz .al_go
+    mov byte [ag_list_saved],1
+.al_go:
+%endif
     lea rsi,[k_ar_al_0]
     call http_buf_puts
     call ag_append_apps_array
-    lea rsi,[k_ar_al_docs]              ; and the names of the docs (os/doc_fs.inc)
+    lea rsi,[k_ar_al_docs]              ; and the docs (os/doc_fs.inc)
     call http_buf_puts
     call ag_append_docs_array
+%ifdef USB_MSC
+    cmp byte [ag_list_saved],0
+    je .al_end
+    lea rsi,[k_ar_al_only]              ; and what is saved but not in RAM
+    call http_buf_puts
+    call ag_append_not_loaded
+    mov byte [ag_list_saved],0          ; (inspect_os lists the apps too, without)
+.al_end:
+%endif
     lea rsi,[k_ar_al_end]
     call http_buf_puts
     push rdi
