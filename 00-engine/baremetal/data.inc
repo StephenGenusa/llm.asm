@@ -113,6 +113,8 @@ k_at_nl:      db `\r\n`,0
 c_doctest:    db `doctest`,0
 k_dt_v1:      db `# Self Test\n\nShows n. Next: "v3" counts clicks.\n`,0
 k_dt_v2:      db `changed in RAM`,0
+k_dt_new:     db `renamed`,0
+K_DT_NEW_LEN  equ $-k_dt_new-1
 k_dt_saved:   db `DOCTEST SAVED\r\n`,0
 k_dt_loaded:  db `DOCTEST LOADED\r\n`,0
 k_at_saved:   db `APPTEST SAVED\r\n`,0

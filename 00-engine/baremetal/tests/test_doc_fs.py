@@ -13,6 +13,8 @@ SLOTS, CAP, META = 16, 8192, 64
 LIB.t_doc_find.argtypes = [ctypes.c_char_p, ctypes.c_uint]
 LIB.t_doc_write.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint]
 LIB.t_doc_err.restype = ctypes.c_char_p
+LIB.t_doc_rename.argtypes = [ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint]
+LIB.t_doc_name_ok.argtypes = [ctypes.c_char_p, ctypes.c_uint]
 for f in (LIB.t_doc_meta, LIB.t_doc_text, LIB.t_doc_guard):
     f.argtypes, f.restype = [ctypes.c_uint], ctypes.c_void_p
 
@@ -144,6 +146,27 @@ class Docs(unittest.TestCase):
         self.assertEqual(write(b"full", b"x"), -1)
         LIB.t_doc_delete(SLOTS - 1)                                  # the last slot
         self.assertEqual(write(b"fits", b"y"), SLOTS - 1)
+
+    def test_rename_keeps_the_text_and_the_slot(self):
+        write(b"a", b"first")
+        write(b"a long name that is 31 chars!!!", b"second")
+        write(b"c", b"third")
+        LIB.t_doc_rename(1, b"b", 1)                                 # shorter: nothing of the old name is left
+        self.assertEqual(doc(1), (b"b", b"second"))
+        self.assertEqual((find(b"a"), find(b"b"), find(b"c"), find(b"a long name that is 31 chars!!!")), (0, 1, 2, -1))
+        LIB.t_doc_rename(0, b"another name that is 31 chars!!", 31)
+        self.assertEqual(doc(0), (b"another name that is 31 chars!!", b"first"))
+        self.assertEqual((doc(1), doc(2)), ((b"b", b"second"), (b"c", b"third")))
+        LIB.t_doc_rename(2, b"cdefgh", 2)                            # the length says where the name ends
+        self.assertEqual(doc(2), (b"cd", b"third"))
+
+    def test_which_names_a_doc_can_have(self):
+        for good in (b"a", b"n" * 31, b"My Notes", b" ", b"~", b"a.b-c_d!"):
+            self.assertEqual(LIB.t_doc_name_ok(good, len(good)), 1, good)
+        for bad in (b"", b"n" * 32, b"a<b", b"a>b", b'a"b', b"a\\b", b"a\nb", b"a\x1fb", b"a\x7fb", b"a\x80b", b"ab\0"):
+            self.assertEqual(LIB.t_doc_name_ok(bad, len(bad)), 0, bad)
+        self.assertEqual(LIB.t_doc_name_ok(b"ok<", 2), 1)
+        self.assertEqual(LIB.t_doc_name_ok(b"ok", 0), 0)
 
     def test_init_forgets_every_doc(self):
         for i in range(SLOTS):

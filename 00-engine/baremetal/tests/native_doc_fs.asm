@@ -7,7 +7,7 @@ bits 64
 
 section .text
 
-global t_doc_init, t_doc_find, t_doc_write, t_doc_err, t_doc_meta, t_doc_text, t_doc_guard, t_doc_delete
+global t_doc_init, t_doc_find, t_doc_write, t_doc_err, t_doc_meta, t_doc_text, t_doc_guard, t_doc_delete, t_doc_rename, t_doc_name_ok
 
 %include "os/doc_fs.inc"
 
@@ -34,6 +34,15 @@ t_doc_write:                            ; (name, length, text, length) -> slot o
 t_doc_err:                              ; -> the sentence of the last refusal ("" after a write that worked)
     mov rax,[g_err]
     ret
+
+t_doc_rename:                           ; (slot, name, length)
+    mov ecx,edx
+    mov rdx,-1
+    jmp doc_fs_rename
+
+t_doc_name_ok:                          ; (name, length) -> 1 or 0
+    mov rax,-1
+    jmp doc_fs_name_ok
 
 t_doc_delete:                           ; (slot)
     jmp doc_fs_delete

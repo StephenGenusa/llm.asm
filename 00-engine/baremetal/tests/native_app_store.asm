@@ -15,7 +15,7 @@ section .text
 global t_as_reset, t_as_put, t_as_meta, t_as_src, t_as_fname
 global t_as_save, t_as_save_all, t_as_load, t_as_load_all, t_as_text, t_as_ext
 global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc, t_as_delete
-global t_as_scan, t_as_scan_out, t_as_unload
+global t_as_scan, t_as_scan_out, t_as_unload, t_as_rename
 
 %include "os/doc_fs.inc"                ; the docs: the real registry
 %include "os/app_store.inc"
@@ -251,6 +251,41 @@ t_as_delete:
     pop rdi
     mov [rdi],edx
     UNPOISON
+    ret
+
+; t_as_rename(name, length, new name, length, &what) -> code
+t_as_rename:
+    POISON
+    push r8
+    mov r9,rdi
+    mov rdi,rdx
+    mov edx,ecx
+    mov ecx,esi
+    mov rsi,r9
+    mov r8,-1
+    mov r9,-1
+    mov rax,-1                          ; it must not count on what a register held
+    call app_store_rename
+    pop rdi
+    mov [rdi],edx
+    UNPOISON
+    ret
+
+; app_fs_rename(edi = slot, rsi = name, ecx = length): the stand-in's
+app_fs_rename:
+    push rsi
+    push rcx
+    call app_meta_ptr
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,32
+    rep stosb
+    sub rdi,32
+    pop rcx
+    pop rsi
+    rep movsb
+    mov rax,-1                          ; as the real one, which redraws
+    mov rdx,-1
     ret
 
 ; t_as_unload(name, length, &what) -> code

@@ -11,6 +11,8 @@
 ;       -> eax = slot, or -1 and rsi = a sentence that says why not.
 ;       Replaces the doc of that name. A refusal changes nothing.
 ;   doc_fs_delete(edi = slot)               the doc forgotten, its slot free
+;   doc_fs_rename(edi = slot, rsi = name, ecx = length)   the caller has checked the name
+;   doc_fs_name_ok(rdi = name, esi = length) -> eax = 1: a name a doc can have
 ;   doc_meta_ptr(edi = slot) -> rax        DM_NAME, DM_LEN
 ;   doc_text_ptr(edi = slot) -> rax        the text, a zero after it
 ;
@@ -46,6 +48,50 @@ doc_fs_init:
     xor eax,eax
     mov ecx,(DOC_MAX_SLOTS * DOC_META_SZ) / 8
     rep stosq
+    ret
+
+; doc_fs_name_ok(rdi = name, esi = length) -> eax = 1 or 0
+doc_fs_name_ok:
+    xor eax,eax
+    test esi,esi
+    jz .ret
+    cmp esi,31
+    ja .ret
+    xor ecx,ecx
+.char:
+    mov dl,[rdi+rcx]
+    cmp dl,0x20
+    jb .ret
+    cmp dl,0x7e
+    ja .ret
+    cmp dl,'<'
+    je .ret
+    cmp dl,'>'
+    je .ret
+    cmp dl,'"'
+    je .ret
+    cmp dl,'\'
+    je .ret
+    inc ecx
+    cmp ecx,esi
+    jb .char
+    mov eax,1
+.ret:
+    ret
+
+; doc_fs_rename(edi = slot, rsi = name, ecx = length): the text stays
+doc_fs_rename:
+    push rsi
+    push rcx
+    call doc_meta_ptr
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,4
+    rep stosq                           ; the 32 bytes of the name
+    sub rdi,32
+    pop rcx
+    pop rsi
+    rep movsb
     ret
 
 ; doc_fs_delete(edi = slot)
@@ -111,29 +157,10 @@ doc_fs_write:
     mov r13d,esi
     mov r14,rdx
     mov r15d,ecx
+    call doc_fs_name_ok
     lea rsi,[k_doc_e_name]
-    test r13d,r13d
+    test eax,eax
     jz .refuse
-    cmp r13d,31
-    ja .refuse
-    xor ecx,ecx
-.char:
-    mov al,[r12+rcx]
-    cmp al,0x20
-    jb .refuse
-    cmp al,0x7e
-    ja .refuse
-    cmp al,'<'
-    je .refuse
-    cmp al,'>'
-    je .refuse
-    cmp al,'"'
-    je .refuse
-    cmp al,'\'
-    je .refuse
-    inc ecx
-    cmp ecx,r13d
-    jb .char
     lea rsi,[k_doc_e_empty]
     test r15d,r15d
     jz .refuse

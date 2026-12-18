@@ -20,7 +20,7 @@ T.WORK.mkdir(parents=True, exist_ok=True)
 
 LIB = T.LIB
 OK, E_IO, E_NOFS, E_CORRUPT, E_NOTFOUND, E_FULL, E_NAME, E_BIG, E_TYPE, E_DIRFULL, E_WP, E_NOTMOUNTED = range(12)
-E_CLASH, E_LANG, E_COMPILE, E_UNSAVED = 20, 21, 22, 23
+E_CLASH, E_LANG, E_COMPILE, E_UNSAVED, E_EXISTS = 20, 21, 22, 23, 24
 C, WEB, ASM, DOC = 1, 2, 3, 4            # DOC: what os/app_store.inc calls a doc's file, no app language
 DOC_CAP = 8192
 READY, ERROR = 1, 2
@@ -45,6 +45,7 @@ LIB.t_as_delete.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctype
 DEL_C, DEL_WEB, DEL_DOC = 1, 2, 4       # app_store_delete: the files it removed
 LIB.t_as_scan_out.argtypes, LIB.t_as_scan_out.restype = [ctypes.c_uint], ctypes.c_void_p
 LIB.t_as_unload.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+LIB.t_as_rename.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
 NOT_SAVED, SAVED, CHANGED = 0, 1, 2     # app_store_scan: an app or doc in RAM against the drive
 ONLY_MAX, ONLY_SZ = 24, 34
 LIB.t_as_text.argtypes = [ctypes.c_int]
@@ -166,6 +167,14 @@ def unload(name):
     """(code, what left RAM: 1 the app, 2 the doc)"""
     what = ctypes.c_uint(99)
     return LIB.t_as_unload(name.encode(), len(name), ctypes.byref(what)), what.value
+
+
+def rename(old, new):
+    """(code, what was renamed: 1 the app, 2 the doc)"""
+    old = old.encode() if isinstance(old, str) else old
+    new = new.encode() if isinstance(new, str) else new
+    what = ctypes.c_uint(99)
+    return LIB.t_as_rename(old, len(old), new, len(new), ctypes.byref(what)), what.value
 
 
 def save_all3():
@@ -999,6 +1008,156 @@ class Unload(Case):
         self.assertEqual(list(apps()), ["calc"])
 
 
+class Rename(Case):
+    """A name changed everywhere at once: the app and the doc in RAM, and their files."""
+
+    def saved(self, make=T.F16):
+        d = self.disk(make())
+        put("calc", b"int a;")
+        dput("calc", b"notes")
+        put("Self Test", b"<p>", WEB)
+        dput("plan", b"p")
+        put("other", b"int o;")
+        dput("other", b"o")
+        self.assertEqual(save_all3(), (3, 3, 0))
+        return d
+
+    def test_ram_and_the_files_get_the_new_name(self):
+        d = self.saved()
+        self.assertEqual(rename("calc", "adder"), (OK, 3))
+        self.assertEqual(d.read("ADDER.C"), (E_NOTFOUND, 0))    # back in the root
+        self.assertEqual(rename("Self Test", "Self Test 2"), (OK, 1))
+        self.assertEqual(rename("plan", "todo"), (OK, 2))
+        self.assertEqual(apps(), {"adder": (C, READY, b"int a;", 0), "Self Test 2": (WEB, READY, b"<p>", 0), "other": (C, READY, b"int o;", 0)})
+        self.assertEqual(docs(), {"adder": b"notes", "todo": b"p", "other": b"o"})
+        img = self.clean(d)
+        self.assertEqual(img.names("LLMASM"), sorted(["ADDER.C", "ADDER.MD", file_of("Self Test 2", WEB), "TODO.MD", "OTHER.C", "OTHER.MD"]))
+        self.assertEqual(img.get("LLMASM/ADDER.C"), header("adder") + b"int a;")
+        self.assertEqual(img.get("LLMASM/ADDER.MD"), header("adder", DOC) + b"notes")
+        self.assertEqual(img.get("LLMASM/" + file_of("Self Test 2", WEB)), header("Self Test 2", WEB) + b"<p>")
+        self.assertEqual(scan()[1:], (dict.fromkeys(["adder", "Self Test 2", "other"], SAVED), dict.fromkeys(["adder", "todo", "other"], SAVED), []))
+        self.reboot(d)
+        self.assertEqual(load_all3(), (3, 3, 0))                # and that is what the next boot finds
+        self.assertEqual(sorted(apps()), sorted(["adder", "Self Test 2", "other"]))
+
+    def test_what_was_not_saved_is_not_saved_by_it(self):
+        d = self.saved()
+        put("fresh", b"int f;")
+        dput("fresh", b"f")
+        dput("calc", b"notes, changed")                         # changed since: the file gets what RAM holds
+        writes = LIB.t_get(T.S_WCALLS)
+        self.assertEqual(rename("fresh", "fresher"), (OK, 3))
+        self.assertEqual(LIB.t_get(T.S_WCALLS), writes)         # RAM only
+        self.assertEqual((apps()["fresher"][2], docs()["fresher"]), (b"int f;", b"f"))
+        self.assertEqual(rename("calc", "adder"), (OK, 3))
+        img = self.clean(d)
+        self.assertEqual(img.get("LLMASM/ADDER.MD"), header("adder", DOC) + b"notes, changed")
+        self.assertNotIn("FRESHER.C", img.names("LLMASM"))
+        self.assertNotIn("CALC.MD", img.names("LLMASM"))
+
+    def test_a_name_that_is_taken_or_cannot_be(self):
+        d = self.saved()
+        img = d.img()
+        img.put(b"int h;", "LLMASM/HAND.C")                     # on the drive, not in RAM
+        img.put(header("someone", DOC) + b"x", "LLMASM/TAKEN.MD")   # the file a doc of that name would get
+        img.put(bytes(SRC_CAP + 500), "LLMASM/HUGE.HTM")
+        img.run("mmd", "::/LLMASM/DIR.C")
+        d = self.disk(img.bytes())
+        before, ram = d.vol(), (apps(), docs())
+        writes = LIB.t_get(T.S_WCALLS)
+        for new in ("other", "plan", "Self Test", "calc", "hand", "taken", "huge", "dir"):
+            self.assertEqual(rename("calc", new), (E_EXISTS, 0), new)
+        for new in ("", "n" * 32, "a<b", "a>b", 'a"b', "a\\b", "a\nb"):
+            self.assertEqual(rename("calc", new), (E_NAME, 0), new)
+        self.assertEqual(rename("nobody", "somebody"), (E_NOTFOUND, 0))
+        self.assertEqual(rename("hand", "hand2"), (E_NOTFOUND, 0))   # on the drive only: load it first
+        self.assertEqual((apps(), docs()), ram)
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(LIB.t_get(T.S_WCALLS), writes)
+        self.assertEqual(d.read("CALC.C"), (E_NOTFOUND, 0))
+        self.assertIn(b"taken", LIB.t_as_text(E_EXISTS))
+
+    def test_without_a_file_system_ram_alone(self):
+        self.disk(bytes(1 << 20), mount=False)
+        put("calc", b"int a;")
+        dput("calc", b"n")
+        put("other", b"int o;")
+        self.assertEqual(rename("calc", "other"), (E_EXISTS, 0))
+        self.assertEqual(rename("calc", "adder"), (OK, 3))
+        self.assertEqual((sorted(apps()), list(docs())), (["adder", "other"], ["adder"]))
+        self.assertEqual(rename("other", "another"), (OK, 1))   # an app without a doc
+        self.assertEqual(rename("adder", "another"), (E_EXISTS, 0))
+        LIB.t_as_reset()
+        put("first", b"int a;")                                 # each in the first slot of its kind
+        dput("note", b"n")
+        put("second", b"int b;")
+        self.assertEqual(rename("second", "first"), (E_EXISTS, 0))
+        self.assertEqual(rename("second", "note"), (E_EXISTS, 0))
+        self.assertEqual(rename("note", "first"), (E_EXISTS, 0))
+        self.assertEqual((sorted(apps()), list(docs())), (["first", "second"], ["note"]))
+        self.assertEqual(LIB.t_get(T.S_WCALLS) + LIB.t_get(T.S_READS), 0)
+
+    def test_a_drive_nothing_was_saved_on_is_not_written_to(self):
+        d = self.disk(T.F16())
+        put("calc", b"int a;")
+        before = d.vol()
+        self.assertEqual(rename("calc", "adder"), (OK, 1))      # no /LLMASM: none is made
+        self.assertEqual(list(apps()), ["adder"])
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+
+    def test_the_app_saved_and_its_doc_not_and_the_reverse(self):
+        d = self.disk(T.F16())
+        for name in ("pad", "one", "two"):                      # (so that the two are in different slots of their kinds)
+            put(name, b"int a;")
+        dput("two", b"notes two")
+        dput("one", b"notes one")
+        self.assertEqual(LIB.t_as_save(slot_of("one")), OK)
+        self.assertEqual(LIB.t_as_save_doc(dslot("two")), OK)
+        self.assertEqual(rename("one", "uno"), (OK, 3))
+        self.assertEqual(rename("two", "dos"), (OK, 3))
+        self.assertEqual(self.clean(d).names("LLMASM"), ["DOS.MD", "UNO.C"])
+        self.assertEqual(scan()[1:3], ({"pad": NOT_SAVED, "uno": SAVED, "dos": NOT_SAVED}, {"uno": NOT_SAVED, "dos": SAVED}))
+
+    def test_read_and_write_errors(self):
+        vol = self.saved().vol()
+        for knob in (T.S_RFAIL, T.S_WFAIL):
+            k = 0
+            while True:
+                k += 1
+                LIB.t_as_reset()
+                put("calc", b"int a;")
+                dput("calc", b"notes")
+                d = self.disk(vol)
+                LIB.t_set(knob, k)
+                code, what = rename("calc", "adder")
+                fired = LIB.t_get(knob) == 0
+                LIB.t_set(knob, 0)
+                if not fired:
+                    break
+                with self.subTest(knob=knob, call=k):
+                    self.assertEqual(code, E_IO)
+                    self.assertEqual(d.read("ADDER.C"), (E_NOTFOUND, 0))
+                    img = d.img()
+                    self.assertEqual(T.damage(img.fsck()[1]), [])
+                    left = img.names("LLMASM")
+                    for f in (file_of("Self Test", WEB), "PLAN.MD", "OTHER.C", "OTHER.MD"):
+                        self.assertIn(f, left)
+                    if what == 0:                               # not renamed: RAM as it was, the old files there,
+                        self.assertEqual((list(apps()), list(docs())), (["calc"], ["calc"]))
+                        self.assertIn("CALC.C", left)           # and nothing under the new name
+                        self.assertIn("CALC.MD", left)
+                        self.assertNotIn("ADDER.C", left)
+                        self.assertNotIn("ADDER.MD", left)
+                    else:                                       # renamed, and the old files could not all be removed:
+                        self.assertEqual(what, 3)               # the new ones are whole
+                        self.assertEqual((list(apps()), list(docs())), (["adder"], ["adder"]))
+                        self.assertEqual(img.get("LLMASM/ADDER.C"), header("adder") + b"int a;")
+                        self.assertEqual(img.get("LLMASM/ADDER.MD"), header("adder", DOC) + b"notes")
+            self.assertGreater(k, 5)
+            self.assertEqual((code, what), (OK, 3))
+
+
 class WhenItCannot(Case):
     def test_apps_that_cannot_be_saved_do_not_stop_the_others(self):
         d = self.disk(T.F16())
@@ -1078,7 +1237,7 @@ class WhenItCannot(Case):
             self.assertEqual(d.read("NONE.C"), (E_NOTFOUND, 0))  # back in the root
 
     def test_every_error_has_a_sentence(self):
-        texts = {code: LIB.t_as_text(code) for code in list(range(1, 12)) + [E_CLASH, E_LANG, E_COMPILE, E_UNSAVED]}
+        texts = {code: LIB.t_as_text(code) for code in list(range(1, 12)) + [E_CLASH, E_LANG, E_COMPILE, E_UNSAVED, E_EXISTS]}
         self.assertEqual(len(set(texts.values())), len(texts))
         self.assertTrue(all(len(t) > 10 for t in texts.values()))
         self.assertIn(b"saved", texts[E_NOTFOUND])              # its own words where the driver's would mislead

@@ -75,6 +75,13 @@ ag_store_arg:
     lea rdx,[k_aj_value]
     call http_slice_eq
     test eax,eax
+    jnz .is_val
+    mov rdi,r12                         ; "new_name" (app_rename) is kept where "value" is
+    mov esi,r13d
+    lea rdx,[k_aj_new_name]
+    call http_slice_eq
+    test eax,eax
+.is_val:
     jz .chk_lang
     mov ecx,r15d
     cmp ecx,254
@@ -1051,6 +1058,14 @@ agent_exec_tool:
     pop rdi
     test eax,eax
     jnz .t_app_unload
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_app_rename]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_app_rename
     ; 12. app_save, 13. app_load (os/app_store.inc)
     push rdi
     lea rdi,[ag_tool_name]
@@ -1567,6 +1582,47 @@ agent_exec_tool:
     pop rdi
     mov r12,rsi
     jmp .doc_fail
+
+; --- Tool: app_rename(name, new_name): the app, the doc and their files under another name ---
+.t_app_rename:
+    lea r12,[k_ar_ren_args]
+    cmp dword [ag_arg_name_len],0
+    je .doc_fail
+    cmp dword [ag_arg_val_len],0
+    je .doc_fail
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    lea rdi,[ag_arg_val]
+    mov edx,[ag_arg_val_len]
+    call app_store_rename
+    pop rdi
+    mov ebx,edx
+    test eax,eax
+    jz .ren_done
+    lea r12,[k_ar_unl_none]
+    cmp eax,FAT_E_NOTFOUND
+    je .doc_fail
+    push rdi
+    call app_store_err_text
+    pop rdi
+    mov r12,rsi
+    jmp .doc_fail
+.ren_done:                              ; answered under the new name
+    lea rsi,[ag_arg_val]
+    lea rdx,[ag_arg_name]
+    mov ecx,[ag_arg_val_len]
+    mov [ag_arg_name_len],ecx
+.ren_copy:
+    mov al,[rsi]
+    mov [rdx],al
+    inc rsi
+    inc rdx
+    dec ecx
+    jnz .ren_copy
+    mov byte [rdx],0
+    mov r13d,-1
+    jmp .del_done
 %endif
 
 ; --- Tool: doc_read(name) ---
@@ -3738,6 +3794,87 @@ os_main_run:
     jmp .os_lp
 
 .chk_reboot_cmd:
+%ifdef USB_MSC
+    ; "/rename old > new": the app, the doc and their saved files under another name
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_rename]
+    mov ecx,8                           ; with the space
+    call http_istarts
+    test eax,eax
+    jz .chk_delete_cmd
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rbx,[agent_input_buf+8]
+.ren_sp:                                ; the old name: from the first character that is no space
+    cmp byte [rbx],' '
+    jne .ren_old
+    inc rbx
+    jmp .ren_sp
+.ren_old:
+    xor ecx,ecx                         ; to the '>'
+.ren_gt:
+    mov al,[rbx+rcx]
+    test al,al
+    jz .ren_usage
+    cmp al,'>'
+    je .ren_new
+    inc ecx
+    jmp .ren_gt
+.ren_new:
+    lea rdi,[rbx+rcx+1]                 ; the new name: after the '>' and the spaces,
+.ren_new_sp:
+    cmp byte [rdi],' '
+    jne .ren_old_trim
+    inc rdi
+    jmp .ren_new_sp
+.ren_old_trim:                          ; the old one without the spaces before the '>'
+    test ecx,ecx
+    jz .ren_usage
+    cmp byte [rbx+rcx-1],' '
+    jne .ren_new_len
+    dec ecx
+    jmp .ren_old_trim
+.ren_new_len:
+    xor edx,edx                         ; to the end of the line, without the spaces there
+.ren_new_end:
+    cmp byte [rdi+rdx],0
+    je .ren_new_trim
+    inc edx
+    jmp .ren_new_end
+.ren_new_trim:
+    test edx,edx
+    jz .ren_usage
+    cmp byte [rdi+rdx-1],' '
+    jne .ren_go
+    dec edx
+    jmp .ren_new_trim
+.ren_go:
+    mov rsi,rbx
+    call app_store_rename
+    test eax,eax
+    jnz .ren_fail
+    lea rdi,[k_os_ren_ok]
+    call wm_chat_puts
+    jmp .del_nl
+.ren_fail:
+    push rax
+    lea rdi,[k_os_ren_fail]
+    call wm_chat_puts
+    pop rax
+    lea rdi,[k_os_unl_none]
+    cmp eax,FAT_E_NOTFOUND
+    je .ren_why
+    call app_store_err_text
+    mov rdi,rsi
+.ren_why:
+    call wm_chat_puts
+    jmp .del_nl
+.ren_usage:
+    lea rdi,[k_os_ren_usage]
+    call wm_chat_puts
+    jmp .del_nl
+.chk_delete_cmd:
+%endif
     ; "/delete name": the app, the doc and the saved files of that name
     mov byte [os_cmd_unload],0
     lea rdi,[agent_input_buf]

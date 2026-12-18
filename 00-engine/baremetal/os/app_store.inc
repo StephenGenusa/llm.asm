@@ -29,6 +29,10 @@
 ;   app_store_unload(rsi = name, ecx = length) -> eax, edx = what left RAM
 ;       The app and the doc of that name out of RAM, their files kept: only
 ;       when each is on the drive as it is in RAM (APP_E_UNSAVED otherwise).
+;   app_store_rename(rsi = name, ecx = length, rdi = new name, edx = length)
+;       -> eax, edx = what was renamed
+;       The app and the doc of that name in RAM get the new name, and so do
+;       their files. With no file system in use: RAM alone.
 ; app_store_save_all saves them after the apps (ecx = docs saved; edx counts
 ; the docs not saved too) and app_store_load_all loads them (ecx = docs loaded,
 ; edx counts the .MD files that could not be).
@@ -51,7 +55,8 @@
 ;
 ; Every call leaves the FAT driver in the root directory.
 ;
-; Needs os/app_fs.inc (app_meta_ptr, app_src_ptr, app_fs_write, app_fs_is_builtin, AM_*, APP_*),
+; Needs os/app_fs.inc (app_meta_ptr, app_src_ptr, app_fs_write, app_fs_is_builtin, app_fs_delete,
+; app_fs_rename, AM_*, APP_*),
 ; os/doc_fs.inc and drivers/usb_storage/fat.inc.
 ; ============================================================================
 
@@ -60,6 +65,7 @@
 %define APP_E_COMPILE   22              ; loaded, and the registry refused it (app_last_err says why)
 %define APP_STORE_DOC   4               ; where a language is asked for: a doc's file (no app language)
 %define APP_E_UNSAVED   23              ; not on the drive as it is in RAM
+%define APP_E_EXISTS    24              ; the name is taken
 %define APP_STORE_CAP   (APP_SRC_CAP+128)   ; the largest file of ours
 %define APP_STORE_PAGE  64              ; files listed at a time
 %define APP_STORE_ONLY_MAX 24           ; app_store_scan: files not in RAM that it lists
@@ -930,6 +936,199 @@ app_store_scan:
     ret
 
 ; ----------------------------------------------------------------------------
+; app_store_rename(rsi = name, ecx = length, rdi = new name, edx = length)
+;   -> eax = 0, FAT_E_NAME (the new name is none a doc can have),
+;      FAT_E_NOTFOUND (no app and no doc of the name in RAM), APP_E_EXISTS
+;      (an app, a doc or a file has the new name) or FAT_E_*;
+;      edx = what was renamed: bit 0 the app, bit 1 the doc
+; The files: what was saved is saved again under the new name, from RAM, and
+; then every file of the old name is removed. If the new files cannot be
+; written the names in RAM go back and nothing is left under the new name. If
+; the old ones cannot be removed the call fails with the rename done (edx).
+; ----------------------------------------------------------------------------
+app_store_rename:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    push rax                            ; [rsp]: bit 0 the app has a file, bit 1 the doc, bit 2 a drive is in use
+    mov r12,rsi
+    mov r13d,ecx
+    mov r14,rdi
+    mov r15d,edx
+    mov dword [rsp],0
+    mov rdi,r14
+    mov esi,r15d
+    call doc_fs_name_ok
+    test eax,eax
+    mov eax,FAT_E_NAME
+    jz .fail
+    mov rdi,r12
+    mov esi,r13d
+    call app_fs_find
+    mov ebx,eax                         ; the app's slot or -1
+    mov rdi,r12
+    mov esi,r13d
+    call doc_fs_find
+    mov ebp,eax                         ; the doc's
+    and eax,ebx
+    cmp eax,-1
+    mov eax,FAT_E_NOTFOUND
+    je .fail
+    mov rdi,r14                         ; the new name: free in RAM,
+    mov esi,r15d
+    call app_fs_find
+    cmp eax,0
+    jge .exists
+    mov rdi,r14
+    mov esi,r15d
+    call doc_fs_find
+    cmp eax,0
+    jge .exists
+    cmp byte [fat_ok],0
+    je .ram
+    call app_store_scan                 ; what of the old name is saved,
+    test eax,eax
+    jnz .fail
+    mov dword [rsp],4
+    cmp ebx,0
+    jl .doc_file
+    lea rdx,[app_store_st_app]
+    cmp byte [rdx+rbx],APP_ST_NOT_SAVED
+    je .doc_file
+    or dword [rsp],1
+.doc_file:
+    cmp ebp,0
+    jl .free
+    lea rdx,[app_store_st_doc]
+    cmp byte [rdx+rbp],APP_ST_NOT_SAVED
+    je .free
+    or dword [rsp],2
+.free:                                  ; and free on the drive: no file where one of its three would be
+    mov edx,APP_LANG_C
+.free_kind:
+    push rdx
+    mov rsi,r14
+    mov ecx,r15d
+    call app_store_file
+    test eax,eax
+    jnz .free_fail
+    lea rsi,[k_as_dir]
+    xor edi,edi
+    call fat_cd
+    cmp eax,FAT_E_NOTFOUND              ; nothing was ever saved
+    je .free_done
+    test eax,eax
+    jnz .free_fail
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    call app_store_root
+    cmp eax,FAT_E_NOTFOUND
+    je .free_next
+    cmp eax,FAT_E_BIG                   ; whatever it is, it is there
+    je .free_taken
+    cmp eax,FAT_E_TYPE
+    je .free_taken
+    test eax,eax
+    jnz .free_fail
+.free_taken:
+    pop rdx
+.exists:
+    mov eax,APP_E_EXISTS
+    jmp .fail
+.free_fail:
+    pop rdx
+    jmp .fail
+.free_next:
+    pop rdx
+    cmp edx,APP_STORE_DOC
+    je .ram
+    inc edx
+    cmp edx,APP_LANG_ASM
+    jne .free_kind
+    inc edx
+    jmp .free_kind
+.free_done:
+    pop rdx
+.ram:
+    mov rsi,r14
+    mov ecx,r15d
+    call .name
+    test dword [rsp],4
+    jz .ok
+    test dword [rsp],1
+    jz .save_doc
+    mov edi,ebx
+    call app_store_save
+    test eax,eax
+    jnz .undo
+.save_doc:
+    test dword [rsp],2
+    jz .old
+    mov edi,ebp
+    call app_store_save_doc
+    test eax,eax
+    jnz .undo
+.old:
+    mov rsi,r12
+    mov ecx,r13d
+    call app_store_delete
+    test eax,eax
+    jnz .renamed
+.ok:
+    xor eax,eax
+.renamed:
+    xor edx,edx
+    cmp ebx,0
+    jl .renamed_doc
+    or edx,1
+.renamed_doc:
+    cmp ebp,0
+    jl .out
+    or edx,2
+    jmp .out
+.undo:                                  ; eax = why: the old names back, nothing left under the new one
+    push rax
+    mov rsi,r12
+    mov ecx,r13d
+    call .name
+    mov rsi,r14
+    mov ecx,r15d
+    call app_store_delete
+    pop rax
+.fail:
+    xor edx,edx
+.out:
+    pop rcx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.name:                                  ; rsi, ecx = the name the app and the doc in RAM get
+    push rsi
+    push rcx
+    cmp ebx,0
+    jl .name_doc
+    mov edi,ebx
+    call app_fs_rename
+.name_doc:
+    pop rcx
+    pop rsi
+    cmp ebp,0
+    jl .name_ret
+    mov edi,ebp
+    call doc_fs_rename
+.name_ret:
+    ret
+
+; ----------------------------------------------------------------------------
 ; app_store_unload(rsi = name, ecx = length) -> eax = 0, FAT_E_NOTFOUND (no
 ; app and no doc of that name in RAM), APP_E_UNSAVED or FAT_E_*;
 ; edx = what left RAM: bit 0 the app, bit 1 the doc
@@ -1090,6 +1289,9 @@ app_store_err_text:
     lea rsi,[k_as_e_unsaved]
     cmp eax,APP_E_UNSAVED
     je .ret
+    lea rsi,[k_as_e_exists]
+    cmp eax,APP_E_EXISTS
+    je .ret
     lea rsi,[k_as_e_name]
     cmp eax,FAT_E_NAME
     je .ret
@@ -1105,6 +1307,7 @@ app_store_err_text:
 
 k_as_e_clash:    db `another app or doc is saved in the same file; use a different name`,0
 k_as_e_unsaved:  db `it is not on the boot drive as it is in RAM: save it first (app_save), or delete it (app_delete)`,0
+k_as_e_exists:   db `that name is taken: an app, a doc or a saved file has it`,0
 k_as_e_lang:     db `only C and web apps can be saved`,0
 k_as_e_compile:  db `the saved app was read but could not be installed`,0
 k_as_e_name:     db `an app with this name cannot be saved: use 1 to 31 plain ASCII characters, no < or >`,0
