@@ -201,3 +201,20 @@ json_escape_append:
     pop rcx
     pop rbx
     ret
+
+; ----------------------------------------------------------------------------
+; http_buf_json_puts(rdi=dst, r14=dst_end, rsi=src_cstr) -> rdi
+; Bounds-checked JSON-escaped NUL-terminated string append. Preserves rsi, rdx.
+; ----------------------------------------------------------------------------
+http_buf_json_puts:
+    push rdx
+    xor edx,edx
+.len_lp:
+    cmp byte [rsi+rdx],0
+    je .go
+    inc rdx
+    jmp .len_lp
+.go:
+    call json_escape_append
+    pop rdx
+    ret

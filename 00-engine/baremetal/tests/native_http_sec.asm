@@ -49,9 +49,8 @@ _start:
     lea rdi,[fixture_generate_msgs]
     cmp byte [rsi],'x'
     je .with_fn
-    lea rdi,[fixture_generate_call]
     cmp byte [rsi],'c'
-    je .with_fn
+    je .with_call
     lea rdi,[fixture_generate_tabs]
     cmp byte [rsi],'z'
     je .with_fn
@@ -119,8 +118,20 @@ _start:
     lea rdi,[fixture_generate_json_flag]
     call http_register_engine
     jmp .slot_conn
+.with_call:
+    cmp byte [rsi+1],'e'
+    jne .call_go
+    lea rdi,[fixture_model_esc]
+    call http_set_model_name
+.call_go:
+    lea rdi,[fixture_generate_call]
+    jmp .with_fn
 .with_model:
     lea rdi,[fixture_model]
+    cmp byte [rsi+1],'e'
+    jne .set_m
+    lea rdi,[fixture_model_esc]
+.set_m:
     call http_set_model_name
     jmp .with_token
 .with_token:
@@ -753,6 +764,7 @@ section .rodata
 fixture_token: db '0123456789abcdef0123456789abcdef'
 fixture_app: db 'ok'
 fixture_model: db 'bmnet-snp-mock',0
+fixture_model_esc: db 'evil"model\test',10,9,1,0
 fixture_fb_bgrx: dd 0x00112233, 0x00445566, 0xdeadbeef
                  dd 0x00778899, 0x00aabbcc, 0xdeadbeef
 fixture_fb_rgbx: dd 0xaa332211, 0xbb665544, 0xdeadbeef

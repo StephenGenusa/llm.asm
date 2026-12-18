@@ -2286,7 +2286,7 @@ http_sse_emit_bytes:
     lea rsi,[k_sse_pre_a]
     call http_buf_puts
     call http_model_ptr
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_sse_pre_b]
     call http_buf_puts
     mov rsi,r12
@@ -2845,7 +2845,7 @@ http_handle_chat:
     lea rsi,[k_sse_pre_a]
     call http_buf_puts
     call http_model_ptr
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_sse_tc_b]
     call http_buf_puts
     mov edx,1
@@ -2865,7 +2865,7 @@ http_handle_chat:
     lea rsi,[k_sse_done_a]
     call http_buf_puts
     call http_model_ptr
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_sse_done_b]
     call http_buf_puts
     call http_fin_str
@@ -2877,7 +2877,7 @@ http_handle_chat:
     lea rsi,[k_sse_done_a]              ; stream_options.include_usage: one more chunk
     call http_buf_puts
     call http_model_ptr
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_sse_usage_b]
     call http_buf_puts
     mov rax,[http_gen_stats+HSTAT_PROMPT_TOKS]
@@ -2930,7 +2930,7 @@ http_handle_chat:
     lea rsi,[k_cmpl_0a]
     call http_buf_puts
     call http_model_ptr
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_cmpl_0b]
     call http_buf_puts
     lea rsi,[http_gen_buf]
@@ -3496,7 +3496,7 @@ http_try_handle:
     lea rsi,[k_models_0]
     call http_buf_puts
     call http_model_ptr
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_models_1]
     call http_buf_puts
     lea rcx,[http_resp_buf]

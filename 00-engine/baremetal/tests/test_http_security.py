@@ -134,6 +134,39 @@ class HttpSecurity(unittest.TestCase):
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=MESSAGES), 200, "model")
         self.assertEqual(json.loads(reply)["model"], "bmnet-snp-mock")
 
+    def test_model_name_json_escaping(self):
+        # M5: Model names containing quotes, backslashes, and control chars must be
+        # JSON-escaped in /v1/models, non-streaming completions, SSE deltas/finish/usage,
+        # and SSE tool_calls chunks.
+        expected = 'evil"model\\test\n\t\x01'
+
+        # 1. GET /v1/models
+        _, body = self.exchange(request(b"GET /v1/models HTTP/1.1", HOST, AUTH), 200, "me")
+        self.assertEqual(json.loads(body)["data"][0]["id"], expected)
+
+        # 2. POST /v1/chat/completions (non-streaming)
+        field = b"Content-Length: " + str(len(MESSAGES)).encode()
+        _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=MESSAGES), 200, "me")
+        self.assertEqual(json.loads(reply)["model"], expected)
+
+        # 3. POST /v1/chat/completions (streaming SSE + include_usage)
+        sbody = b'{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}'
+        sfield = b"Content-Length: " + str(len(sbody)).encode()
+        _, sreply = self.exchange(request(CHAT, HOST, AUTH, CT, sfield, body=sbody), 200, "me")
+        chunks = [json.loads(ln[6:]) for ln in sreply.decode().split("\n\n") if ln.startswith("data: {")]
+        self.assertGreaterEqual(len(chunks), 3)
+        for ch in chunks:
+            self.assertEqual(ch["model"], expected)
+
+        # 4. POST /v1/chat/completions (streaming SSE tool_call chunk)
+        tbody = b'{"messages":[{"role":"user","content":"hi"}],"stream":true,"tools":[{"type":"function","function":{"name":"lookup"}}]}'
+        tfield = b"Content-Length: " + str(len(tbody)).encode()
+        _, treply = self.exchange(request(CHAT, HOST, AUTH, CT, tfield, body=tbody), 200, "ce")
+        tchunks = [json.loads(ln[6:]) for ln in treply.decode().split("\n\n") if ln.startswith("data: {")]
+        self.assertGreaterEqual(len(tchunks), 2)
+        for ch in tchunks:
+            self.assertEqual(ch["model"], expected)
+
     def chat(self, extra, status=200, mode="words"):
         body = b'{"messages":[{"role":"user","content":"hi"}],' + extra + b"}"
         field = b"Content-Length: " + str(len(body)).encode()

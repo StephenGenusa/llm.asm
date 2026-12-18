@@ -649,7 +649,7 @@ ag_append_apps_array:
     lea rsi,[k_ar_al_nm]
     call http_buf_puts
     mov rsi,r13
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_ar_al_lg]
     call http_buf_puts
     lea rsi,[k_ar_c]
@@ -794,8 +794,8 @@ ag_append_docs_array:
     push rax
     lea rsi,[k_ar_al_nm]
     call http_buf_puts
-    pop rsi                             ; a name holds nothing that JSON escapes
-    call http_buf_puts
+    pop rsi
+    call http_buf_json_puts
     lea rsi,[k_ar_quote]
     call http_buf_puts
 %ifdef USB_MSC
@@ -1106,7 +1106,7 @@ agent_exec_tool:
     jnz .io_m
     lea rsi,[k_wm_def_model]
 .io_m:
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_io_arch]
     call http_buf_puts
     mov rsi,[llm_info_cur+LLM_INFO_ARCH_PTR]
@@ -1114,7 +1114,7 @@ agent_exec_tool:
     jnz .io_a
     lea rsi,[k_cf_qwen_name]
 .io_a:
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_io_fam]
     call http_buf_puts
     push rdi
@@ -1123,7 +1123,7 @@ agent_exec_tool:
     call chat_fam_str
     mov rsi,rax
     pop rdi
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_io_pane]
     call http_buf_puts
     lea rsi,[k_io_hud]
@@ -1147,7 +1147,7 @@ agent_exec_tool:
     call app_meta_ptr
     mov rsi,rax
     pop rdi
-    call http_buf_puts
+    call http_buf_json_puts
 .io_th:
     lea rsi,[k_io_th]
     call http_buf_puts
@@ -1647,7 +1647,7 @@ agent_exec_tool:
     lea rsi,[k_ar_rd_0]
     call http_buf_puts
     mov rsi,r12
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_ar_dr_text]
     call http_buf_puts
     mov rsi,r13
@@ -1692,7 +1692,7 @@ agent_exec_tool:
     lea rsi,[k_ar_rd_0]
     call http_buf_puts
     mov rsi,r12
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_ar_rd_1]
     call http_buf_puts
     lea rsi,[k_ar_c]
@@ -1801,7 +1801,7 @@ agent_exec_tool:
     lea rsi,[k_ar_rd_0]
     call http_buf_puts
     mov rsi,r13
-    call http_buf_puts
+    call http_buf_json_puts
     cmp r12d,APP_LANG_WEB
     je .wr_web_resp
     lea rsi,[k_ar_wr_1]
@@ -1820,7 +1820,7 @@ agent_exec_tool:
     lea rsi,[k_ar_wr_web]
     call http_buf_puts
     mov rsi,r13
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_ar_close_q]
     call http_buf_puts
     push rdi
@@ -1864,7 +1864,7 @@ agent_exec_tool:
     lea rsi,[k_ar_rd_0]
     call http_buf_puts
     lea rsi,[ag_arg_name]
-    call http_buf_puts
+    call http_buf_json_puts
     lea rsi,[k_ar_close_q]
     call http_buf_puts
     jmp .finish
@@ -1946,14 +1946,14 @@ agent_exec_tool:
     lea rsi,[k_ar_sv_file]
     call http_buf_puts
     lea rsi,[app_store_fname2]
-    call http_buf_puts
+    call http_buf_json_puts
 .sv_doc_file:
     test ebx,2
     jz .sv_close
     lea rsi,[k_ar_sv_doc]
     call http_buf_puts
     lea rsi,[app_store_fname]
-    call http_buf_puts
+    call http_buf_json_puts
 .sv_close:
     lea rsi,[k_ar_close_q]
     call http_buf_puts

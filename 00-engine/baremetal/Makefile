@@ -479,6 +479,13 @@ build/libtheme_test.so: tests/native_theme.asm os/theme.inc os/os_data.inc | bui
 	nasm -Werror -f elf64 $< -o build/native_theme.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_theme.o
 
+build/test_agent_harness: tests/native_agent_harness.asm os/agent_harness.inc net/http_buf.inc os/theme.inc os/chat_families.inc os/doc_fs.inc os/os_data.inc hal/llm_ops.inc state.inc build/app_fs_defs.inc | build
+	nasm -Werror -f elf64 $< -o build/native_agent_harness.o
+	ld -z noexecstack -o $@ build/native_agent_harness.o
+
+agent-harness-test: build/test_agent_harness tests/test_agent_harness.py
+	python3 tests/test_agent_harness.py build/test_agent_harness
+
 theme-test: build/libtheme_test.so tests/test_theme.py
 	python3 tests/test_theme.py build/libtheme_test.so
 
