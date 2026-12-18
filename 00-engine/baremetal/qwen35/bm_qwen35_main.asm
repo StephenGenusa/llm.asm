@@ -287,6 +287,7 @@ bm_qwen35_entry:
 %ifdef BM_DIAG
     call bm_diag                        ; saves the log itself before its Enter prompt
 %endif
+    call bm_prefix_init                 ; optional VRAM snapshot for fast /compact & /clear re-prefill
 
     ; Populate shared HUD metrics struct (exact geometry + VRAM breakdown + 64K ctx)
     mov rbx,[bm_env_ptr]
@@ -581,7 +582,7 @@ bm_llm_prefill:
     jz .done
     mov rdx,rsi
     mov rsi,rdi
-    call bm_prefill_ids
+    call bm_prefix_prefill
     mov rax,[bm_env_ptr]
     mov rcx,[rax+ENV_HUD_METRICS]
     mov rax,[position]
@@ -1309,3 +1310,4 @@ section .bss
 bm_json_state: resb JG_SIZE             ; where the reply is in its JSON object
 bm_json_try:   resb JG_SIZE             ; scratch copy for trying a candidate token
 section .text
+%include "bm_prefix.inc"

@@ -204,6 +204,9 @@ jobs:
       - name: Test UEFI RTC to DOS FAT timestamps
         working-directory: 00-engine/baremetal
         run: make rtc-test
+      - name: Test bare-metal system-prompt prefix snapshot
+        working-directory: 00-engine/baremetal
+        run: make bm-prefix-test
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test
