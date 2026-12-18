@@ -330,7 +330,7 @@ _start:
     ; not asked again until it is attached again
     attached
     mov dword [k_sync_fails],1000000
-    mov dword [k_sync_sense],0x2005     ; illegal request, invalid command
+    mov dword [k_sync_sense],0x2005     ; illegal request, invalid command (05/20/00)
     call msc_flush
     test eax,eax
     require jz
@@ -354,6 +354,33 @@ _start:
     attached
     call msc_flush
     is n_sync,1
+
+    ; other ILLEGAL REQUEST errors (e.g. 05/24/00 invalid field in CDB, or
+    ; 05/20/01 non-zero ASCQ) are NOT "command unsupported": propagate the
+    ; failure and do NOT permanently disable future flushes
+    attached
+    mov dword [k_sync_fails],1000000
+    mov dword [k_sync_sense],0x002405   ; 05/24/00 invalid field in CDB
+    call msc_flush
+    cmp eax,MSC_E_CHECK
+    require je
+    is n_sync,MSC_TRIES
+    cmp byte [msc_nosync],0
+    require je
+    mov dword [k_sync_fails],0          ; next flush must still be sent and succeed
+    call msc_flush
+    test eax,eax
+    require jz
+    is n_sync,MSC_TRIES+1
+
+    attached
+    mov dword [k_sync_fails],1000000
+    mov dword [k_sync_sense],0x012005   ; 05/20/01 non-zero ASCQ
+    call msc_flush
+    cmp eax,MSC_E_CHECK
+    require je
+    cmp byte [msc_nosync],0
+    require je
 
     ; a flush that fails once is tried again
     attached
@@ -1287,10 +1314,8 @@ dev_exec:
     cmp al,0x35
     je .sync
     mov eax,0x2005                      ; illegal request, invalid command
-.fail:                                  ; al = sense key, ah = ASC
-    mov [dev_sense],al
-    mov [dev_sense+1],ah
-    mov byte [dev_sense+2],0
+.fail:                                  ; byte 0 = sense key, byte 1 = ASC, byte 2 = ASCQ
+    mov [dev_sense],eax
     mov dword [dev_status],1
     mov dword [dev_stall_data],1
     ret

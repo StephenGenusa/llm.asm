@@ -565,7 +565,11 @@ msc_flush:
     add rsp,24
     cmp eax,MSC_E_CHECK
     jne .ret
-    cmp byte [msc_sense],5              ; ILLEGAL REQUEST: no such command
+    cmp byte [msc_sense],5              ; ILLEGAL REQUEST
+    jne .ret
+    cmp byte [msc_sense+1],0x20         ; INVALID COMMAND OPERATION CODE (05/20/00)
+    jne .ret
+    cmp byte [msc_sense+2],0x00
     jne .ret
     mov byte [msc_nosync],1
     xor eax,eax
