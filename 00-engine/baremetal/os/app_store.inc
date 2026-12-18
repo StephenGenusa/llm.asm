@@ -1,9 +1,10 @@
 ; ============================================================================
-; os/app_store.inc - apps kept on the boot partition
+; os/app_store.inc - apps kept on the USB drive's data partition (or boot partition)
 ;
 ; The apps of os/app_fs.inc live in RAM. These calls write them to files in
-; the directory LLMASM of the boot partition (drivers/usb_storage/fat.inc) and
-; read them back, so that an app is still there after the power was off.
+; the directory LLMASM of the partition drivers/usb_storage/usb_msc.inc chose
+; (LLM_ASM_DATA when present, else the boot partition) via drivers/usb_storage/fat.inc
+; and read them back, so that an app is still there after the power was off.
 ;
 ;   app_store_save(edi = slot, 0 to 15) -> eax = 0, FAT_E_* or APP_E_*
 ;   app_store_save_all()                -> eax = apps saved, edx = apps not saved

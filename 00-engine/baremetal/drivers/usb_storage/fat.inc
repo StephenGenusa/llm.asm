@@ -1601,10 +1601,10 @@ fat_err_text:
     ret
 
 k_fat_e_io:         db `the drive did not read or write`,0
-k_fat_e_nofs:       db `the boot partition is not a FAT16 or FAT32 volume this system can use`,0
-k_fat_e_corrupt:    db `the file system on the boot partition is damaged`,0
+k_fat_e_nofs:       db `the USB partition is not a FAT16 or FAT32 volume this system can use`,0
+k_fat_e_corrupt:    db `the file system on the USB partition is damaged`,0
 k_fat_e_notfound:   db `no such file`,0
-k_fat_e_full:       db `the boot partition is full`,0
+k_fat_e_full:       db `the USB partition is full`,0
 k_fat_e_name:       db `not a file name: 8 characters, a dot and 3 at most, of A-Z 0-9 _ - ~`,0
 k_fat_e_big:        db `the file is too large`,0
 k_fat_e_type:       db `that name is a directory, or the file is read-only`,0
