@@ -630,7 +630,7 @@ k_os_st_3:         db ' | layers=',0
 k_os_st_4:         db ' | experts=',0
 k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
                    db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs or the hints at the bottom to switch, an app in the launcher to run it; wheel scrolls the chat',10
-                   db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
+                   db 'Cmds: /reset /clear /compact [focus|auto on|off] /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
                    db '      /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
                    db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
@@ -669,3 +669,14 @@ k_os_savelog_0:    db 'Saving the boot log to NVRAM (input pauses a few seconds)
 k_os_savelog_ok:   db 'saved. Read it in Linux with scripts/read_bm_log.sh',10,0
 k_os_savelog_bad:  db 'not saved (no runtime services, or the per-boot save limit was reached).',10,0
 k_os_c_shutdown:   db '/shutdown',0
+k_os_cmp_start:    db '[compacting context...]',10,0
+k_os_cmp_done:     db '[compacted: ',0
+k_os_cmp_auto:     db '[auto-compacted: ',0
+k_os_cmp_fb:       db '[compacted (state only): ',0
+k_os_cmp_arrow:    db ' -> ',0
+k_os_cmp_tok:      db ' tok]',10,0
+k_os_cmp_none:     db '[nothing to compact]',10,0
+k_os_cmp_a_on:     db '[Auto-compact: ON]',10,0
+k_os_cmp_a_off:    db '[Auto-compact: OFF]',10,0
+k_os_cmp_a_use:    db 'Usage: /compact [focus | auto on|off]',10,0
+k_os_ctx_full:     db '[context full - reset]',10,0

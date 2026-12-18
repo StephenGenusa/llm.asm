@@ -1086,7 +1086,25 @@ wm_draw_topbar:
     mov edi,354
     mov esi,26
     lea rdx,[wm_str_buf]
+    ; Highlight context fullness: >=90% red, >=75% amber, else muted
     mov ecx,[os_theme+TH_MUTED]
+    mov rax,[q35_hud_metrics+HM_CTX_MAX]
+    test rax,rax
+    jz .tb_ctx_col_ok
+    mov r8,[q35_hud_metrics+HM_CTX_POS]
+    imul r9,r8,10
+    imul r10,rax,9
+    cmp r9,r10
+    jae .tb_ctx_red
+    shl r8,2
+    imul r10,rax,3
+    cmp r8,r10
+    jb .tb_ctx_col_ok
+    mov ecx,[os_theme+TH_AMBER]
+    jmp .tb_ctx_col_ok
+.tb_ctx_red:
+    mov ecx,[os_theme+TH_RED]
+.tb_ctx_col_ok:
     mov r8d,[os_theme+TH_BG_BAR]
     mov r9d,666
     call fb_text1x_clip
