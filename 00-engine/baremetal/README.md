@@ -67,12 +67,12 @@ On the Qwen image the model can fetch a URL: `http_get(url)` returns the status,
 
 ## The USB boot drive
 
-On the Qwen image the OS can read and write the USB drive it was booted from, after ExitBootServices, with its own driver: USB mass storage (Bulk-Only Transport, SCSI) on the xHCI controller that also runs the keyboard. On top of that it reads and writes files on the boot partition (FAT16 or FAT32).
+On the Qwen image the OS can read and write the USB drive it was booted from, after ExitBootServices, with its own driver: USB mass storage (Bulk-Only Transport, SCSI) on the xHCI controller that also runs the keyboard. On top of that it reads and writes files on the drive's `LLM_ASM_DATA` partition (FAT16 or FAT32), leaving the EFI boot partition untouched; on older images or `--data-mib 0` images with no `LLM_ASM_DATA` partition it falls back to the boot partition.
 
 | | |
 |---|---|
-| Which drive | The one the firmware loaded `BOOTX64.EFI` from. The loader reads the partition's GPT GUID (or MBR signature) and first block from the EFI device path before ExitBootServices; a drive is kept only if its partition table has that partition. Booted from a CD or the network, the first drive with an EFI System Partition (or, on an MBR disk, a FAT partition) is taken. |
-| Boot line | `USB: xHCI 7a60 spad 31 ports 26 p2:S p5:K`: `S` is the boot drive, `s` a drive that was refused. Then `DISK: <name>, <size> MiB, boot partition at block <n> (<size> MiB, FAT32)`, or `no files: <reason>` in place of the file system. The shell command `disk` prints the same, or why there is no drive. |
+| Which drive | The one the firmware loaded `BOOTX64.EFI` from. The loader reads the partition's GPT GUID (or MBR signature) and first block from the EFI device path before ExitBootServices; a drive is kept only if its partition table has that partition. Booted from a CD or the network, the first drive with an EFI System Partition (or, on an MBR disk, a FAT partition) is taken. Once the boot drive is verified, a valid `LLM_ASM_DATA` partition on that same GPT disk is used for files instead of the EFI boot partition. |
+| Boot line | `USB: xHCI 7a60 spad 31 ports 26 p2:S p5:K`: `S` is the boot drive, `s` a drive that was refused. Then `DISK: <name>, <size> MiB, data partition at block <n> (<size> MiB, FAT32)` (or `boot partition at block <n>` when the image has no `LLM_ASM_DATA` partition, or `no files: <reason>` in place of the file system). The shell command `disk` prints the same, or why there is no drive. |
 | Where it can be | On a root port (USB 2 or USB 3) or behind one USB 2 hub, on the **same xHCI controller as the USB keyboard or mouse**. A controller with no keyboard or mouse is shut down as before, and its drive with it: `disk` says so. Drives behind a USB 3 hub are not seen. |
 | Drives | 512-byte blocks, LUN 0, Bulk-Only Transport. UAS-only devices and 4 KiB-block drives are refused. |
 | Errors | A stalled transfer is cleared and the command sent again, up to 4 times. Data the drive's status says it left out does not count as moved: a short read or write is sent again, then fails. A drive that does not answer gets reset recovery; after two timeouts in a row, or a reset that fails, it is given up until the next boot. |
@@ -94,9 +94,9 @@ The loader reads the partition table of each disk and takes the partition named 
 
 Tests: `make pack-usb-test` builds images from stand-in files and reads them back with `sgdisk`, `fsck.fat`, mtools and by hand. `make data-part-test GGUF=...` packs a real image for each of four data partition sizes (256, 16, 1024, none) and boots it in QEMU, and boots one whose model partition has another name, which must be found at the fixed place.
 
-### Files on the boot partition
+### Files on the USB drive
 
-`drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it. Saved apps (below) sit on it.
+`drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it, on the `LLM_ASM_DATA` partition (or the boot partition if no `LLM_ASM_DATA` partition exists). Saved apps (below) sit on it.
 
 | | |
 |---|---|
@@ -110,7 +110,7 @@ Tests: `make fat-test` (needs `mkfs.fat`, `fsck.fat` and mtools) runs the driver
 
 ### Saved apps
 
-Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the boot partition, in the directory `/LLMASM`, so that what the model wrote yesterday is there today. Qwen EFI image only.
+Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the `LLM_ASM_DATA` partition (or the boot partition on images without one), in the directory `/LLMASM`, so that what the model wrote yesterday is there today without modifying the EFI boot partition. Qwen EFI image only.
 
 | | |
 |---|---|

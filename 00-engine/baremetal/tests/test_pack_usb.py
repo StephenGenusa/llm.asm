@@ -119,6 +119,21 @@ class PackUsb(unittest.TestCase):
         for a, b in zip(img.parts, img.parts[1:]):                          # in order, none over another
             self.assertLessEqual(a[1] + a[2], b[1])
 
+    def assert_fat_clusters(self, img, expect_bits):
+        b = img.read(img.part("LLM_ASM_DATA")[1], 512)
+        spc = b[13]
+        rsvd = struct.unpack_from("<H", b, 14)[0]
+        fats = b[16]
+        rents = struct.unpack_from("<H", b, 17)[0]
+        tot = struct.unpack_from("<H", b, 19)[0] or struct.unpack_from("<I", b, 32)[0]
+        spf = struct.unpack_from("<H", b, 22)[0] or struct.unpack_from("<I", b, 36)[0]
+        data = rsvd + fats * spf + ((rents * 32 + 511) // 512)
+        clus = (tot - data) // spc
+        if expect_bits == 32:
+            self.assertGreaterEqual(clus, 65525, f"FAT32 requires >=65525 clusters, got {clus} (spc={spc})")
+        else:
+            self.assertTrue(4085 <= clus < 65525, f"FAT16 requires 4085..65524 clusters, got {clus} (spc={spc})")
+
     def test_default_has_a_256_mib_data_partition(self):
         img, _, text = self.pack()
         self.common(img)
@@ -129,6 +144,7 @@ class PackUsb(unittest.TestCase):
         rc, out = img.fsck("LLM_ASM_DATA")
         self.assertEqual(rc, 0, out.decode())
         self.assertIn(b"FAT (32 bit)", sh("file", "-s", WORK / "vol.img")[1])
+        self.assert_fat_clusters(img, 32)
         self.assertEqual(sh("mdir", "-b", "-i", img.vol("LLM_ASM_DATA"), "::/")[1].strip(), b"")      # empty
         self.assertEqual(img.size, 362 * MIB)                               # 360 + the models (under 1 MiB) + 1 for the backup table
         self.assertIn("256 MiB", text)
@@ -153,6 +169,7 @@ class PackUsb(unittest.TestCase):
                 rc, out = img.fsck("LLM_ASM_DATA")
                 self.assertEqual(rc, 0, out.decode())
                 self.assertIn(kind, sh("file", "-s", WORK / "vol.img")[1])
+                self.assert_fat_clusters(img, 32 if mib >= 64 else 16)
                 (WORK / "a.c").write_bytes(b"int a;")                       # and it takes a file
                 sh("mmd", "-i", img.vol("LLM_ASM_DATA"), "::/LLMASM")
                 sh("mcopy", "-i", img.vol("LLM_ASM_DATA"), WORK / "a.c", "::/LLMASM/A.C")
@@ -169,7 +186,16 @@ class PackUsb(unittest.TestCase):
         rc, text = img.fsck("LLM_ASM_DATA")
         self.assertEqual(rc, 0, text.decode())
         self.assertIn(b"FAT (16 bit)", sh("file", "-s", WORK / "vol.img")[1])
+        self.assert_fat_clusters(img, 16)
         self.assertEqual(img.read(img.part("LLM_ASM_GGUF")[1] + 4096, 4), b"GGUF")
+        out.unlink()
+        # A 256 MiB FAT32 data partition before a multi-GiB model must still have >= 65525 clusters.
+        sh("bash", "qwen35/pack_usb.sh", self.big, out, self.efi, self.gsp, "", "--data-mib", "256")
+        img = Image(out)
+        self.common(img)
+        rc, text = img.fsck("LLM_ASM_DATA")
+        self.assertEqual(rc, 0, text.decode())
+        self.assert_fat_clusters(img, 32)
         out.unlink()
 
     def test_several_models_after_the_data_partition(self):
