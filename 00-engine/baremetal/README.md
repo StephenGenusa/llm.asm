@@ -80,6 +80,20 @@ On the Qwen image the OS can read and write the USB drive it was booted from, af
 
 Tests: `make build/test_usb_msc && build/test_usb_msc` runs the driver against a simulated drive that stalls, fails, times out and answers wrongly, and the partition finder against GPT, MBR and unpartitioned disks. `make usb-msc-test USB_IMG=<image from make usb-img>` boots a copy of the image in QEMU (no GPU) seven ways: the stick on a SuperSpeed port, behind a hub with the keyboard, after an unrelated stick, on another controller, on a controller with no USB keyboard, with a refused stick on another controller, and plugged in after boot. Each case runs the test-only shell command `disktest` (write and read back 20 blocks in the gap before the first partition, make the drive stall, recover) and checks the blocks in the image file.
 
+### The layout of the USB image
+
+`qwen35/pack_usb.sh` (`make usb-img`, and `buildusb-writeusb.sh` at the top of the repository) makes a GPT disk with up to three partitions, found by their names:
+
+| Name | Where | What |
+|---|---|---|
+| `LLM_ASM_ESP` | 1 MiB, 100 MiB long | FAT32 EFI system partition: the loader and `GSP.DAT`. |
+| `LLM_ASM_DATA` | 104 MiB, `--data-mib` MiB long (`DATA_MIB=` for make; 256 unless given) | An empty FAT volume (FAT32 from 64 MiB, FAT16 under that) for what the OS saves. Type "basic data", so other systems mount it. `--data-mib 0` leaves it out; the smallest is 16. |
+| `LLM_ASM_GGUF` | after it, to the end | The model table and the models, raw. |
+
+The loader reads the partition table of each disk and takes the partition named `LLM_ASM_GGUF`, so the data partition can have any size without a loader built for it. Where no partition has that name (the DVD image, which has no GPT) it looks at 104 MiB as before. An image made with `--data-mib 0` is laid out as images were before the data partition existed.
+
+Tests: `make pack-usb-test` builds images from stand-in files and reads them back with `sgdisk`, `fsck.fat`, mtools and by hand. `make data-part-test GGUF=...` packs a real image for each of four data partition sizes (256, 16, 1024, none) and boots it in QEMU, and boots one whose model partition has another name, which must be found at the fixed place.
+
 ### Files on the boot partition
 
 `drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it. Saved apps (below) sit on it.
