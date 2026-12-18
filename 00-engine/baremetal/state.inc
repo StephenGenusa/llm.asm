@@ -382,6 +382,7 @@ reserve_align 8
 boot_dp:            resq 1              ; the boot device's EFI device path (before ExitBootServices)
 %include "drivers/usb_storage/usb_msc_state.inc"
 %include "drivers/usb_storage/fat_state.inc"
+%include "drivers/usb_storage/rtc_state.inc"
 fat_mount_err:      resb 1              ; why the boot partition's file system is not in use (FAT_E_*)
 reserve_align 8
 %include "os/app_store_state.inc"

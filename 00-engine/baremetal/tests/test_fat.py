@@ -528,9 +528,24 @@ class OthersReadWhatItWrote(Case):
 
     def test_date_and_time(self):
         d = self.disk(F16())
-        LIB.t_stamp((2031 - 1980) << 25 | 7 << 21 | 4 << 16 | 13 << 11 | 37 << 5)
+        s1 = (2031 - 1980) << 25 | 7 << 21 | 4 << 16 | 13 << 11 | 37 << 5
+        LIB.t_stamp(s1)
         self.assertEqual(d.write("NEW.TXT", b"x"), OK)
         self.assertRegex(d.img().mdir(), r"NEW +TXT +1 2031-07-04 +13:37")
+        v = d.vol()
+        e = Geo(v).entry(v, b"NEW     TXT")
+        self.assertEqual(struct.unpack_from("<I", v, e + 14)[0], s1)        # CrtTime/CrtDate
+        self.assertEqual(struct.unpack_from("<H", v, e + 18)[0], s1 >> 16)  # LstAccDate
+        self.assertEqual(struct.unpack_from("<I", v, e + 22)[0], s1)        # WrtTime/WrtDate
+        # Overwrite advances WrtTime/WrtDate and LstAccDate while preserving CrtTime/CrtDate
+        s2 = (2032 - 1980) << 25 | 8 << 21 | 9 << 16 | 14 << 11 | 42 << 5
+        LIB.t_stamp(s2)
+        self.assertEqual(d.write("NEW.TXT", b"xy"), OK)
+        v = d.vol()
+        e = Geo(v).entry(v, b"NEW     TXT")
+        self.assertEqual(struct.unpack_from("<I", v, e + 14)[0], s1)
+        self.assertEqual(struct.unpack_from("<H", v, e + 18)[0], s2 >> 16)
+        self.assertEqual(struct.unpack_from("<I", v, e + 22)[0], s2)
         LIB.t_stamp(0)                                          # no clock: a fixed, valid date
         self.assertEqual(d.write("OLD.TXT", b"x"), OK)
         self.assertRegex(d.img().mdir(), r"OLD +TXT +1 2026-01-01 +0:00")
