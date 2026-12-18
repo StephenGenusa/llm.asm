@@ -175,6 +175,29 @@ app_fs_delete:
     ret
 
 ; ----------------------------------------------------------------------------
+; app_fs_rename(edi = slot, rsi = name, ecx = length): the app under another
+; name (1 to 31 bytes; the caller has checked it). Source and code stay.
+; ----------------------------------------------------------------------------
+app_fs_rename:
+    push rsi
+    push rcx
+    call app_meta_ptr
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,4
+    rep stosq                           ; the 32 bytes of the name
+    sub rdi,32
+    pop rcx
+    pop rsi
+    rep movsb
+    cmp byte [tui_active],0
+    je .done
+    call wm_draw_topbar
+    call wm_render_right_pane
+.done:
+    ret
+
+; ----------------------------------------------------------------------------
 ; app_fs_delete_named(rdi = name, esi = length)
 ;   -> eax = 0, or FAT_E_* when the drive failed (RAM is then left as it was)
 ;      edx = what left RAM: bit 0 the app, bit 1 the doc of that name

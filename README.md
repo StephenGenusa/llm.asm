@@ -132,6 +132,7 @@ flowchart LR
 - `set_theme({...})` — Instant RAM palette update (`default`, `matrix`, `doom`, `cyberpunk`, `amber`, `solar`, or custom colors)
 - `app_write(name, code, lang="c"|"web", open=true)` · `app_read(name)` · `app_list()` · `app_run(name)` — Atomic Ring-0 C compile & hot-reload (`<os.h>` canvas `464x664`) or HTML/JS served at `GET /apps/<name>`
 - `app_delete(name)` — Remove an app, the doc of its name and their saved files; the chat command `/delete name` does the same
+- `app_rename(name, new_name)` — Rename an app, its doc and their saved files together (`/rename old > new`)
 - `app_unload(name)` — Take a saved app and its doc out of RAM and keep the files (`/unload name`); `app_list()` shows what is saved, changed, or on the drive only
 - `doc_write(name, text)` · `doc_read(name)` — Markdown notes the model keeps about its work (16 docs of up to `8 KiB`, listed by `app_list()`, saved to the drive as `NAME.MD` with the apps); [details](00-engine/baremetal/README.md#the-models-notes)
 - `read_web_ui()` · `patch_web_ui(...)` — Live-edit the `:8080` Ring-0 Web Chat UI in RAM (`64 KiB` buffer)

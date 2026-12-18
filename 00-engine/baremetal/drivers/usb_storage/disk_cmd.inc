@@ -607,6 +607,29 @@ doctest_cmd:
     call apptest_cmd.tool
     lea rsi,[k_tn_app_load]             ; and back
     call apptest_cmd.tool
+    lea rdi,[ag_arg_val]                ; another name for the app, its doc and their files
+    lea rsi,[k_dt_new]
+    mov ecx,K_DT_NEW_LEN+1
+    rep movsb
+    mov dword [ag_arg_val_len],K_DT_NEW_LEN
+    lea rsi,[k_tn_app_rename]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    lea rsi,[k_dt_new]                  ; and the old one back, which the rest goes by
+    lea rdi,[ag_arg_name]
+    mov ecx,K_DT_NEW_LEN+1
+    rep movsb
+    mov dword [ag_arg_name_len],K_DT_NEW_LEN
+    lea rsi,[k_at_name]
+    lea rdi,[ag_arg_val]
+    mov ecx,K_AT_NAME_LEN+1
+    rep movsb
+    mov dword [ag_arg_val_len],K_AT_NAME_LEN
+    lea rsi,[k_tn_app_rename]
+    call apptest_cmd.tool
+    xor esi,esi
+    call apptest_cmd.args
     lea rsi,[k_tn_app_delete]           ; the app, its doc and their two files
     call apptest_cmd.tool
     lea rsi,[k_tn_app_list]

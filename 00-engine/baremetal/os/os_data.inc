@@ -386,6 +386,7 @@ db '- app_run(name): open an existing app in Right Pane.',10
 %ifdef USB_MSC
 db '- app_save(name): save an app and the doc of that name to the boot drive, so they are still there after a reboot. Without a name: all apps and docs.',10
 db '- app_load(name, open=true): bring back the saved version of an app and its doc.',10
+db '- app_rename(name, new_name): give an app, its doc and their saved files another name.',10
 db '- app_unload(name): take a saved app and its doc out of RAM to make room; the files stay and app_load brings them back.',10
 %endif
 db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
@@ -459,6 +460,12 @@ k_os_unl_usage:    db 'Usage: /unload name (the app and the doc of that name out
 %ifdef USB_MSC
 k_os_c_unload:     db '/unload',0
 k_tn_app_unload:   db 'app_unload',0
+k_tn_app_rename:   db 'app_rename',0
+k_ar_ren_args:     db 'app_rename needs name and new_name',0
+k_os_c_rename:     db '/rename ',0
+k_os_ren_ok:       db 'Renamed, in RAM and on the drive',0
+k_os_ren_fail:     db 'not renamed: ',0
+k_os_ren_usage:    db 'Usage: /rename old name > new name',0
 k_ar_unl_noname:   db 'app_unload needs the name of the app or doc',0
 k_ar_unl_none:     db 'nothing in RAM has that name: no app, no doc',0
 %endif
@@ -488,6 +495,7 @@ k_aj_key:          db 'key',0
 k_aj_value:        db 'value',0
 k_aj_code:         db 'code',0
 k_aj_text:         db 'text',0
+k_aj_new_name:     db 'new_name',0
 k_aj_lang:         db 'lang',0
 k_aj_open:         db 'open',0
 k_aj_url:          db 'url',0
@@ -626,7 +634,7 @@ k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(sto
                    db '      /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
                    db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
-                   db '      /unload name (out of RAM when it is saved; the files stay)',10
+                   db '      /unload name (out of RAM when it is saved; the files stay)  /rename old > new',10
 %endif
                    db 0
 
