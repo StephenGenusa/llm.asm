@@ -12,8 +12,9 @@
 ;     (NBO) / eax = 0 when the text is not exactly a dotted quad.
 ; dns_build_query(rdi = name, esi = length, rdx = out, ecx = id)
 ;     -> eax = message length (at most 271) / 0 when it is not a host name.
-; dns_parse_reply(rdi = message, esi = length, edx = id) -> eax = DNS_* code,
-;     edx = the first A record's address when eax is DNS_OK.
+; dns_parse_reply(rdi = message, esi = length, edx = id, rcx = expected_qname)
+;     -> eax = DNS_* code, edx = the first matching A record's address when
+;     eax is DNS_OK. expected_qname is the wire-encoded QNAME from the query.
 ; ============================================================================
 
 %define DNS_OK          0
@@ -160,10 +161,17 @@ dns_build_query:
     xor eax,eax
     ret
 
-; dns_skip_name: r8 = message, r9d = length, ecx = offset of a name
-;     -> eax = 1 and ecx = the offset after it / eax = 0. A compression
-;     pointer ends a name, so nothing is followed.
-dns_skip_name:
+; dns_decode_name: r8 = message, r9d = length, ecx = offset, rdi = dst (256 B)
+;     -> eax = 1, ecx = offset after name, edx = decoded wire length (1..255,
+;     ASCII-lowercased) / eax = 0 on malformed name, OOB, >255 B, or >16 hops.
+; Preserves rbx, rbp, r8, r9, r10, r12-r15.
+dns_decode_name:
+    push rbx
+    push rbp
+    xor edx,edx                         ; out_len
+    xor ebx,ebx                         ; wire end offset (0 = no pointer yet)
+    xor ebp,ebp                         ; compression pointer hops
+.lp:
     cmp ecx,r9d
     jae .bad
     movzx eax,byte [r8+rcx]
@@ -173,27 +181,81 @@ dns_skip_name:
     jae .ptr
     cmp eax,63
     ja .bad                             ; reserved label types
-    lea ecx,[ecx+eax+1]
-    jmp dns_skip_name
-.root:
-    inc ecx
-    mov eax,1
-    ret
-.ptr:
-    add ecx,2
-    cmp ecx,r9d
+    lea esi,[ecx+eax+1]
+    cmp esi,r9d
     ja .bad
+    lea esi,[edx+eax+1]
+    cmp esi,254
+    ja .bad                             ; decoded name + root NUL > 255
+    mov [rdi+rdx],al
+    inc edx
+    inc ecx
+    mov r11d,eax
+.copy:
+    movzx eax,byte [r8+rcx]
+    inc ecx
+    lea esi,[eax-'A']
+    cmp esi,25
+    ja .store
+    or eax,0x20                         ; RFC 1035 case-insensitive labels
+.store:
+    mov [rdi+rdx],al
+    inc edx
+    dec r11d
+    jnz .copy
+    jmp .lp
+.ptr:
+    lea esi,[ecx+2]
+    cmp esi,r9d
+    ja .bad
+    inc ebp
+    cmp ebp,16
+    ja .bad                             ; pointer loop / chain too deep
+    test ebx,ebx
+    jnz .ptr_end_set
+    mov ebx,esi                         ; first pointer ends the wire name
+.ptr_end_set:
+    and eax,0x3f
+    shl eax,8
+    movzx esi,byte [r8+rcx+1]
+    or eax,esi
+    cmp eax,r9d
+    jae .bad
+    mov ecx,eax
+    jmp .lp
+.root:
+    mov byte [rdi+rdx],0
+    inc edx
+    test ebx,ebx
+    jnz .ret_ok
+    lea ebx,[ecx+1]
+.ret_ok:
+    mov ecx,ebx
     mov eax,1
+    pop rbp
+    pop rbx
     ret
 .bad:
     xor eax,eax
+    pop rbp
+    pop rbx
     ret
 
 dns_parse_reply:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,528                         ; [rsp]=target[256], [rsp+256]=scratch[256],
+                                        ; +512 ans_start, +516 ancount, +520 hops, +524 changed
     mov r8,rdi
     mov r9d,esi
     cmp r9d,12
     jb .bad
+    test rcx,rcx
+    jz .bad
     movzx eax,word [r8]
     rol ax,8
     cmp ax,dx
@@ -202,25 +264,63 @@ dns_parse_reply:
     jz .bad
     cmp word [r8+4],0x0100              ; to one question
     jne .bad
+
+    ; Normalize expected_qname (wire format) into target[256]
+    lea r13,[rsp]
+    lea r14,[rsp+256]
+    push r8
+    push r9
+    mov r8,rcx
+    mov r9d,255
+    xor ecx,ecx
+    mov rdi,r13
+    call dns_decode_name
+    pop r9
+    pop r8
+    test eax,eax
+    jz .bad
+    mov r12d,edx                        ; target_len
+
+    ; Validate the echoed Question (QNAME, QTYPE=A, QCLASS=IN) before checking RCODE
+    mov ecx,12
+    mov rdi,r14
+    call dns_decode_name
+    test eax,eax
+    jz .bad
+    lea eax,[ecx+4]                     ; QTYPE, QCLASS
+    cmp eax,r9d
+    ja .bad
+    cmp dword [r8+rcx],0x01000100       ; A, IN
+    jne .bad
+    cmp edx,r12d
+    jne .bad
+    push rcx
+    mov rsi,r13
+    mov rdi,r14
+    mov ecx,r12d
+    repe cmpsb
+    pop rcx
+    jne .bad
+    add ecx,4                           ; start of answer section
+
     movzx eax,byte [r8+3]
     and eax,15                          ; RCODE
     cmp eax,3
     je .nx
     test eax,eax
     jnz .server
+
     movzx r10d,word [r8+6]
     rol r10w,8                          ; answer records
-    mov ecx,12
-    call dns_skip_name
-    test eax,eax
-    jz .bad
-    add ecx,4                           ; QTYPE, QCLASS
-    cmp ecx,r9d
-    ja .bad
+    mov [rsp+512],ecx                   ; ans_start
+    mov [rsp+516],r10d                  ; ancount
+    mov dword [rsp+520],0               ; cname_hops
+    mov dword [rsp+524],0               ; pass_changed
 .rr:
     test r10d,r10d
-    jz .noaddr
-    call dns_skip_name
+    jz .pass_end
+    mov rdi,r14
+    call dns_decode_name
     test eax,eax
     jz .bad
     lea eax,[ecx+10]                    ; TYPE, CLASS, TTL, RDLENGTH
@@ -228,31 +328,85 @@ dns_parse_reply:
     ja .bad
     movzx r11d,word [r8+rcx+8]
     rol r11w,8                          ; RDLENGTH
-    lea eax,[ecx+r11d+10]
-    cmp eax,r9d
+    lea ebx,[ecx+r11d+10]               ; offset of next RR
+    cmp ebx,r9d
     ja .bad
-    cmp dword [r8+rcx],0x01000100       ; A, IN
+    mov ebp,ecx                         ; offset of this RR's TYPE/CLASS/TTL/RDLENGTH
+
+    ; Owner name must match current target (QNAME or validated CNAME target)
+    cmp edx,r12d
     jne .next
+    mov rsi,r13
+    mov rdi,r14
+    mov ecx,r12d
+    repe cmpsb
+    jne .next
+
+    cmp dword [r8+rbp],0x01000100       ; A, IN
+    jne .chk_cname
     cmp r11d,4
     jne .next
-    mov edx,[r8+rcx+10]
+    mov edx,[r8+rbp+10]
     mov eax,DNS_OK
-    ret
+    jmp .ret
+.chk_cname:
+    cmp dword [r8+rbp],0x01000500       ; CNAME, IN
+    jne .next
+    lea ecx,[ebp+10]
+    mov rdi,r14
+    call dns_decode_name
+    test eax,eax
+    jz .bad
+    cmp ecx,ebx                         ; CNAME wire name must fill RDLENGTH exactly
+    jne .bad
+    ; Ignore self-CNAME loops; otherwise advance target to CNAME target
+    cmp edx,r12d
+    jne .upd_target
+    mov rsi,r13
+    mov rdi,r14
+    mov ecx,r12d
+    repe cmpsb
+    je .next
+.upd_target:
+    mov r12d,edx
+    mov rsi,r14
+    mov rdi,r13
+    mov ecx,edx
+    rep movsb
+    mov dword [rsp+524],1               ; pass_changed = 1
 .next:
-    lea ecx,[ecx+r11d+10]
+    mov ecx,ebx
     dec r10d
+    jmp .rr
+.pass_end:
+    cmp dword [rsp+524],0
+    je .noaddr
+    inc dword [rsp+520]
+    cmp dword [rsp+520],8               ; cap CNAME chain passes
+    jae .noaddr
+    mov dword [rsp+524],0
+    mov ecx,[rsp+512]
+    mov r10d,[rsp+516]
     jmp .rr
 .nx:
     mov eax,DNS_E_NXDOMAIN
-    ret
+    jmp .ret
 .server:
     mov eax,DNS_E_SERVER
-    ret
+    jmp .ret
 .noaddr:
     mov eax,DNS_E_NOADDR
-    ret
+    jmp .ret
 .bad:
     mov eax,DNS_E_BAD
+.ret:
+    add rsp,528
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
 
 ; net_dns_rx: from net_udp_rx, for a datagram from port 53. edi = source IP
@@ -269,6 +423,7 @@ net_dns_rx:
     lea rdi,[rdx+8]
     lea esi,[eax-8]
     movzx edx,word [dns_id]
+    lea rcx,[dns_buf+12]
     call dns_parse_reply
     cmp eax,DNS_E_BAD
     je .ret                             ; keep waiting for the real one
