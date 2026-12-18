@@ -41,6 +41,8 @@ for f in (LIB.t_ds_meta, LIB.t_ds_text):
     f.argtypes, f.restype = [ctypes.c_uint], ctypes.c_void_p
 LIB.t_as_save_doc.argtypes = [ctypes.c_uint]
 LIB.t_as_load_doc.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+LIB.t_as_delete.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+DEL_C, DEL_WEB, DEL_DOC = 1, 2, 4       # app_store_delete: the files it removed
 LIB.t_as_text.argtypes = [ctypes.c_int]
 LIB.t_as_text.restype = ctypes.c_char_p
 LIB.t_as_ext.argtypes = [ctypes.c_char_p]
@@ -125,6 +127,13 @@ def dslot(name):
 
 def dload(name):
     return LIB.t_as_load_doc(name.encode(), len(name))
+
+
+def delete(name):
+    """(code, the kinds of file removed)"""
+    name = name.encode() if isinstance(name, str) else name
+    kinds = ctypes.c_uint(99)
+    return LIB.t_as_delete(name, len(name), ctypes.byref(kinds)), kinds.value
 
 
 def save_all3():
@@ -692,6 +701,108 @@ class Docs(Case):
                 for name, text in got.items():                  # what is loaded is whole
                     self.assertEqual(text, name.encode() * 3000)
                 self.assertEqual(d.read("A.MD"), (E_NOTFOUND, 0))
+
+
+class Delete(Case):
+    """Every file on the drive that belongs to a name: its source in either language, and its doc."""
+
+    def saved(self):
+        d = self.disk(T.F16())
+        for name in ("calc", "calc2", "Self Test"):
+            put(name, b"int a;")
+            dput(name, b"notes on " + name.encode())
+        put("page", b"<p>", WEB)
+        self.assertEqual(save_all3(), (4, 3, 0))
+        put("calc", b"<p>now a page</p>", WEB)                  # written again in the other language: both files stay
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        self.others = sorted(["CALC2.C", "CALC2.MD", "PAGE.HTM", file_of("Self Test"), file_of("Self Test", DOC)])
+        self.assertEqual(self.clean(d).names("LLMASM"), sorted(self.others + ["CALC.C", "CALC.HTM", "CALC.MD"]))
+        return d
+
+    def test_all_the_files_of_the_name_and_no_other(self):
+        d = self.saved()
+        self.assertEqual(delete("calc"), (OK, DEL_C | DEL_WEB | DEL_DOC))
+        self.assertEqual(d.read("CALC2.C"), (E_NOTFOUND, 0))    # back in the root
+        img = self.clean(d)
+        self.assertEqual(img.names("LLMASM"), self.others)
+        self.assertEqual(img.get("LLMASM/CALC2.C"), header("calc2") + b"int a;")
+        self.assertEqual(delete("calc"), (OK, 0))               # again: nothing left of it
+        self.assertEqual(delete("Self Test"), (OK, DEL_C | DEL_DOC))
+        self.assertEqual(delete("page"), (OK, DEL_WEB))
+        self.assertEqual(self.clean(d).names("LLMASM"), ["CALC2.C", "CALC2.MD"])
+        self.assertEqual(apps()["Self Test"][2], b"int a;")     # RAM is not its business
+        self.assertEqual(docs()["Self Test"], b"notes on Self Test")
+        d = self.reboot(d)
+        self.assertEqual(load_all3(), (1, 1, 0))                # and what was deleted does not come back
+        self.assertEqual((list(apps()), list(docs())), (["calc2"], ["calc2"]))
+
+    def test_nothing_saved(self):
+        d = self.disk(T.Img(T.F16()).put(b"int a;", "CALC.C").bytes())
+        before = d.vol()
+        self.assertEqual(delete("calc"), (OK, 0))               # no /LLMASM: none is made, the root is not touched
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+        for name in ("a\nb", "", "x" * 32):                     # names nothing can be saved under
+            self.assertEqual(delete(name), (OK, 0), name)
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+
+    def test_files_of_other_names_stay(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        files = {"CALC.C": header("someone else") + b"int theirs;", "CALC.HTM": bytes(SRC_CAP + 500),
+                 "CALC.MD": header("calculator", DOC) + b"theirs", "CALC.TXT": b"no file of ours", "CALC.H": b"nor this",
+                 "HAND.C": b"int by_hand;", "HAND.MD": b"by hand"}
+        for name, data in files.items():
+            img.put(data, "LLMASM/" + name)
+        img.run("mmd", "::/LLMASM/PLAN.MD")                     # a directory with a doc's name
+        d = self.disk(img.bytes())
+        before = d.vol()
+        self.assertEqual(delete("calc"), (OK, 0))
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+        self.assertEqual(delete("hand"), (OK, DEL_C | DEL_DOC))  # without a line of ours a file is its name's
+        left = ["CALC.C", "CALC.H", "CALC.HTM", "CALC.MD", "CALC.TXT", "PLAN.MD"]
+        self.assertEqual(self.clean(d).names("LLMASM"), left)
+        self.assertEqual(delete("plan"), (OK, 0))               # the directory is no doc
+        self.assertEqual(self.clean(d).names("LLMASM"), left)
+
+    def test_when_the_drive_cannot(self):
+        d = self.saved()
+        LIB.t_set(T.S_WP, 1)
+        before = d.vol()
+        self.assertEqual(delete("calc"), (E_WP, 0))
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(d.read("CALC.C"), (E_NOTFOUND, 0))
+        self.disk(bytes(1 << 20), mount=False)
+        self.assertEqual(delete("calc"), (E_NOTMOUNTED, 0))
+
+    def test_read_and_write_errors(self):
+        vol = self.saved().vol()
+        for knob in (T.S_RFAIL, T.S_WFAIL):
+            k = 0
+            while True:
+                k += 1
+                d = self.disk(vol)
+                LIB.t_set(knob, k)
+                code, kinds = delete("calc")
+                fired = LIB.t_get(knob) == 0
+                LIB.t_set(knob, 0)
+                if not fired:
+                    break
+                with self.subTest(knob=knob, call=k):
+                    self.assertEqual(code, E_IO)
+                    self.assertEqual(d.read("CALC2.C"), (E_NOTFOUND, 0))
+                    left = d.img().names("LLMASM")
+                    self.assertEqual([f for f in left if not f.startswith("CALC.")], self.others)
+                    gone = {"CALC.C": DEL_C, "CALC.HTM": DEL_WEB, "CALC.MD": DEL_DOC}
+                    for f, bit in gone.items():                 # a file it says it removed is gone
+                        if kinds & bit:
+                            self.assertNotIn(f, left)
+                    self.assertEqual(delete("calc")[0], OK)     # and asked again, the rest goes
+                    img = d.img()
+                    self.assertEqual(img.names("LLMASM"), self.others)
+                    self.assertEqual(T.damage(img.fsck()[1]), [])   # (a failed write can leave a cluster no file owns)
+            self.assertGreater(k, 3)
 
 
 class WhenItCannot(Case):

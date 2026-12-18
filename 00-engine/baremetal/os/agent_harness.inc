@@ -951,6 +951,14 @@ agent_exec_tool:
     pop rdi
     test eax,eax
     jnz .t_doc_read
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_app_delete]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_app_delete
 %ifdef USB_MSC
     ; 12. app_save, 13. app_load (os/app_store.inc)
     push rdi
@@ -1343,6 +1351,74 @@ agent_exec_tool:
     lea rsi,[k_ar_dw_bytes]
     call http_buf_puts
     mov eax,[ag_arg_code_len]
+    call http_buf_u64
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool: app_delete(name): the app, the doc and the saved files of that name ---
+.t_app_delete:
+    lea r12,[k_ar_del_noname]
+    cmp dword [ag_arg_name_len],0
+    je .doc_fail
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call app_fs_delete_named
+    pop rdi
+    mov ebx,edx                         ; out of RAM: bit 0 the app, bit 1 the doc
+    mov r13d,ecx                        ; files off the drive
+    test eax,eax
+    jz .del_done
+%ifdef USB_MSC
+    push rdi
+    call app_store_err_text
+    pop rdi
+    mov r12,rsi
+%else
+    lea r12,[k_ar_del_none]
+%endif
+    jmp .doc_fail
+.del_done:
+    lea r12,[k_ar_del_none]
+    mov eax,ebx
+    or eax,r13d
+    jz .doc_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_del_app]
+    call http_buf_puts
+    lea rsi,[k_ar_false]
+    test ebx,1
+    jz .del_app
+    lea rsi,[k_ar_true]
+.del_app:
+    call http_buf_puts
+    lea rsi,[k_ar_del_doc]
+    call http_buf_puts
+    lea rsi,[k_ar_false]
+    test ebx,2
+    jz .del_doc
+    lea rsi,[k_ar_true]
+.del_doc:
+    call http_buf_puts
+    lea rsi,[k_ar_del_files]
+    call http_buf_puts
+    xor eax,eax                         ; how many of the three files
+    bt r13d,0
+    adc eax,0
+    bt r13d,1
+    adc eax,0
+    bt r13d,2
+    adc eax,0
     call http_buf_u64
     lea rsi,[k_ar_close]
     call http_buf_puts
@@ -3522,6 +3598,104 @@ os_main_run:
     jmp .os_lp
 
 .chk_reboot_cmd:
+    ; "/delete name": the app, the doc and the saved files of that name
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_delete]
+    mov ecx,7
+    call http_istarts
+    test eax,eax
+    jz .chk_save_cmd
+    lea rbx,[agent_input_buf+7]
+    cmp byte [rbx],0
+    je .del_usage
+    cmp byte [rbx],' '
+    jne .chk_save_cmd
+.del_sp:
+    inc rbx
+    cmp byte [rbx],' '
+    je .del_sp
+    xor esi,esi                         ; the name: to the end of the line, without spaces after it
+.del_len:
+    cmp byte [rbx+rsi],0
+    je .del_trim
+    inc esi
+    jmp .del_len
+.del_trim:
+    test esi,esi
+    jz .del_usage
+    cmp byte [rbx+rsi-1],' '
+    jne .del_go
+    dec esi
+    mov byte [rbx+rsi],0
+    jmp .del_trim
+.del_go:
+    push rsi
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    pop rsi
+    mov rdi,rbx
+    call app_fs_delete_named
+    test eax,eax
+    jz .del_report
+    push rax                            ; the drive failed: why
+    lea rdi,[k_os_del_fail]
+    call wm_chat_puts
+    pop rax
+%ifdef USB_MSC
+    call app_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+%endif
+    jmp .del_nl
+.del_report:
+    mov eax,edx
+    or eax,ecx
+    jnz .del_some
+    lea rdi,[k_os_del_none]
+    call wm_chat_puts
+    jmp .del_nl
+.del_some:
+    push rcx                            ; files
+    push rdx                            ; what left RAM
+    lea rdi,[k_os_del_0]
+    call wm_chat_puts
+    mov rdi,rbx
+    call wm_chat_puts
+    lea rdi,[k_os_del_1]
+    call wm_chat_puts
+    test dword [rsp],1
+    jz .del_r_doc
+    lea rdi,[k_os_del_app]
+    call wm_chat_puts
+.del_r_doc:
+    pop rdx
+    test edx,2
+    jz .del_r_files
+    lea rdi,[k_os_del_doc]
+    call wm_chat_puts
+.del_r_files:
+    pop rcx
+    xor edi,edi
+    bt ecx,0
+    adc edi,0
+    bt ecx,1
+    adc edi,0
+    bt ecx,2
+    adc edi,0
+    call wm_chat_print_u64
+    lea rdi,[k_os_del_files]
+    call wm_chat_puts
+    jmp .del_nl
+.del_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_del_usage]
+    call wm_chat_puts
+.del_nl:
+    lea rdi,[k_os_del_nl]
+    call wm_chat_puts
+    jmp .os_lp
+.chk_save_cmd:
 %ifdef USB_MSC
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_save]

@@ -551,7 +551,7 @@ apptest_cmd:
 ; "Self Test" did not come from the drive: it is asked for, written, read back
 ; and listed, a write without text is refused, and it is saved by name and with
 ; the rest (DOCTEST SAVED). If it did: it is read, changed in RAM, loaded back
-; and read again (DOCTEST LOADED).
+; and read again; then the app and the doc are deleted (DOCTEST LOADED).
 ; ----------------------------------------------------------------------------
 doctest_cmd:
     call app_fs_init
@@ -596,6 +596,12 @@ doctest_cmd:
     lea rsi,[k_tn_doc_read]
     call apptest_cmd.tool
     lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_delete]           ; the app, its doc and their two files
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_delete]           ; nothing of the name is left
     call apptest_cmd.tool
     lea rdi,[k_dt_loaded]
     call puts

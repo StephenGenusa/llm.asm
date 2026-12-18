@@ -147,6 +147,90 @@ app_fs_is_builtin:
 %endif
 
 ; ----------------------------------------------------------------------------
+; app_fs_delete(edi = slot): the app forgotten, its slot free. When it was the
+; one in the right pane, the HUD is shown.
+; ----------------------------------------------------------------------------
+app_fs_delete:
+    push rbx
+    mov ebx,edi
+    call app_meta_ptr
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,APP_META_SZ / 8
+    rep stosq
+    cmp ebx,[wm_active_app]
+    jne .redraw
+    mov dword [wm_active_app],-1
+    cmp byte [wm_right_mode],WM_MODE_APP
+    jne .redraw
+    mov byte [wm_right_mode],WM_MODE_HUD
+.redraw:
+    cmp byte [tui_active],0
+    je .done
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    call wm_render_right_pane
+.done:
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; app_fs_delete_named(rdi = name, esi = length)
+;   -> eax = 0, or FAT_E_* when the drive failed (RAM is then left as it was)
+;      edx = what left RAM: bit 0 the app, bit 1 the doc of that name
+;      ecx = the files removed from the drive: bit 0 .C, bit 1 .HTM, bit 2 .MD
+; Everything that belongs to a name: the drive first, so that a failure there
+; does not leave files behind that nothing in RAM stands for.
+; ----------------------------------------------------------------------------
+app_fs_delete_named:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    mov r13d,esi
+    xor ebx,ebx
+    xor r14d,r14d
+%ifdef USB_MSC
+    cmp byte [fat_ok],0                 ; no drive in use: RAM only
+    je .ram
+    mov rsi,r12
+    mov ecx,r13d
+    call app_store_delete
+    mov r14d,edx
+    test eax,eax
+    jnz .out
+.ram:
+%endif
+    mov rdi,r12
+    mov esi,r13d
+    call app_fs_find
+    cmp eax,0
+    jl .doc
+    mov edi,eax
+    call app_fs_delete
+    or ebx,1
+.doc:
+    mov rdi,r12
+    mov esi,r13d
+    call doc_fs_find
+    cmp eax,0
+    jl .ok
+    mov edi,eax
+    call doc_fs_delete
+    or ebx,2
+.ok:
+    xor eax,eax
+.out:
+    mov edx,ebx
+    mov ecx,r14d
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; app_fs_find(rdi=name_ptr, esi=name_len) -> eax = slot_idx (0..15) or -1
 ; ----------------------------------------------------------------------------
 app_fs_find:

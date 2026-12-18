@@ -18,6 +18,9 @@
 ; The docs of os/doc_fs.inc go the same way, as Markdown files:
 ;   app_store_save_doc(edi = slot)      -> eax
 ;   app_store_load_doc(rsi = name, ecx = length) -> eax
+;   app_store_delete(rsi = name, ecx = length) -> eax, edx = files removed
+;       Every file of that name: its source in either language and its doc
+;       (edx: bit 0 the .C, bit 1 the .HTM, bit 2 the .MD). RAM is not touched.
 ; app_store_save_all saves them after the apps (ecx = docs saved; edx counts
 ; the docs not saved too) and app_store_load_all loads them (ecx = docs loaded,
 ; edx counts the .MD files that could not be).
@@ -775,6 +778,84 @@ app_store_load_all:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; app_store_delete(rsi = name, ecx = length) -> eax = 0 or FAT_E_*,
+;                                               edx = the files removed
+; A file is removed when it is this name's: the one app_store_file gives for
+; it, with a first line that names it or none of ours. An error ends the
+; call; edx then says what was removed before it.
+; ----------------------------------------------------------------------------
+app_store_delete:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rsi
+    mov r13d,ecx
+    xor r14d,r14d                       ; removed
+    mov ebx,APP_LANG_C
+.kind:
+    mov rsi,r12
+    mov ecx,r13d
+    mov edx,ebx
+    call app_store_file
+    test eax,eax                        ; no file can have this name
+    jnz .done
+    lea rsi,[k_as_dir]
+    xor edi,edi
+    call fat_cd
+    cmp eax,FAT_E_NOTFOUND              ; nothing was ever saved
+    je .done
+    test eax,eax
+    jnz .out
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    cmp eax,FAT_E_NOTFOUND
+    je .next
+    cmp eax,FAT_E_BIG                   ; larger than any of ours
+    je .next
+    cmp eax,FAT_E_TYPE                  ; a directory
+    je .next
+    test eax,eax
+    jnz .back
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    mov rsi,r12
+    mov ecx,r13d
+    call app_store_same
+    jne .next                           ; another name's file
+    lea rsi,[app_store_fname]
+    call fat_delete
+    test eax,eax
+    jnz .back
+    lea ecx,[rbx-1]                     ; C: 1, web: 2, doc: 4
+    cmp ebx,APP_STORE_DOC
+    jne .bit
+    mov ecx,2
+.bit:
+    bts r14d,ecx
+.next:
+    cmp ebx,APP_STORE_DOC
+    je .done
+    inc ebx
+    cmp ebx,APP_LANG_ASM
+    jne .kind
+    inc ebx
+    jmp .kind
+.done:
+    xor eax,eax
+.back:
+    call app_store_root
+.out:
+    mov edx,r14d
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     ret
 

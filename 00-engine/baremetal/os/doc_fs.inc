@@ -10,11 +10,11 @@
 ;   doc_fs_write(rdi = name, esi = length, rdx = text, ecx = length)
 ;       -> eax = slot, or -1 and rsi = a sentence that says why not.
 ;       Replaces the doc of that name. A refusal changes nothing.
+;   doc_fs_delete(edi = slot)               the doc forgotten, its slot free
 ;   doc_meta_ptr(edi = slot) -> rax        DM_NAME, DM_LEN
 ;   doc_text_ptr(edi = slot) -> rax        the text, a zero after it
 ;
 ; Names: 1 to 31 printable ASCII characters without < > " and \.
-; A doc is not removed; it is written again.
 ;
 ; Needs doc_meta (DOC_MAX_SLOTS * DOC_META_SZ bytes) and doc_pool
 ; (DOC_MAX_SLOTS * DOC_TEXT_CAP bytes).
@@ -45,6 +45,15 @@ doc_fs_init:
     lea rdi,[doc_meta]
     xor eax,eax
     mov ecx,(DOC_MAX_SLOTS * DOC_META_SZ) / 8
+    rep stosq
+    ret
+
+; doc_fs_delete(edi = slot)
+doc_fs_delete:
+    call doc_meta_ptr
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,DOC_META_SZ / 8
     rep stosq
     ret
 
