@@ -48,9 +48,16 @@ xk_s_note:
     stc
     ret
 .cmd:
+    mov rax,[r14+XS_S_C_TRB]
+    test rax,rax
+    jz .cmd_skip
+    cmp rax,[r14+XS_EV_LO]
+    jne .cmd_skip
     mov eax,[r14+XS_EV_STS]
     mov [r14+XS_S_C_STS],eax
+    mov qword [r14+XS_S_C_TRB],0        ; waiter satisfied; ignore later stale completions
     mov dword [r14+XS_S_C_DONE],1
+.cmd_skip:
     pop rax
     stc
     ret
@@ -113,9 +120,15 @@ xk_s_wait:
     ret
 
 ; xk_s_cmd(r8 = parameter, r9d = status, r10d = control) -> eax = 0 done,
-; else the completion code (0xff = no answer)
+; else the completion code (0xff = no answer). Matches the completion event by
+; its Command TRB address (XS_EV_LO) and aborts a timed-out command via CRCR.CA
+; before returning so late completions cannot be attributed to a later command.
 xk_s_cmd:
     mov dword [r14+XS_S_C_DONE],0
+    mov eax,[r14+XS_CMD_IDX]
+    shl eax,4
+    lea rax,[r15+XK_CMD+rax]
+    mov [r14+XS_S_C_TRB],rax
     lea rdi,[r15+XK_CMD]
     lea rsi,[r14+XS_CMD_IDX]
     call xk_ring_enq
@@ -124,6 +137,31 @@ xk_s_cmd:
     xor edi,edi
     mov ecx,1000
     call xk_s_wait
+    mov qword [r14+XS_S_C_TRB],0
+    cmp eax,-1
+    jne xk_s_cc
+    ; Timed out: retire the outstanding command on the controller (xHCI 4.6.1.2)
+    ; by asserting CRCR.CA while CRR is set, then drain until CRR clears.
+    push rbx
+    mov rax,[r14+XS_OP]
+    test dword [rax+0x18],8             ; CRR (Command Ring Running)?
+    jz .ab_drain
+    mov dword [rax+0x18],4              ; CA (Command Abort)
+    mov ebx,10000                       ; up to 500 ms in 50 us steps
+.ab_lp:
+    call xk_s_pump
+    mov rax,[r14+XS_OP]
+    test dword [rax+0x18],8
+    jz .ab_drain
+    mov ecx,50
+    call xk_udelay
+    dec ebx
+    jnz .ab_lp
+.ab_drain:
+    call xk_s_pump
+    pop rbx
+    mov eax,0xff
+    ret
 xk_s_cc:                                ; status dword -> eax = 0 or the completion code
     cmp eax,-1
     je .none
@@ -477,11 +515,15 @@ msc_x_clear_halt:
     or r10d,(15<<10)                    ; Stop Endpoint: ends a transfer that got no answer
     call xk_s_cmd                       ; (refused unless running)
     pop r10
+    cmp eax,0xff
+    je .out                             ; timed out: do not advance recovery or touch XK_INCTX
     xor r8d,r8d
     xor r9d,r9d
     or r10d,(14<<10)                    ; Reset Endpoint; refused unless halted
     call xk_s_cmd
     XK_S_TRACE 1
+    cmp eax,0xff
+    je .out                             ; timed out: do not overwrite XK_INCTX
     lea rdi,[r15+XK_INCTX]
     xor eax,eax
     mov ecx,4096/8

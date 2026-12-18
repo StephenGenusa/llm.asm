@@ -437,6 +437,10 @@ build/test_usb_msc: tests/native_usb_msc.asm drivers/usb_storage/usb_msc.inc dri
 	nasm -Werror -f elf64 $< -o build/native_usb_msc.o
 	ld -z noexecstack -Ttext-segment=0x180000000 -o $@ build/native_usb_msc.o
 
+build/test_xhci_bulk: tests/native_xhci_bulk.asm drivers/usb_xhci/xhci_bulk.inc | build
+	nasm -Werror -f elf64 $< -o build/native_xhci_bulk.o
+	ld -z noexecstack -Ttext-segment=0x180000000 -o $@ build/native_xhci_bulk.o
+
 # The FAT layer as a shared library, which takes no absolute address either (like the EFI
 # image above 4 GiB). tests/test_fat.py runs it over volumes made by mkfs.fat; fsck.fat and
 # mtools judge the result.
@@ -488,12 +492,13 @@ test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_dns build
 	build/test_dns
 	timeout 120 build/test_http_fetch
 
-verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/test_usb_msc build/native_http_sec build/native_json_gate build/native_sample_gate test-net
+verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/test_usb_msc build/test_xhci_bulk build/native_http_sec build/native_json_gate build/native_sample_gate test-net
 	build/native "$(FIRMWARE)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/verify.py "$(FIRMWARE)" "$(NVIDIA)" "$(TARGET)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tiny_c.py build/test_tiny_c
 	build/test_mouse
 	build/test_usb_msc
+	build/test_xhci_bulk
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_http_security.py build/native_http_sec
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_json_gate.py build/native_json_gate
 	build/native_sample_gate
