@@ -380,8 +380,8 @@ db '- app_read(name): read source code of an app.',10
 db '- app_write(name, code, lang="c", open=true): save, compile & hot-reload C app live in Right Pane (or lang="web" HTML at /apps/<name>).',10
 db '- app_run(name): open an existing app in Right Pane.',10
 %ifdef USB_MSC
-db '- app_save(name): save an app to the boot drive, so it is still there after a reboot. Without a name: all apps.',10
-db '- app_load(name, open=true): bring back the saved version of an app.',10
+db '- app_save(name): save an app and the doc of that name to the boot drive, so they are still there after a reboot. Without a name: all apps and docs.',10
+db '- app_load(name, open=true): bring back the saved version of an app and its doc.',10
 %endif
 db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
 db '- doc_read(name): read notes back. To continue earlier work: app_list, then doc_read and app_read.',10
@@ -435,10 +435,14 @@ k_tn_app_load:     db 'app_load',0
 k_ar_sv_file:      db '","file":"/LLMASM/',0
 k_ar_sv_all:       db '{"ok":true,"saved":',0
 k_ar_sv_not:       db ',"not_saved":',0
+k_ar_sv_docs:      db ',"docs":',0
+k_ar_sv_doc:       db '","doc":"/LLMASM/',0
+k_ar_ld_doc:       db '","doc":true}',0
 k_ar_sv_noname:    db 'app_load needs the name of the app',0
 k_os_c_save:       db '/save',0
-k_os_save_0:       db 'Saving the apps to the boot drive... ',0
-k_os_save_1:       db ' saved in /LLMASM',0
+k_os_save_0:       db 'Saving the apps and docs to the boot drive... ',0
+k_os_save_apps:    db ' apps and ',0
+k_os_save_1:       db ' docs saved in /LLMASM',0
 k_os_save_2:       db ', ',0
 k_os_save_3:       db ' could not be saved (ask for app_save of one app to see why)',0
 k_os_save_nl:      db 10,0

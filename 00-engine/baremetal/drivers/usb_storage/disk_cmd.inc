@@ -547,9 +547,11 @@ apptest_cmd:
 ; ----------------------------------------------------------------------------
 ; doctest_cmd() - shell command "doctest": the model's notes (os/doc_fs.inc),
 ; through the agent's own tools, each answer printed as the model would get it.
-; Starts the registry as a boot does. The doc "Self Test" is asked for before
-; it exists, written, read back and listed; a write without text is refused
-; and leaves it as it was.
+; Starts the registry as a boot does, which loads what is saved. If the doc
+; "Self Test" did not come from the drive: it is asked for, written, read back
+; and listed, a write without text is refused, and it is saved by name and with
+; the rest (DOCTEST SAVED). If it did: it is read, changed in RAM, loaded back
+; and read again (DOCTEST LOADED).
 ; ----------------------------------------------------------------------------
 doctest_cmd:
     call app_fs_init
@@ -557,6 +559,11 @@ doctest_cmd:
     call apptest_cmd.args
     lea rsi,[k_tn_doc_read]
     call apptest_cmd.tool
+    lea rdi,[k_at_name]
+    mov esi,K_AT_NAME_LEN
+    call doc_fs_find
+    cmp eax,0
+    jge .loaded
     lea rsi,[k_dt_v1]
     call apptest_cmd.args
     lea rsi,[k_tn_doc_write]
@@ -571,7 +578,26 @@ doctest_cmd:
     call apptest_cmd.tool
     lea rsi,[k_tn_doc_read]
     call apptest_cmd.tool
-    lea rdi,[k_dt_done]
+    lea rsi,[k_tn_app_save]
+    call apptest_cmd.tool
+    mov dword [ag_arg_name_len],0       ; and all of them
+    lea rsi,[k_tn_app_save]
+    call apptest_cmd.tool
+    lea rdi,[k_dt_saved]
+    call puts
+    ret
+.loaded:
+    lea rsi,[k_dt_v2]
+    call apptest_cmd.args
+    lea rsi,[k_tn_doc_write]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_load]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_doc_read]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    lea rdi,[k_dt_loaded]
     call puts
     ret
 %endif

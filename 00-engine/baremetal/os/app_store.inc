@@ -15,11 +15,20 @@
 ;       are app files but could not be loaded. Writes nothing. For boot.
 ;   app_store_err_text(eax)             -> rsi = a sentence
 ;
+; The docs of os/doc_fs.inc go the same way, as Markdown files:
+;   app_store_save_doc(edi = slot)      -> eax
+;   app_store_load_doc(rsi = name, ecx = length) -> eax
+; app_store_save_all saves them after the apps (ecx = docs saved; edx counts
+; the docs not saved too) and app_store_load_all loads them (ecx = docs loaded,
+; edx counts the .MD files that could not be).
+;
 ; A file is the app's source under one line with its name:
 ;       // llm.asm app: <name>                  in NAME.C   (lang "c")
 ;       <!-- llm.asm app: <name> -->            in NAME.HTM (lang "web")
-; A .C or .HTM file without that line is an app too, named as the file is, in
-; lower case: one written or edited on another computer.
+;       <!-- llm.asm doc: <name> -->            in NAME.MD  (a doc)
+; A .C or .HTM file without that line is an app too, and a .MD file a doc,
+; named as the file is, in lower case: one written or edited on another
+; computer.
 ;
 ; The file's name is the app's name in upper case if that is 1 to 8 of
 ; a-z 0-9 _ -. Any other name gives four characters of it (letters and digits,
@@ -31,13 +40,14 @@
 ;
 ; Every call leaves the FAT driver in the root directory.
 ;
-; Needs os/app_fs.inc (app_meta_ptr, app_src_ptr, app_fs_write, app_fs_is_builtin, AM_*, APP_*)
-; and drivers/usb_storage/fat.inc.
+; Needs os/app_fs.inc (app_meta_ptr, app_src_ptr, app_fs_write, app_fs_is_builtin, AM_*, APP_*),
+; os/doc_fs.inc and drivers/usb_storage/fat.inc.
 ; ============================================================================
 
 %define APP_E_CLASH     20              ; the file belongs to another app
 %define APP_E_LANG      21              ; not a C or web app
 %define APP_E_COMPILE   22              ; loaded, and the registry refused it (app_last_err says why)
+%define APP_STORE_DOC   4               ; where a language is asked for: a doc's file (no app language)
 %define APP_STORE_CAP   (APP_SRC_CAP+128)   ; the largest file of ours
 %define APP_STORE_PAGE  64              ; files listed at a time
 
@@ -46,6 +56,23 @@ k_as_hdr_c:     db '// llm.asm app: '
 K_AS_HDR_C_LEN  equ $-k_as_hdr_c
 k_as_hdr_web:   db '<!-- llm.asm app: '
 K_AS_HDR_WEB_LEN equ $-k_as_hdr_web
+k_as_hdr_doc:   db '<!-- llm.asm doc: '
+K_AS_HDR_DOC_LEN equ $-k_as_hdr_doc
+
+; app_store_hdr(eax = language) -> rsi = the words its first line starts with, ecx = their length
+app_store_hdr:
+    lea rsi,[k_as_hdr_c]
+    mov ecx,K_AS_HDR_C_LEN
+    cmp eax,APP_LANG_C
+    je .ret
+    lea rsi,[k_as_hdr_web]
+    mov ecx,K_AS_HDR_WEB_LEN
+    cmp eax,APP_LANG_WEB
+    je .ret
+    lea rsi,[k_as_hdr_doc]
+    mov ecx,K_AS_HDR_DOC_LEN
+.ret:
+    ret
 
 ; ----------------------------------------------------------------------------
 ; app_store_file(rsi = name, ecx = length, edx = language) -> eax = 0 and
@@ -59,6 +86,8 @@ app_store_file:
     mov r13d,ecx
     mov ebx,edx
     cmp ebx,APP_LANG_C
+    je .lang_ok
+    cmp ebx,APP_STORE_DOC
     je .lang_ok
     cmp ebx,APP_LANG_WEB
     jne .lang
@@ -174,6 +203,9 @@ app_store_file:
 .ext:
     cmp ebx,APP_LANG_WEB
     je .web
+    mov dword [rdi],'.MD'
+    cmp ebx,APP_STORE_DOC
+    je .ok
     mov dword [rdi],'.C'
     jmp .ok
 .web:
@@ -195,7 +227,7 @@ app_store_file:
 
 ; ----------------------------------------------------------------------------
 ; app_store_ext(rsi = "NAME.EXT",0) -> eax = the language of an app file,
-; 0 = not one; ecx = the length of NAME
+; APP_STORE_DOC for a doc's, 0 = neither; ecx = the length of NAME
 ; ----------------------------------------------------------------------------
 app_store_ext:
     xor ecx,ecx
@@ -211,6 +243,11 @@ app_store_ext:
     je .ret
     mov eax,APP_LANG_WEB
     cmp dword [rsi+rcx],'HTM'
+    je .ret
+    mov eax,APP_STORE_DOC
+    cmp word [rsi+rcx],'MD'
+    jne .none
+    cmp byte [rsi+rcx+2],0
     je .ret
 .none:
     xor eax,eax
@@ -233,13 +270,8 @@ app_store_parse:
     mov ebx,eax
     mov r14d,ecx                        ; length of the file's base name
     lea rdi,[app_store_buf]
-    lea rsi,[k_as_hdr_c]
-    mov ecx,K_AS_HDR_C_LEN
-    cmp ebx,APP_LANG_C
-    je .first
-    lea rsi,[k_as_hdr_web]
-    mov ecx,K_AS_HDR_WEB_LEN
-.first:
+    mov eax,ebx
+    call app_store_hdr
     cmp r13d,ecx
     jb .unnamed
     mov edx,ecx
@@ -337,15 +369,70 @@ app_store_root:
 ; ----------------------------------------------------------------------------
 app_store_save:
     push rbx
+    mov ebx,edi
+    call app_meta_ptr
+    mov rsi,rax
+    mov edx,[rax+AM_LANG]
+    mov r9d,[rax+AM_SRC_LEN]
+    test edx,edx
+    jz .none
+    push rsi
+    push rdx
+    push r9
+    mov edi,ebx
+    call app_src_ptr
+    mov r8,rax
+    pop r9
+    pop rdx
+    pop rsi
+    pop rbx
+    jmp app_store_put
+.none:
+    mov eax,FAT_E_NOTFOUND
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; app_store_save_doc(edi = slot of os/doc_fs.inc) -> eax
+; ----------------------------------------------------------------------------
+app_store_save_doc:
+    push rbx
+    mov ebx,edi
+    call doc_meta_ptr
+    mov rsi,rax
+    mov r9d,[rax+DM_LEN]
+    cmp byte [rax+DM_NAME],0
+    je .none
+    push rsi
+    push r9
+    mov edi,ebx
+    call doc_text_ptr
+    mov r8,rax
+    pop r9
+    pop rsi
+    mov edx,APP_STORE_DOC
+    pop rbx
+    jmp app_store_put
+.none:
+    mov eax,FAT_E_NOTFOUND
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; app_store_put(rsi = name and a zero, edx = language or APP_STORE_DOC,
+;               r8 = the text, r9d = its length) -> eax
+; The file of that name and kind, written or replaced.
+; ----------------------------------------------------------------------------
+app_store_put:
+    push rbx
     push r12
     push r13
     push r14
-    mov ebx,edi
-    call app_meta_ptr
-    mov r12,rax
-    mov r13d,[r12+AM_LANG]
-    test r13d,r13d
-    jz .none
+    push r15
+    mov r12,rsi
+    mov r13d,edx
+    mov r15,r8
+    mov ebx,r9d
     xor r14d,r14d                       ; length of its name
 .length:
     cmp byte [r12+r14],0
@@ -382,13 +469,8 @@ app_store_save:
     jne .clash
 .build:
     lea rdi,[app_store_buf]
-    lea rsi,[k_as_hdr_c]
-    mov ecx,K_AS_HDR_C_LEN
-    cmp r13d,APP_LANG_C
-    je .line
-    lea rsi,[k_as_hdr_web]
-    mov ecx,K_AS_HDR_WEB_LEN
-.line:
+    mov eax,r13d
+    call app_store_hdr
     rep movsb
     mov rsi,r12
     mov ecx,r14d
@@ -400,12 +482,8 @@ app_store_save:
 .line_end:
     mov byte [rdi],10
     inc rdi
-    push rdi
-    mov edi,ebx
-    call app_src_ptr
-    pop rdi
-    mov rsi,rax
-    mov ecx,[r12+AM_SRC_LEN]
+    mov rsi,r15
+    mov ecx,ebx
     rep movsb
     lea rax,[app_store_buf]
     mov rdx,rdi
@@ -416,6 +494,7 @@ app_store_save:
 .back:
     call app_store_root
 .out:
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -424,20 +503,20 @@ app_store_save:
 .clash:
     mov eax,APP_E_CLASH
     jmp .back
-.none:
-    mov eax,FAT_E_NOTFOUND
-    jmp .out
 
 ; ----------------------------------------------------------------------------
-; app_store_save_all() -> eax = apps saved, edx = apps not saved
+; app_store_save_all() -> eax = apps saved, ecx = docs saved,
+;                         edx = apps and docs not saved
 ; ----------------------------------------------------------------------------
 app_store_save_all:
     push rbx
     push r12
     push r13
+    push r14
     xor ebx,ebx
     xor r12d,r12d
     xor r13d,r13d
+    xor r14d,r14d                       ; docs saved
 .slot:
     mov edi,ebx
     call app_meta_ptr
@@ -459,8 +538,28 @@ app_store_save_all:
     inc ebx
     cmp ebx,APP_MAX_SLOTS
     jb .slot
+    xor ebx,ebx
+.doc:
+    mov edi,ebx
+    call doc_meta_ptr
+    cmp byte [rax+DM_NAME],0
+    je .doc_next
+    mov edi,ebx
+    call app_store_save_doc
+    test eax,eax
+    jz .doc_saved
+    inc r13d
+    jmp .doc_next
+.doc_saved:
+    inc r14d
+.doc_next:
+    inc ebx
+    cmp ebx,DOC_MAX_SLOTS
+    jb .doc
     mov eax,r12d
     mov edx,r13d
+    mov ecx,r14d
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -538,7 +637,57 @@ app_store_load:
     ret
 
 ; ----------------------------------------------------------------------------
-; app_store_load_all() -> eax = apps loaded, edx = app files not loaded
+; app_store_load_doc(rsi = name, ecx = length) -> eax
+; The saved doc into os/doc_fs.inc, in place of what RAM holds.
+; ----------------------------------------------------------------------------
+app_store_load_doc:
+    push r12
+    push r13
+    mov r12,rsi
+    mov r13d,ecx
+    mov edx,APP_STORE_DOC
+    call app_store_file
+    test eax,eax
+    jnz .out
+    lea rsi,[k_as_dir]
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .out
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    cmp eax,FAT_E_BIG                   ; no doc of ours is that large
+    je .none
+    test eax,eax
+    jnz .back
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    mov rsi,r12
+    mov ecx,r13d
+    call app_store_same
+    jne .none                           ; another doc's file
+    mov rdi,r12
+    mov esi,r13d
+    mov rdx,[app_store_src]
+    mov ecx,[app_store_slen]
+    call doc_fs_write
+    cmp eax,0
+    mov eax,0
+    jge .back
+.none:
+    mov eax,FAT_E_NOTFOUND
+.back:
+    call app_store_root
+.out:
+    pop r13
+    pop r12
+    ret
+
+; ----------------------------------------------------------------------------
+; app_store_load_all() -> eax = apps loaded, ecx = docs loaded,
+;                         edx = app and doc files not loaded
 ; ----------------------------------------------------------------------------
 app_store_load_all:
     push rbx
@@ -550,6 +699,7 @@ app_store_load_all:
     xor r12d,r12d                       ; loaded
     xor r13d,r13d                       ; not loaded
     xor r14d,r14d                       ; files listed so far
+    mov dword [app_store_ndocs],0
     lea rsi,[k_as_dir]
     xor edi,edi
     call fat_cd
@@ -592,11 +742,19 @@ app_store_load_all:
     mov esi,[app_store_nlen]
     mov rdx,[app_store_src]
     mov ecx,[app_store_slen]
+    cmp r8d,APP_STORE_DOC
+    je .is_doc
     xor r9d,r9d
     call app_fs_write
     cmp eax,0
     jl .failed
     inc r12d
+    jmp .next
+.is_doc:
+    call doc_fs_write
+    cmp eax,0
+    jl .failed
+    inc dword [app_store_ndocs]
     jmp .next
 .failed:
     inc r13d
@@ -611,6 +769,7 @@ app_store_load_all:
     call app_store_root
     mov eax,r12d
     mov edx,r13d
+    mov ecx,[app_store_ndocs]
     pop r15
     pop r14
     pop r13
@@ -645,9 +804,9 @@ app_store_err_text:
 .ret:
     ret
 
-k_as_e_clash:    db `another app is saved in the same file; give this app a different name`,0
+k_as_e_clash:    db `another app or doc is saved in the same file; use a different name`,0
 k_as_e_lang:     db `only C and web apps can be saved`,0
 k_as_e_compile:  db `the saved app was read but could not be installed`,0
 k_as_e_name:     db `an app with this name cannot be saved: use 1 to 31 plain ASCII characters, no < or >`,0
-k_as_e_notfound: db `no such app is saved on the boot drive`,0
+k_as_e_notfound: db `no app or doc of that name is saved on the boot drive`,0
 k_as_e_nodrive:  db `no USB boot drive with a usable file system; apps stay in RAM only`,0

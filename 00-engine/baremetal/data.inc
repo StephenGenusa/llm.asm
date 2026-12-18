@@ -112,7 +112,9 @@ k_at_v2:      db `#include <os.h>\nint n = 2;\nvoid on_draw() { clear(0x302010);
 k_at_nl:      db `\r\n`,0
 c_doctest:    db `doctest`,0
 k_dt_v1:      db `# Self Test\n\nShows n. Next: "v3" counts clicks.\n`,0
-k_dt_done:    db `DOCTEST DONE\r\n`,0
+k_dt_v2:      db `changed in RAM`,0
+k_dt_saved:   db `DOCTEST SAVED\r\n`,0
+k_dt_loaded:  db `DOCTEST LOADED\r\n`,0
 k_at_saved:   db `APPTEST SAVED\r\n`,0
 k_at_loaded:  db `APPTEST LOADED\r\n`,0
 k_ft_dir:     db `LLMTEST`,0

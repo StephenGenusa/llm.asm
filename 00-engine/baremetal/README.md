@@ -117,9 +117,9 @@ The model can write Markdown down and read it back (`os/doc_fs.inc`): what an ap
 | Tools | `doc_write(name, text)` writes or replaces a doc. `doc_read(name)` returns it. `app_list()` answers `{"apps":[...],"docs":["name",...]}`. |
 | Names | 1 to 31 printable ASCII characters without `<`, `>`, `"` and `\`. A doc with the name of an app is that app's notes; a doc needs no app. |
 | Limits | 16 docs, 8191 bytes each. A doc cannot be removed, only written again. A refused write (no text, too long, bad name, a 17th doc) changes nothing. |
-| Lifetime | RAM: gone at power off, and at `/reset`, like apps that are not saved. |
+| Lifetime | RAM, until they are saved: `/save` and `app_save` write them to the drive with the apps, and they are loaded at the next start (Saved apps, below). On an image without the drive they are gone at power off. |
 
-Tests: `make doc-fs-test` runs the registry in a Linux process. `make app-save-test` also runs the test-only shell command `doctest` in QEMU, which calls the two tools and `app_list` as the model would and checks their answers.
+Tests: `make doc-fs-test` runs the registry in a Linux process. `make app-store-test` saves and loads docs over the real FAT driver, with mtools and `fsck.fat` reading what was saved. `make app-save-test` runs the test-only shell command `doctest` in QEMU over two boots: the tools are called as the model would, the doc is saved with its app, read from the image with mtools, and must be back at the next boot together with a `.MD` file written from the host.
 
 ### Saved apps
 
@@ -127,11 +127,12 @@ Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the `LLM_AS
 
 | | |
 |---|---|
-| Saving | The chat command `/save` saves every app. The model has the tool `app_save(name)` (without a name: every app). Nothing is saved by itself. The built-in `sysmon` is left out of "every app" while it is unchanged, so a copy on the drive cannot hide a newer release's version. |
-| Loading | Every start of the agent screen, and `/reset`, loads all saved apps after the built-in one; a saved app replaces a built-in one of the same name. The tool `app_load(name)` brings the saved version of one app back over what RAM holds. |
+| Saving | The chat command `/save` saves every app and every doc. The model has the tool `app_save(name)`, which saves the app of that name and the doc of that name, whichever exist (without a name: every app and doc). Nothing is saved by itself. The built-in `sysmon` is left out of "every app" while it is unchanged, so a copy on the drive cannot hide a newer release's version. |
+| Loading | Every start of the agent screen, and `/reset`, loads all saved apps and docs after the built-in app; a saved app replaces a built-in one of the same name. The tool `app_load(name)` brings the saved version of one app, and of its doc, back over what RAM holds. |
 | What a file is | The app's source, under one line with its name: `// llm.asm app: <name>` in `NAME.C`, `<!-- llm.asm app: <name> -->` in `NAME.HTM`. No compiled code is stored: C apps are compiled again when loaded, so every saved app can be read and changed, here or on another computer. A `.C` or `.HTM` file without that line is an app too, named as the file is, so an app can be written on a PC and copied to `/LLMASM`. One that does not compile is loaded with its error, for the model to read and repair. |
+| Docs | A doc (The model's notes, above) is its text under one line, `<!-- llm.asm doc: <name> -->`, in `NAME.MD`: `SNAKE.MD` beside `SNAKE.C`. A `.MD` file without that line is a doc too, named as the file is, so notes can be written on another computer. A `.MD` file that is empty, or holds more than 8191 bytes of text, is not loaded. |
 | File names | The app's name in upper case when it is 1 to 8 of `a-z 0-9 _ -`; otherwise four characters of it and four hex digits of a hash of it (`Self Test` is `SELF0416.C`). A file that names another app is never overwritten: the save is refused and says to pick another name. |
-| Limits | Names of 1 to 31 printable ASCII characters without `<` and `>`. C and web apps. At most 16 apps, as in RAM. The same drive limits as above: the stick must be on the keyboard's USB controller, and writing a new image to the stick erases the saved apps with the rest of the EFI partition. |
+| Limits | Names of 1 to 31 printable ASCII characters without `<` and `>`. C and web apps. At most 16 apps, as in RAM. The same drive limits as above: the stick must be on the keyboard's USB controller, and writing a new image to the stick erases the saved apps and docs with the rest of the drive. |
 
 Tests: `make app-store-test` runs it in a Linux process over the real FAT driver and volumes from `mkfs.fat`, with a stand-in for the app registry; mtools and `fsck.fat` read what it saved, and it loads files they put there. `make app-save-test USB_IMG=...` boots a USB image three times in QEMU and runs the shell command `apptest` (test builds only), which starts the registry as the agent screen does and calls the agent's own tools: write and save; found at the next boot and `app_load`; edited from the host and loaded again. Not yet run on real hardware, and `/save` itself has no automatic test (it calls the same routine as `app_save` without a name).
 
