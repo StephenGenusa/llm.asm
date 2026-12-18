@@ -597,16 +597,26 @@ net_arp_rx:
     jne .ret
     cmp byte [rdi+5],4
     jne .ret
+    ; Only accept valid ARP opcodes: Request (1) or Reply (2)
+    movzx eax,word [rdi+6]
+    cmp ax,0x0100
+    je .op_ok
+    cmp ax,0x0200
+    jne .ret
+.op_ok:
 
     push rbx
     mov rbx,rdi
+    ; Ignore spoofed sender claiming our own IP
+    mov eax,[net_ip]
+    test eax,eax
+    jz .refresh
+    cmp eax,[rbx+14]
+    je .done
     ; RFC 826 reception: a sender already in the table gets its MAC
     ; refreshed; a new sender is added only when the packet targets us.
     ; Learning every ARP on the LAN churned the 16 entries in seconds and
     ; evicted quiet clients.
-    mov eax,[net_ip]
-    test eax,eax
-    jz .refresh
     cmp eax,[rbx+24]
     jne .refresh
     mov edi,[rbx+14]                    ; for us: update or insert

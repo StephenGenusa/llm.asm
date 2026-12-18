@@ -29,7 +29,7 @@ dhcp_offered_ip:    resd 1
 dhcp_server_ip:     resd 1
 dhcp_offered_mask:  resd 1
 dhcp_offered_gw:    resd 1
-resd 1
+net_tcp_isn_state:  resd 1
 net_pm_ticks:       resq 1
 net_tsc_base:       resq 1
 net_tsc_per_ms:     resq 1

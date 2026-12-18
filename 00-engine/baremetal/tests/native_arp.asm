@@ -126,6 +126,73 @@ _start:
     cmp dword [icmp_seen],0
     require je
 
+    ; M3: broadcast UDP packet must NOT insert sender into ARP table
+    call arp_clear
+    mov byte [pkt+23],17                ; UDP
+    mov dword [pkt+26],PEER_IP          ; src = peer
+    mov dword [pkt+30],0xffffffff       ; dst = 255.255.255.255 (broadcast)
+    call rx_pkt
+    call peer_lookup
+    test eax,eax
+    require jz
+
+    ; M3: broadcast UDP packet with off-subnet src must NOT overwrite known GW MAC
+    call arp_clear
+    mov dword [net_arp_table+0],GW_IP
+    mov dword [net_arp_table+4],0x44332211
+    mov word [net_arp_table+8],0x6655
+    mov word [net_arp_table+10],1
+    mov byte [pkt+23],17                ; UDP
+    mov dword [pkt+26],0x08080808       ; off-subnet src (8.8.8.8)
+    mov dword [pkt+30],0xffffffff       ; broadcast dst
+    call rx_pkt
+    mov edi,GW_IP
+    lea rsi,[mac_out]
+    call net_arp_lookup
+    test eax,eax
+    require jnz
+    cmp dword [mac_out],0x44332211
+    require je
+    cmp word [mac_out+4],0x6655
+    require je
+
+    ; M3: unicast IPv4 with off-subnet src must NOT overwrite an already-known GW MAC
+    mov byte [pkt+23],6                 ; TCP
+    mov dword [pkt+26],0x08080808       ; off-subnet src
+    mov dword [pkt+30],OUR_IP           ; unicast dst
+    call rx_pkt
+    mov edi,GW_IP
+    lea rsi,[mac_out]
+    call net_arp_lookup
+    test eax,eax
+    require jnz
+    cmp dword [mac_out],0x44332211
+    require je
+    cmp word [mac_out+4],0x6655
+    require je
+
+    ; M3: ARP packet with bogus OPER (3) must NOT learn into ARP table
+    call arp_clear
+    mov word [arp+6],0x0300             ; invalid OPER = 3 (BE)
+    mov dword [arp+14],PEER_IP
+    mov dword [arp+24],OUR_IP
+    call rx_arp
+    call peer_lookup
+    test eax,eax
+    require jz
+
+    ; M3: ARP packet claiming our own IP (SPA == OUR_IP) must NOT learn into ARP table
+    call arp_clear
+    mov word [arp+6],0x0100             ; request
+    mov dword [arp+14],OUR_IP           ; spoofed SPA == our IP
+    mov dword [arp+24],OUR_IP
+    call rx_arp
+    mov edi,OUR_IP
+    lea rsi,[mac_out]
+    call net_arp_lookup
+    test eax,eax
+    require jz
+
     xor edi,edi
     mov eax,60
     syscall

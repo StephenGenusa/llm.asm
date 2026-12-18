@@ -208,12 +208,15 @@ tcp_alloc_conn:
     push r13
     push r14
 
-    ; Tier 1: any CLOSED slot
+    ; Tier 1: any CLOSED slot (not pinned by an active HTTP callback)
     lea rax,[net_tcp_conns]
     mov ecx,TCP_MAX_CONNS
 .lp1:
     cmp byte [rax+TCB_STATE],TCP_CLOSED
-    je .ret_ok
+    jne .nxt1
+    test byte [rax+TCB_FLAGS],TCB_F_IN_HTTP
+    jz .ret_ok
+.nxt1:
     add rax,TCP_TCB_SIZE
     dec ecx
     jnz .lp1
@@ -227,6 +230,8 @@ tcp_alloc_conn:
     xor r13,r13                         ; best ptr
     xor r14d,r14d                       ; best age
 .lp2:
+    test byte [rbx+TCB_FLAGS],TCB_F_IN_HTTP
+    jnz .nxt2
     cmp byte [rbx+TCB_STATE],TCP_CLOSE_WAIT
     jb .nxt2
     mov eax,r12d
@@ -256,6 +261,8 @@ tcp_alloc_conn:
     xor r13,r13
     xor r14d,r14d
 .lp3:
+    test byte [rbx+TCB_FLAGS],TCB_F_IN_HTTP
+    jnz .nxt3
     cmp byte [rbx+TCB_STATE],TCP_ESTABLISHED
     jne .nxt3
     cmp dword [rbx+TCB_RX_LEN],0
@@ -293,6 +300,8 @@ tcp_alloc_conn:
     xor r13,r13
     xor r14d,r14d
 .lp4:
+    test byte [rbx+TCB_FLAGS],TCB_F_IN_HTTP
+    jnz .nxt4
     cmp byte [rbx+TCB_STATE],TCP_SYN_RCVD
     jne .nxt4
     mov eax,r12d
@@ -328,13 +337,70 @@ tcp_alloc_conn:
 
 ; ----------------------------------------------------------------------------
 ; tcp_close_slot(rdi=tcb)
+; Preserves TCB_F_IN_HTTP so an active HTTP callback slot is never reallocated
+; underneath http_try_handle before net_tcp_dispatch_http clears the pin.
 ; ----------------------------------------------------------------------------
 tcp_close_slot:
     mov byte [rdi+TCB_STATE],TCP_CLOSED
-    mov byte [rdi+TCB_FLAGS],0
+    and byte [rdi+TCB_FLAGS],TCB_F_IN_HTTP
     mov dword [rdi+TCB_RX_LEN],0
     mov dword [rdi+TCB_TX_UNACKED],0
     mov dword [rdi+TCB_RTX_CNT],0
+    ret
+
+; ----------------------------------------------------------------------------
+; tcp_gen_isn(edi=rip_nbo, esi=rport_hbo, edx=now_ms) -> eax = mixed 32-bit ISN
+; Mixes hardware RDRAND (when supported), full 64-bit RDTSC, per-boot state,
+; now_ms, and peer 2-tuple through MurmurHash3 fmix32 avalanche.
+; ----------------------------------------------------------------------------
+tcp_gen_isn:
+    push rbx
+    push r8
+    push r9
+    mov r8d,edi                         ; rip
+    mov r9d,esi                         ; rport
+    shl r9d,16
+    xor r9d,edx                         ; mix rport and now_ms
+    xor r9d,r8d                         ; mix rip
+    rdtsc
+    xor eax,edx                         ; mix both halves of TSC
+    xor r9d,eax
+    add dword [net_tcp_isn_state],0x9e3779b9
+    xor r9d,[net_tcp_isn_state]
+
+    ; Mix hardware RDRAND if CPUID leaf 1 ECX bit 30 is set
+    mov eax,1
+    cpuid
+    bt ecx,30
+    jnc .mix
+    mov ecx,10
+.rdrand_lp:
+    rdrand eax
+    jc .got_rand
+    pause
+    dec ecx
+    jnz .rdrand_lp
+    jmp .mix
+.got_rand:
+    xor r9d,eax
+.mix:
+    mov eax,r9d
+    xor eax,0x51a7e001
+    mov ecx,eax
+    shr ecx,16
+    xor eax,ecx
+    imul eax,eax,0x85ebca6b
+    mov ecx,eax
+    shr ecx,13
+    xor eax,ecx
+    imul eax,eax,0xc2b2ae35
+    mov ecx,eax
+    shr ecx,16
+    xor eax,ecx
+    xor [net_tcp_isn_state],eax
+    pop r9
+    pop r8
+    pop rbx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -449,11 +515,28 @@ net_tcp_rx:
     call tcp_find_conn
     mov rbx,rax
 
-    ; Handle incoming RST
+    ; Handle incoming RST (RFC 5961 §3.2: sequence validation)
     test dword [rsp+16],TCP_RST
     jz .not_rst
     test rbx,rbx
     jz .done
+    mov eax,[rsp+8]                     ; incoming seq
+    sub eax,[rbx+TCB_RCV_NXT]           ; delta = seq - rcv_nxt
+    jz .rst_exact
+    ; Non-exact seq: if within receive window, send challenge ACK; else drop
+    push rax
+    mov rdi,rbx
+    call tcp_tcb_wnd
+    mov ecx,eax
+    pop rax
+    cmp eax,ecx                         ; unsigned: 0 < delta < rcv_wnd
+    jae .done
+    mov rdi,rbx
+    mov esi,TCP_ACK
+    mov edx,[rbx+TCB_SND_NXT]
+    call tcp_send_ctrl
+    jmp .done
+.rst_exact:
     mov rdi,rbx
     call tcp_close_slot
     jmp .done
@@ -469,17 +552,21 @@ net_tcp_rx:
     test rbx,rbx
     jz .new_syn
     cmp byte [rbx+TCB_STATE],TCP_SYN_RCVD
-    jne .reset_reuse
+    jne .syn_challenge
     mov rdi,rbx
     mov esi,(TCP_SYN | TCP_ACK)
     mov edx,[rbx+TCB_SND_UNA]
     call tcp_send_ctrl
     jmp .done
-.reset_reuse:
-    ; Peer reused tuple for a brand-new connection
+.syn_challenge:
+    ; RFC 5961 §4.2: never clobber an active/closing TCB on incoming SYN;
+    ; send a challenge ACK so a genuinely rebooted peer replies with an
+    ; exact-sequence RST while active connections stay protected.
     mov rdi,rbx
-    call tcp_close_slot
-    jmp .init_syn
+    mov esi,TCP_ACK
+    mov edx,[rbx+TCB_SND_NXT]
+    call tcp_send_ctrl
+    jmp .done
 .new_syn:
     call tcp_alloc_conn
     test rax,rax
@@ -488,12 +575,10 @@ net_tcp_rx:
 .init_syn:
     call net_now_ms
     mov r8d,eax                         ; now_ms
-    rdtsc
-    xor eax,r8d
-    mov ecx,[rsp+4]
-    shl ecx,16
-    xor eax,ecx
-    xor eax,0x51a7e001                  ; unique ISN
+    mov edi,[rsp+0]                     ; src_ip
+    mov esi,[rsp+4]                     ; src_port
+    mov edx,r8d                         ; now_ms
+    call tcp_gen_isn                    ; eax = hardened ISN
 
     mov byte [rbx+TCB_STATE],TCP_SYN_RCVD
     mov byte [rbx+TCB_FLAGS],0
@@ -545,11 +630,6 @@ net_tcp_rx:
     jmp .done
 
 .have_tcb:
-    call net_now_ms
-    mov [rbx+TCB_LAST_MS],eax
-    mov ecx,[rsp+20]
-    mov [rbx+TCB_SND_WND],ecx
-
     ; Must have ACK flag for established/handshake states
     test dword [rsp+16],TCP_ACK
     jz .done
@@ -562,6 +642,10 @@ net_tcp_rx:
     jne .done
     mov [rbx+TCB_SND_UNA],eax
     mov byte [rbx+TCB_STATE],TCP_ESTABLISHED
+    call net_now_ms
+    mov [rbx+TCB_LAST_MS],eax
+    mov ecx,[rsp+20]
+    mov [rbx+TCB_SND_WND],ecx
     jmp .chk_rx_data
 
 .chk_ack_data:
@@ -570,16 +654,23 @@ net_tcp_rx:
     ; dropped. Taking it would free unacked bytes the peer never received.
     ; Sequence numbers wrap: test the sign of the 32-bit delta, not the
     ; flags of the subtraction (jg/jle would compare signed operands).
-    mov eax,[rsp+12]
-    sub eax,[rbx+TCB_SND_NXT]
+    mov eax,[rsp+12]                    ; incoming ack
+    sub eax,[rbx+TCB_SND_NXT]           ; wrapped 32-bit delta
     test eax,eax
-    jg .send_dup_ack
+    jg .send_dup_ack                    ; unsent bytes ACKed -> send ACK & drop
+
+    call net_now_ms
+    mov [rbx+TCB_LAST_MS],eax
 
     ; --- 2. Advance snd_una & slide TX retransmit window ---
     mov eax,[rsp+12]                    ; incoming ack
-    sub eax,[rbx+TCB_SND_UNA]           ; acked_bytes (signed 32-bit delta)
+    sub eax,[rbx+TCB_SND_UNA]           ; wrapped 32-bit delta
     test eax,eax
-    jle .chk_fin_ack
+    jl .chk_fin_ack                     ; stale/old ACK: do not touch window/TX
+    mov ecx,[rsp+20]
+    mov [rbx+TCB_SND_WND],ecx
+    test eax,eax
+    jz .chk_fin_ack
 
     mov ecx,[rbx+TCB_TX_UNACKED]
     test ecx,ecx
@@ -950,6 +1041,8 @@ net_tcp_tick:
     call tcp_retransmit_head
 
 .chk_to:
+    test byte [rbx+TCB_FLAGS],TCB_F_IN_HTTP
+    jnz .nxt
     mov ecx,r12d
     sub ecx,[rbx+TCB_LAST_MS]
     movzx eax,byte [rbx+TCB_STATE]
@@ -1016,8 +1109,10 @@ net_tcp_dispatch_http:
     jnz .nxt
     cmp dword [rbx+TCB_RX_LEN],0
     je .nxt
+    or byte [rbx+TCB_FLAGS],TCB_F_IN_HTTP
     mov rdi,rbx
     call http_try_handle
+    and byte [rbx+TCB_FLAGS],~TCB_F_IN_HTTP
     ; If this slot was handled & closed, break so caller gets a turn
     test eax,eax
     jnz .done

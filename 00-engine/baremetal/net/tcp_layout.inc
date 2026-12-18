@@ -25,6 +25,7 @@
 %define TCB_F_HTTP_DONE     0x01
 %define TCB_F_FIN_SENT      0x02
 %define TCB_F_CONT_SENT     0x04
+%define TCB_F_IN_HTTP       0x08        ; pinned while http_try_handle holds this slot
 
 ; TCB struct layout (64 bytes per slot):
 %define TCB_STATE           0           ; db

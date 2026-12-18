@@ -163,11 +163,16 @@ net_ipv4_rx:
     jne .done
 
 .addr_ok:
-    ; Learn sender MAC into ARP cache (local subnet -> src_ip, else -> gateway)
+    ; Learn sender MAC into ARP cache only for unicast packets addressed to us
+    ; (never let broadcast UDP churn/poison the 16-entry ARP table).
+    test r8d,r8d
+    jz .dispatch
     mov eax,[net_ip]
     test eax,eax
     jz .dispatch
     mov edi,[r13+12]                    ; src_ip
+    cmp edi,eax                         ; ignore martian self-spoofed src_ip
+    je .dispatch
     xor eax,edi
     test eax,[net_mask]
     jnz .learn_gw
@@ -175,9 +180,17 @@ net_ipv4_rx:
     call net_arp_update
     jmp .dispatch
 .learn_gw:
+    ; Only seed an unknown gateway entry; never let an arbitrary off-subnet
+    ; packet overwrite an already-known gateway MAC.
     mov edi,[net_gw]
     test edi,edi
     jz .dispatch
+    sub rsp,8
+    mov rsi,rsp
+    call net_arp_lookup
+    add rsp,8
+    test eax,eax
+    jnz .dispatch
     lea rsi,[r12+6]
     call net_arp_update
 
