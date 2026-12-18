@@ -140,6 +140,19 @@ Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the `LLM_AS
 
 Tests: `make app-store-test` runs it in a Linux process over the real FAT driver and volumes from `mkfs.fat`, with a stand-in for the app registry; mtools and `fsck.fat` read what it saved, and it loads files they put there. `make app-save-test USB_IMG=...` boots a USB image three times in QEMU and runs the shell command `apptest` (test builds only), which starts the registry as the agent screen does and calls the agent's own tools: write and save; found at the next boot and `app_load`; edited from the host and loaded again. Not yet run on real hardware, and `/save` itself has no automatic test (it calls the same routine as `app_save` without a name).
 
+### Context compaction
+
+On the Qwen EFI image, `os/compaction.inc` compacts the live conversation before the VRAM-bounded context window (`2K`–`64K`) overflows, instead of silently resetting to empty state. Because Qwen3.5/3.6/4 combine Gated DeltaNet recurrent layers with full-attention KV layers, compaction generates a structured summary inside the live window (`no_think=1`, tools disabled, temperature `0.2`), calls `llm_hal_reset`, and re-prefills the system prompt, a deterministic RAM-FS anchor (`Apps in RAM` / `Docs in RAM` rebuilt from `app_fs` and `doc_fs` when `/tools` is ON; omitted in pure-chat mode when `/tools` is OFF), the `<compacted-summary>` block, and (when `max_seq >= 4096` and total tokens stay within 60% of `max_seq`) the last user/assistant exchange verbatim.
+
+| | |
+|---|---|
+| Manual | `/compact` compacts on demand; `/compact <focus>` steers what the summary preserves (e.g. `/compact keep the snake collision math`). |
+| Automatic | On by default (`/compact auto on|off` toggles, `/compact auto` shows state). Triggers before a turn at `min(80% of max_seq, max_seq - 1536)` (floored at `max_seq / 2`, so `2048`-token windows trigger at `1024` rather than resetting every turn). |
+| Top bar | `CTX pos/maxK` turns amber at ≥ 75% and red at ≥ 90%. |
+| Fallbacks | If remaining headroom is too tight, the model returns empty text, or `Esc` cancels compaction, the OS falls back to resetting with the deterministic app/doc anchor and last-turn tail and reports `[compacted (state only): ...]`. |
+
+Tests: `make compaction-test` (`tests/native_compaction.asm`, `tests/test_compaction.py`) runs `os/compaction.inc`, `os/chat_families.inc`, `os/doc_fs.inc`, and `hal/llm_ops.inc` in a Linux process against a mock HAL engine (15 cases covering thresholds across `2K..64K`, budget math, `/compact` parsing, deterministic anchors, tail clamping/rollback, `Esc`/empty/no-headroom fallbacks, repeated compaction, and guard bands).
+
 ## Historical M0 firmware tests
 
 M0 boots a hand-built AMD64 PE32+ EFI application, loads the Qwen3 ASML v2 model and the GA10x R610 ELF from the boot volume, exits firmware boot services and accepts commands over COM1. Both the El Torito DVD and GPT USB images passed on Q35/KVM with OVMF, 4 GiB of guest RAM and standard VGA. The guest and native test executable run the same NASM firmware-data and page-table code.

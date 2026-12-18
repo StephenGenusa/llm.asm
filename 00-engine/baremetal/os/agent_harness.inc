@@ -2387,8 +2387,18 @@ agent_apply_temp:
 
 agent_tui_out_cb:
     ; rdi=bytes, esi=len, rdx=ctx -> eax=1
+    push rdi
+    push rsi
     mov esi,esi
     call wm_chat_putn
+    pop rsi
+    pop rdi
+    cmp byte [ag_in_think],0
+    jne .done
+    cmp byte [ag_tc_state],0
+    jne .done
+    call compact_tail_append_asst
+.done:
     mov eax,1
     ret
 
@@ -2897,37 +2907,19 @@ agent_run_steps:
 ; Section 4: Local TUI Turn + Remote LAN HTTP OpenAI Endpoint
 ; ============================================================================
 
-; agent_run_tui_turn(rdi=prompt_zstr, esi=max_toks, edx=tools_en)
-agent_run_tui_turn:
+; agent_emit_sys_prompt(rdi=out_ids, rsi=rem_cap, edx=tools_en) -> rax=tokens_written
+; Shared by agent_run_tui_turn and os/compaction.inc (compact_run).
+agent_emit_sys_prompt:
     push rbx
     push r12
     push r13
     push r14
-    push r15
-    mov r12,rdi                         ; prompt_zstr
-    mov r13d,esi                        ; max_toks
-    mov r14d,edx                        ; tools_en
-
-    ; Auto-reset KV if within 2048 tokens of max_seq
-    mov rax,[q35_hud_metrics+HM_CTX_POS]
-    add rax,2048
-    cmp rax,[q35_hud_metrics+HM_CTX_MAX]
-    jb .ctx_ok
-    call llm_hal_reset
-    mov byte [agent_kv_started],0
-    mov byte [agent_need_im_end],0
-.ctx_ok:
-    lea rbx,[agent_tok_ids]             ; cur out_ids
-    mov r15,AGENT_TOK_CAP               ; rem cap
-
-    ; If fresh KV -> emit System Prompt with native Qwen4 Reasoning effort line (+ OS tools when tools_en == 1)!
-    cmp byte [agent_kv_started],0
-    jne .cont_kv
-    mov byte [agent_kv_started],1
-    mov byte [agent_need_im_end],0
+    mov r12,rdi                         ; out_ids
+    mov r13,rsi                         ; rem_cap
+    mov ebx,edx                         ; tools_en
     ; Build system prompt in agent_tool_resp scratch buffer (16 KiB)
     lea rdi,[agent_tool_resp]
-    lea r10,[rdi+AGENT_RESP_CAP-4]
+    lea r14,[rdi+AGENT_RESP_CAP-4]
     lea rsi,[k_q4_eff_off]
     movzx eax,byte [agent_effort]
     cmp al,1
@@ -2944,17 +2936,11 @@ agent_run_tui_turn:
     jne .sp_put_e
     lea rsi,[k_q4_eff_xhigh]
 .sp_put_e:
-    push r14
-    mov r14,r10
     call http_buf_puts
-    pop r14
-    test r14d,r14d
+    test ebx,ebx
     jz .sp_emit
-    push r14
-    mov r14,r10
     lea rsi,[k_agent_sys_prompt]
     call http_buf_puts
-    pop r14
 .sp_emit:
     mov byte [rdi],0
     lea rdx,[agent_tool_resp]
@@ -2962,9 +2948,112 @@ agent_run_tui_turn:
     sub rcx,rdx
     mov rdi,[agent_fam_ptr]
     mov esi,CHAT_ROLE_SYSTEM
-    mov r8,rbx
-    mov r9,r15
+    mov r8,r12
+    mov r9,r13
     call chat_fam_emit_turn
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; agent_print_compact_status(edi=mode(1=summary,2=fallback), esi=is_auto)
+agent_print_compact_status:
+    push rbx
+    push r12
+    mov ebx,edi
+    mov r12d,esi
+    mov edi,CTAG_AMBER
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_fb]
+    cmp ebx,2
+    je .hdr
+    lea rdi,[k_os_cmp_done]
+    test r12d,r12d
+    jz .hdr
+    lea rdi,[k_os_cmp_auto]
+.hdr:
+    call wm_chat_puts
+    mov rdi,[compact_before_pos]
+    call wm_chat_print_u64
+    lea rdi,[k_os_cmp_arrow]
+    call wm_chat_puts
+    mov rdi,[compact_after_pos]
+    call wm_chat_print_u64
+    lea rdi,[k_os_slash]
+    call wm_chat_puts
+    mov rdi,[q35_hud_metrics+HM_CTX_MAX]
+    call wm_chat_print_u64
+    lea rdi,[k_os_cmp_tok]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    pop r12
+    pop rbx
+    ret
+
+; agent_run_tui_turn(rdi=prompt_zstr, esi=max_toks, edx=tools_en)
+agent_run_tui_turn:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; prompt_zstr
+    mov r13d,esi                        ; max_toks
+    mov r14d,edx                        ; tools_en
+
+    ; Auto-compact before context overflows (replaces silent amnesia wipe)
+    mov rdi,[q35_hud_metrics+HM_CTX_POS]
+    mov rsi,[q35_hud_metrics+HM_CTX_MAX]
+    call compact_should_auto
+    test eax,eax
+    jz .chk_hard_cap
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_start]
+    call wm_chat_puts
+    xor edi,edi
+    mov esi,r14d
+    call compact_run
+    test eax,eax
+    jz .ctx_ok
+    mov edi,eax
+    mov esi,1
+    call agent_print_compact_status
+    jmp .ctx_ok
+.chk_hard_cap:
+    ; Hard safety ceiling when auto-compact is OFF: reset visibly rather than crash/hang
+    mov rcx,[q35_hud_metrics+HM_CTX_MAX]
+    test rcx,rcx
+    jz .ctx_ok
+    mov rax,[q35_hud_metrics+HM_CTX_POS]
+    add rax,256
+    cmp rax,rcx
+    jb .ctx_ok
+    mov edi,CTAG_AMBER
+    call wm_chat_set_tag
+    lea rdi,[k_os_ctx_full]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    call llm_hal_reset
+    call compact_clear_tail
+    mov byte [agent_kv_started],0
+    mov byte [agent_need_im_end],0
+.ctx_ok:
+    lea rbx,[agent_tok_ids]             ; cur out_ids
+    mov r15,AGENT_TOK_CAP               ; rem cap
+
+    ; If fresh KV -> emit System Prompt with native Qwen4 Reasoning effort line (+ OS tools when tools_en == 1)!
+    cmp byte [agent_kv_started],0
+    jne .cont_kv
+    mov byte [agent_kv_started],1
+    mov byte [agent_need_im_end],0
+    mov rdi,rbx
+    mov rsi,r15
+    mov edx,r14d
+    call agent_emit_sys_prompt
     sub r15,rax
     shl rax,2
     add rbx,rax
@@ -3028,6 +3117,8 @@ agent_run_tui_turn:
     call wm_chat_set_tag
 
     ; Run prefill + decode + multi-step tool loop!
+    mov rdi,r12
+    call compact_tail_begin_turn
     mov rdi,rbx
     mov esi,r13d
     lea rdx,[agent_tui_out_cb]
@@ -3035,6 +3126,7 @@ agent_run_tui_turn:
     mov r8d,r14d
     xor r9d,r9d                         ; is_http = 0
     call agent_run_steps
+    call compact_tail_finish_turn
 
     call wm_chat_nl
     ; Print compact amber stats: [XX tok | XXX.X tok/s | ctx=YYY/65536]
@@ -3100,6 +3192,7 @@ agent_http_generate:
 
     ; Fresh KV state for stateless HTTP request; mark TUI KV reset needed next turn
     call llm_hal_reset
+    call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
 
@@ -3238,6 +3331,7 @@ os_main_run:
     mov byte [agent_http_tools],0
     mov dword [agent_temp_milli],600    ; sampling temperature 0.6 (/temp)
     call agent_apply_temp
+    call compact_init
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
 
@@ -3288,6 +3382,7 @@ os_main_run:
     xor edx,edx                         ; tools_en = 0 for fast boot smoke test
     call agent_run_tui_turn
     call llm_hal_reset
+    call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     mov byte [agent_effort],1
@@ -3321,6 +3416,7 @@ os_main_run:
     jz .chk_clear
     ; Full factory reset: KV, theme, all RAM-FS apps & Web UI, effort/tools, HUD, chat!
     call llm_hal_reset
+    call compact_init
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     mov byte [agent_effort],1
@@ -3352,11 +3448,90 @@ os_main_run:
     lea rsi,[k_os_c_clear]
     call tc_streq
     test eax,eax
-    jz .chk_think
+    jz .chk_compact
     call llm_hal_reset
+    call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     call wm_clear_chat
+    jmp .os_lp
+
+.chk_compact:
+    lea rdi,[agent_input_buf]
+    call compact_parse_cmd
+    test eax,eax
+    jz .chk_think
+    cmp eax,2
+    je .cmp_auto_show
+    cmp eax,3
+    je .cmp_auto_on
+    cmp eax,4
+    je .cmp_auto_off
+    cmp eax,5
+    je .cmp_auto_usage
+    ; action == 1: manual /compact [optional focus]
+    push rdx
+    push rcx
+    cmp byte [agent_kv_started],0
+    je .cmp_none_pop
+    cmp qword [q35_hud_metrics+HM_CTX_POS],0
+    je .cmp_none_pop
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_start]
+    call wm_chat_puts
+    pop rcx
+    pop rdx
+    xor edi,edi
+    test rdx,rdx
+    jz .cmp_go
+    test ecx,ecx
+    jz .cmp_go
+    mov byte [rdx+rcx],0                ; safe: inside agent_input_buf
+    mov rdi,rdx
+.cmp_go:
+    movzx esi,byte [agent_tools_on]
+    call compact_run
+    test eax,eax
+    jz .cmp_none
+    mov edi,eax
+    xor esi,esi                         ; manual
+    call agent_print_compact_status
+    jmp .os_lp
+.cmp_none_pop:
+    add rsp,16
+.cmp_none:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_none]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+.cmp_auto_on:
+    mov byte [compact_auto_en],1
+    jmp .cmp_auto_show
+.cmp_auto_off:
+    mov byte [compact_auto_en],0
+.cmp_auto_show:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_a_on]
+    cmp byte [compact_auto_en],0
+    jne .cmp_ap
+    lea rdi,[k_os_cmp_a_off]
+.cmp_ap:
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+.cmp_auto_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_a_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
     jmp .os_lp
 
 .chk_think:
@@ -3489,6 +3664,7 @@ os_main_run:
     jz .chk_apps
     xor byte [agent_tools_on],1
     call llm_hal_reset
+    call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     xor edi,edi

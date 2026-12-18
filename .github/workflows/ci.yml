@@ -198,6 +198,9 @@ jobs:
       - name: Test the model's Markdown notes
         working-directory: 00-engine/baremetal
         run: make doc-fs-test
+      - name: Test bare-metal context compaction
+        working-directory: 00-engine/baremetal
+        run: make compaction-test
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test

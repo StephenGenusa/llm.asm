@@ -519,4 +519,6 @@ reserve_align 4096
 ag_arg_find:        resb 4096
 reserve_align 4096
 ag_tmp_val:         resb 16384
+reserve_align 64
+%include "os/compaction_state.inc"
 %endif

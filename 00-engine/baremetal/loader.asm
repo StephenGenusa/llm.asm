@@ -658,6 +658,7 @@ check_model:
 %endif
 %include "os/wm_split.inc"
 %include "os/agent_harness.inc"
+%include "os/compaction.inc"
 %include "drivers/nvidia_ga10x/ga10x_qwen35.inc"
 %else
 %include "drivers/nvidia_ga10x/ga10x_m3.inc"
