@@ -207,6 +207,9 @@ jobs:
       - name: Test bare-metal system-prompt prefix snapshot
         working-directory: 00-engine/baremetal
         run: make bm-prefix-test
+      - name: Test bare-metal theme color parser
+        working-directory: 00-engine/baremetal
+        run: make theme-test
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test

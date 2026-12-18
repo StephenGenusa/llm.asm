@@ -27,7 +27,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test theme-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -474,6 +474,13 @@ build/librtc_test.so: tests/native_rtc.asm drivers/usb_storage/rtc.inc drivers/u
 build/libbm_prefix_test.so: tests/native_bm_prefix.asm qwen35/bm_prefix.inc | build
 	nasm -Werror -f elf64 $< -o build/native_bm_prefix.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_bm_prefix.o
+
+build/libtheme_test.so: tests/native_theme.asm os/theme.inc os/os_data.inc | build
+	nasm -Werror -f elf64 $< -o build/native_theme.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_theme.o
+
+theme-test: build/libtheme_test.so tests/test_theme.py
+	python3 tests/test_theme.py build/libtheme_test.so
 
 bm-prefix-test: build/libbm_prefix_test.so tests/test_bm_prefix.py
 	python3 tests/test_bm_prefix.py build/libbm_prefix_test.so

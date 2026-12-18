@@ -227,6 +227,7 @@ os_theme_parse_color:
     push rbx
     push r12
     push r13
+    push r14
     mov rbx,rdi
     mov r12d,esi
 
@@ -250,7 +251,7 @@ os_theme_parse_color:
 
 .chk_pre:
     mov r13,rbx                         ; save trimmed start
-    mov ecx,r12d                        ; save trimmed len
+    mov r14d,r12d                       ; save trimmed len (preserved across .hex6/.hex3)
     ; Skip '#' or '0x'/'0X'
     cmp byte [rbx],'#'
     jne .chk_0x
@@ -334,6 +335,7 @@ os_theme_parse_color:
 .ok_hex:
     and eax,0x00ffffff
     mov edx,1
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -346,13 +348,11 @@ os_theme_parse_color:
     cmp dword [rbx],-1
     je .fail
     mov rdi,r13
-    mov esi,ecx
+    mov esi,r14d
     lea rdx,[k_th_named_colors]
     mov r8d,[rbx+4]
     add rdx,r8
-    push rcx
     call th_slice_ieq
-    pop rcx
     test eax,eax
     jnz .nm_hit
     add rbx,8
@@ -360,6 +360,7 @@ os_theme_parse_color:
 .nm_hit:
     mov eax,[rbx+0]
     mov edx,1
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -368,6 +369,7 @@ os_theme_parse_color:
 .fail:
     xor eax,eax
     xor edx,edx
+    pop r14
     pop r13
     pop r12
     pop rbx
