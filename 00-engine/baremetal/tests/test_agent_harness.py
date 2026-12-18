@@ -60,6 +60,30 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertEqual(data_web["name"], HOSTILE_APP)
         self.assertEqual(data_web["url"], "/apps/" + HOSTILE_APP)
 
+    def test_tool_call_overflow_does_not_lock_in(self):
+        # M6: >32 KiB <tool_call>...</tool_call> must still detect </tool_call>,
+        # unlock ag_tc_state back to 0, discard truncated payload, and allow
+        # subsequent plain text ("post") to stream out.
+        data = self.run_tool("stream_ov_big")
+        self.assertEqual(data["state"], 0)
+        self.assertEqual(data["found"], 1)
+        self.assertEqual(data["tc_len"], 0)
+        self.assertEqual(data["out"], "prepost")
+
+    def test_tool_call_overflow_closing_tag_straddling_cap(self):
+        # M6: </tool_call> straddling the 32767-byte boundary must still match cleanly.
+        data = self.run_tool("stream_ov_bnd")
+        self.assertEqual(data["state"], 0)
+        self.assertEqual(data["found"], 1)
+        self.assertEqual(data["tc_len"], 0)
+        self.assertEqual(data["out"], "prepost")
+
+    def test_http_mode_polls_network_during_tool_call(self):
+        # M6: agent_run_steps with is_http=1 must still call net_poll_rx_only while
+        # buffering <tool_call> tokens (where ag_out_cb / tcp_send is silent).
+        data = self.run_tool("http_poll")
+        self.assertGreaterEqual(data["polls"], 6)
+
 
 if __name__ == "__main__":
     unittest.main()

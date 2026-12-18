@@ -9,6 +9,9 @@
 ;   test_agent_harness app_run       -> writes agent_tool_resp JSON to stdout
 ;   test_agent_harness app_write_web -> writes agent_tool_resp JSON to stdout
 ;   test_agent_harness app_write_c   -> writes agent_tool_resp JSON to stdout
+;   test_agent_harness stream_ov_big -> tests >32 KiB <tool_call>...</tool_call> recovery
+;   test_agent_harness stream_ov_bnd -> tests </tool_call> straddling 32767-byte boundary
+;   test_agent_harness http_poll     -> tests net_poll_rx_only runs during HTTP <tool_call>
 bits 64
 default rel
 global _start
@@ -370,6 +373,24 @@ _start:
     test eax,eax
     jnz .run_appwrite_c
 
+    mov rdi,r12
+    lea rsi,[k_cmd_stream_ov_big]
+    call cstr_eq
+    test eax,eax
+    jnz run_stream_ov_big
+
+    mov rdi,r12
+    lea rsi,[k_cmd_stream_ov_bnd]
+    call cstr_eq
+    test eax,eax
+    jnz run_stream_ov_bnd
+
+    mov rdi,r12
+    lea rsi,[k_cmd_http_poll]
+    call cstr_eq
+    test eax,eax
+    jnz run_http_poll
+
     jmp fail
 
 .run_inspect:
@@ -460,6 +481,212 @@ _start:
     mov eax,60
     syscall
 
+; ----------------------------------------------------------------------------
+; M6 Test helpers: stream overflow & HTTP polling during <tool_call>
+; ----------------------------------------------------------------------------
+capture_out_cb:
+    ; rdi=bytes, esi=len, rdx=ctx -> eax=1
+    push rcx
+    push rsi
+    push rdi
+    mov eax,[cap_out_len]
+    mov ecx,esi
+    add eax,ecx
+    cmp eax,256
+    ja .cap_done
+    mov rsi,rdi
+    lea rdi,[cap_out_buf]
+    mov edx,[cap_out_len]
+    add rdi,rdx
+    rep movsb
+    mov [cap_out_len],eax
+.cap_done:
+    pop rdi
+    pop rsi
+    pop rcx
+    mov eax,1
+    ret
+
+; init_stream_filter(): configures ag_stream_feed for Qwen <tool_call>...</tool_call>
+init_stream_filter:
+    mov byte [ag_step_tools],1
+    mov byte [ag_tc_state],0
+    mov byte [ag_tc_found],0
+    mov dword [ag_tag_len],0
+    mov dword [agent_tc_len],0
+    mov dword [cap_out_len],0
+    lea rax,[capture_out_cb]
+    mov [ag_out_cb],rax
+    mov qword [ag_out_ctx],0
+    lea rax,[k_tc_open_str]
+    mov [ag_tc_open_ptr],rax
+    mov dword [ag_tc_open_len],11
+    lea rax,[k_tc_close_str]
+    mov [ag_tc_close_ptr],rax
+    mov dword [ag_tc_close_len],12
+    ret
+
+; run_stream_ov(r13d = filler_count): feeds "pre<tool_call>" + 'A'*r13d + "</tool_call>"
+; then verifies state==0, found==1, tc_len==0, resets found=0, feeds "post", outputs JSON summary!
+run_stream_ov_big:
+    mov r13d,40000
+    jmp do_stream_ov
+run_stream_ov_bnd:
+    mov r13d,32762
+do_stream_ov:
+    call init_stream_filter
+    ; Feed "pre<tool_call>"
+    lea rdi,[k_pre_open]
+    mov esi,14
+    call ag_stream_feed
+    cmp eax,1
+    jne fail
+    ; Feed r13d 'A' bytes in 1000-byte chunks
+    lea rdi,[chunk_a_buf]
+    mov al,'A'
+    mov ecx,1000
+    rep stosb
+.fill_lp:
+    test r13d,r13d
+    jz .feed_close
+    mov esi,1000
+    cmp r13d,esi
+    cmovb esi,r13d
+    sub r13d,esi
+    lea rdi,[chunk_a_buf]
+    call ag_stream_feed
+    cmp eax,1
+    jne fail
+    jmp .fill_lp
+.feed_close:
+    lea rdi,[k_tc_close_str]
+    mov esi,12
+    call ag_stream_feed
+    cmp eax,1
+    jne fail
+
+    ; Snapshot state immediately after </tool_call>
+    movzx eax,byte [ag_tc_state]
+    mov [ov_state_snap],eax
+    movzx eax,byte [ag_tc_found]
+    mov [ov_found_snap],eax
+    mov eax,[agent_tc_len]
+    mov [ov_tclen_snap],eax
+
+    ; Clear found and feed "post" to confirm output is unlocked
+    mov byte [ag_tc_found],0
+    lea rdi,[k_post_str]
+    mov esi,4
+    call ag_stream_feed
+    cmp eax,1
+    jne fail
+
+    ; Emit JSON: {"state":N,"found":N,"tc_len":N,"out":"..."}
+    lea rdi,[agent_tool_resp]
+    lea r14,[rdi+4096]
+    lea rsi,[k_ov_j0]
+    call http_buf_puts
+    mov eax,[ov_state_snap]
+    call http_buf_u64
+    lea rsi,[k_ov_j1]
+    call http_buf_puts
+    mov eax,[ov_found_snap]
+    call http_buf_u64
+    lea rsi,[k_ov_j2]
+    call http_buf_puts
+    mov eax,[ov_tclen_snap]
+    call http_buf_u64
+    lea rsi,[k_ov_j3]
+    call http_buf_puts
+    lea rsi,[cap_out_buf]
+    mov edx,[cap_out_len]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    lea rsi,[agent_tool_resp]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_http_poll:
+    ; Configure mock HAL for agent_run_steps(is_http=1, tools_en=1)
+    mov qword [llm_ops_table+LLM_OPS_PREFILL],mock_prefill_noop
+    mov qword [llm_ops_table+LLM_OPS_GREEDY_HEAD],mock_greedy_0
+    mov qword [llm_ops_table+LLM_OPS_DECODE_STEP],mock_decode_next
+    mov qword [llm_ops_table+LLM_OPS_DECODE_PIECE],mock_decode_piece
+    mov qword [llm_ops_table+LLM_OPS_COMMIT_LAST],mock_commit_noop
+    mov dword [llm_info_cur+LLM_INFO_TOK_IM_END],99
+    mov dword [llm_info_cur+LLM_INFO_TOK_THINK_E],0
+    mov qword [q35_hud_metrics+HM_CTX_POS],0
+    mov qword [q35_hud_metrics+HM_CTX_MAX],4096
+    mov dword [mock_tok_idx],0
+    mov dword [net_poll_calls],0
+    mov dword [cap_out_len],0
+
+    ; agent_run_steps(init_tok_cnt=1, max_gen=16, out_cb=capture_out_cb, ctx=0, tools_en=1, is_http=1)
+    mov rdi,1
+    mov rsi,16
+    lea rdx,[capture_out_cb]
+    xor ecx,ecx
+    mov r8d,1
+    mov r9d,1
+    call agent_run_steps
+
+    ; Emit JSON: {"polls":N}
+    lea rdi,[agent_tool_resp]
+    lea r14,[rdi+512]
+    lea rsi,[k_poll_j0]
+    call http_buf_puts
+    mov eax,[net_poll_calls]
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    lea rsi,[agent_tool_resp]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+mock_prefill_noop:
+mock_commit_noop:
+    ret
+
+mock_greedy_0:
+    mov dword [mock_tok_idx],1
+    mov eax,1                           ; tok 1 = "<tool_call>"
+    ret
+
+mock_decode_next:
+    mov eax,[mock_tok_idx]
+    inc eax
+    mov [mock_tok_idx],eax
+    cmp eax,6
+    jbe .ret_tok
+    mov eax,99                          ; EOS after 6 tokens inside <tool_call>
+.ret_tok:
+    ret
+
+mock_decode_piece:
+    ; edi=tok_id -> rax=ptr, rdx=len
+    cmp edi,1
+    je .p1
+    lea rax,[k_tok_body]
+    mov edx,4
+    ret
+.p1:
+    lea rax,[k_tc_open_str]
+    mov edx,11
+    ret
+
 fail:
     mov edi,1
     mov eax,60
@@ -480,7 +707,22 @@ k_cmd_docread:      db 'doc_read',0
 k_cmd_apprun:       db 'app_run',0
 k_cmd_appwrite_web: db 'app_write_web',0
 k_cmd_appwrite_c:   db 'app_write_c',0
+k_cmd_stream_ov_big: db 'stream_ov_big',0
+k_cmd_stream_ov_bnd: db 'stream_ov_bnd',0
+k_cmd_http_poll:    db 'http_poll',0
 k_lang_c:           db 'c',0
+k_pre_open:         db 'pre<tool_call>',0
+k_tc_open_str:      db '<tool_call>',0
+k_tc_close_str:     db '</tool_call>',0
+k_post_str:         db 'post',0
+k_tok_body:         db 'body',0
+k_ov_j0:            db '{"state":',0
+k_ov_j1:            db ',"found":',0
+k_ov_j2:            db ',"tc_len":',0
+k_ov_j3:            db ',"out":"',0
+k_ov_j4:            db '"}',0
+k_poll_j0:          db '{"polls":',0
+k_poll_j1:          db '}',0
 
 section .bss
 alignb 8
@@ -489,3 +731,10 @@ alignb 8
 %endmacro
 %include "state.inc"
 net_poll_calls:     resd 1
+mock_tok_idx:       resd 1
+ov_state_snap:      resd 1
+ov_found_snap:      resd 1
+ov_tclen_snap:      resd 1
+cap_out_len:        resd 1
+cap_out_buf:        resb 256
+chunk_a_buf:        resb 1024

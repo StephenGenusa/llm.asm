@@ -2279,8 +2279,12 @@ ag_stream_feed:
     dec r13d
 
     cmp byte [ag_tc_state],0
-    jne .in_tc
+    je .state_normal
+    cmp byte [ag_tc_state],1
+    je .in_tc
+    jmp .in_tc_ov
 
+.state_normal:
     ; === State 0: Normal text (watch for fam's TC_OPEN, e.g. "<tool_call>") ===
     mov r14,[ag_tc_open_ptr]
     mov r15d,[ag_tc_open_len]
@@ -2337,7 +2341,7 @@ ag_stream_feed:
 .in_tc:
     mov eax,[agent_tc_len]
     cmp eax,AGENT_TC_BUF_CAP - 1
-    jae .filter_lp
+    jae .enter_tc_ov
     lea rcx,[agent_tc_buf]
     mov [rcx+rax],bl
     inc eax
@@ -2360,6 +2364,81 @@ ag_stream_feed:
     mov [agent_tc_len],edx
     lea rcx,[agent_tc_buf]
     mov byte [rcx+rdx],0
+    mov byte [ag_tc_state],0
+    mov byte [ag_tc_found],1
+    jmp .ok
+
+.enter_tc_ov:
+    ; Payload exceeded AGENT_TC_BUF_CAP - 1: switch to overflow drain state (2)
+    ; so we never lock ag_tc_state=1 and never execute a truncated tool call.
+    ; Seed ag_tag_buf with up to (ag_tc_close_len - 1) tail bytes from
+    ; agent_tc_buf so a </tool_call> straddling the cap still matches.
+    mov byte [ag_tc_state],2
+    mov dword [ag_tag_len],0
+    mov r15d,[ag_tc_close_len]
+    cmp r15d,32
+    jbe .ov_cap_ok
+    mov r15d,32
+.ov_cap_ok:
+    cmp r15d,1
+    jbe .ov_seed_done
+    dec r15d                            ; k = close_len - 1
+    cmp eax,r15d
+    jae .ov_k_ok
+    mov r15d,eax
+.ov_k_ok:
+    sub eax,r15d                        ; src_off = agent_tc_len - k
+    lea rsi,[agent_tc_buf]
+    add rsi,rax
+    lea rdi,[ag_tag_buf]
+    mov ecx,r15d
+    mov [ag_tag_len],r15d
+    rep movsb
+.ov_seed_done:
+    mov dword [agent_tc_len],0
+    mov byte [agent_tc_buf],0
+
+    ; === State 2: Overflowed <tool_call>, rolling window scan for TC_CLOSE ===
+.in_tc_ov:
+    mov r14,[ag_tc_close_ptr]
+    mov r15d,[ag_tc_close_len]
+    test r15d,r15d
+    jz .ov_matched
+    cmp r15d,32
+    ja .filter_lp
+    mov eax,[ag_tag_len]
+    cmp eax,r15d
+    jb .ov_append
+    ; Shift ag_tag_buf[1..r15d) left by 1 byte
+    mov ecx,r15d
+    dec ecx
+    jz .ov_put_last
+    lea rdi,[ag_tag_buf]
+    lea rsi,[rdi+1]
+    rep movsb
+.ov_put_last:
+    lea rcx,[ag_tag_buf]
+    mov edx,r15d
+    dec edx
+    mov [rcx+rdx],bl
+    jmp .ov_cmp
+.ov_append:
+    lea rcx,[ag_tag_buf]
+    mov [rcx+rax],bl
+    inc eax
+    mov [ag_tag_len],eax
+    cmp eax,r15d
+    jb .filter_lp
+.ov_cmp:
+    lea rdi,[ag_tag_buf]
+    mov rsi,r14
+    mov ecx,r15d
+    repe cmpsb
+    jne .filter_lp
+.ov_matched:
+    mov dword [ag_tag_len],0
+    mov dword [agent_tc_len],0
+    mov byte [agent_tc_buf],0
     mov byte [ag_tc_state],0
     mov byte [ag_tc_found],1
     jmp .ok
@@ -2572,13 +2651,15 @@ agent_run_steps:
     mov al,'.'
     call wm_chat_emit
 .no_coding_ui:
-    ; Keep bare-metal LAN ARP/ICMP alive AND pump interactive keyboard + live C app at ~22 Hz!
+    ; Keep bare-metal LAN ARP/ICMP/TCP alive (safe during HTTP inference:
+    ; net_poll_rx_only never dispatches new HTTP requests while net_in_infer!=0)
+    ; AND pump interactive keyboard + live C app at ~22 Hz!
     call wm_bg_pump
+    call net_poll_rx_only
     cmp dword [rsp+40],0
     jne .no_tui_poll
     cmp byte [ag_stop_req],0            ; Esc in the chat pane: stop this reply
     jne .user_stop
-    call net_poll_rx_only
 .no_tui_poll:
     ; If a complete </tool_call> was just captured -> execute tool & continue KV!
     cmp byte [ag_tc_found],0
