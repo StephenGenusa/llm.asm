@@ -849,6 +849,9 @@ fat_ent_clus:
 
 ; fat_ent_set(rdi = entry, edx = first cluster): that, and written now. Keeps rdi.
 fat_ent_set:
+%ifdef RTC_CLOCK
+    call rtc_sync_fat_stamp
+%endif
     mov [rdi+26],dx
     shr edx,16
     mov [rdi+20],dx
@@ -857,7 +860,10 @@ fat_ent_set:
     jnz .stamp
     mov eax,FAT_STAMP_DEFAULT
 .stamp:
-    mov [rdi+22],eax
+    mov [rdi+22],eax                    ; WrtTime (+22) and WrtDate (+24)
+    mov ecx,eax
+    shr ecx,16
+    mov [rdi+18],cx                     ; LstAccDate (+18)
     ret
 
 ; fat_mkent(al = attributes, edx = first cluster, ecx = size): fat_newent for fat_name11
@@ -876,7 +882,9 @@ fat_mkent:
     lea rdi,[fat_newent]
     mov [rdi+11],al
     mov [rdi+28],ecx
-    jmp fat_ent_set
+    call fat_ent_set
+    mov [rdi+14],eax                    ; CrtTime (+14) and CrtDate (+16)
+    ret
 
 ; fat_name(rsi = name) -> eax, ZF: fat_name11
 fat_name:

@@ -199,6 +199,9 @@ jobs:
       - name: Test bare-metal context compaction
         working-directory: 00-engine/baremetal
         run: make compaction-test
+      - name: Test UEFI RTC to DOS FAT timestamps
+        working-directory: 00-engine/baremetal
+        run: make rtc-test
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test

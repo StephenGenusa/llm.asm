@@ -13,7 +13,7 @@ fsck.fat and mtools then read the file from the image. Second boot: the app is t
 anything is asked, and app_load undoes a change made in RAM. Then the file is edited from here,
 as on another computer, and the third boot runs the edited source.
 """
-import hashlib, json, os, shutil, socket, subprocess, sys, time
+import datetime, hashlib, json, os, shutil, socket, subprocess, sys, time
 
 img, efi = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 work = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else "build/usbmsc/qemu_apps")
@@ -125,6 +125,12 @@ rc, out = tool("fsck.fat", "-n", work + "/target.img")
 check("the file system is clean", rc == 0, out.decode())
 check("one file, in /LLMASM", on_drive() == ["::/LLMASM/" + FILE], str(on_drive()))
 check("it is the source under its name", tool("mcopy", "-i", PART, "::/LLMASM/" + FILE, "-") == (0, f"// llm.asm app: {NAME}\n{V1}".encode()), t)
+rc_d, mdir_out = tool("mdir", "-i", PART, "::/LLMASM")
+mdir_txt = mdir_out.decode(errors="replace")
+now_utc = datetime.datetime.now(datetime.timezone.utc)
+valid_dates = {(now_utc + datetime.timedelta(days=d)).strftime("%Y-%m-%d") for d in (-1, 0, 1)}
+file_line = next((l for l in mdir_txt.splitlines() if FILE[:8] in l), "")
+check("saved file carries real UEFI RTC date", rc_d == 0 and any(d in file_line for d in valid_dates) and (now_utc.strftime("%Y-%m-%d") == "2026-01-01" or "2026-01-01  0:00" not in file_line), f"valid={sorted(valid_dates)} line={file_line!r}\n{mdir_txt}")
 if DATA_LOC:
     check("LLM_ASM_ESP untouched byte-for-byte", hashlib.sha256(read_loc(ESP_LOC)).hexdigest() == esp_sha_before, "")
 else:

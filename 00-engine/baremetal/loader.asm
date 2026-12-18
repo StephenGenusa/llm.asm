@@ -11,6 +11,7 @@
 %define NET_HTTP_FETCH 1                ; net/http_fetch.inc: the agent's http_get tool
 %define TCPC_SYN_TRIES 3                ; give up on a dead server after 7 s
 %define USB_MSC 1                       ; the USB drive the machine booted from (drivers/usb_storage)
+%define RTC_CLOCK 1                     ; UEFI RTC timestamps for saved FAT files (drivers/usb_storage/rtc.inc)
 %endif
 
 ; rax = firmware function, remaining arguments in SysV order.
@@ -304,6 +305,26 @@ entry:
     lea rcx,[map_ptr]
     boot_call 40
     checked
+%ifdef USB_MSC
+    ; Snapshot UEFI RTC once before the final GetMemoryMap/ExitBootServices sequence
+    ; so saved FAT files get real timestamps without risking post-EBS firmware calls.
+    mov rax,[bmlog_rt]
+    test rax,rax
+    jz .no_rtc
+    lea rdi,[rtc_efi_time]
+    xor esi,esi
+    mov rax,[rax+EFI_RT_GET_TIME]
+    call efi_call
+    test rax,rax
+    jnz .no_rtc
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov [rtc_boot_tsc],rax
+    lea rdi,[rtc_efi_time]
+    call rtc_init_from_efi
+.no_rtc:
+%endif
     mov byte [efi_conout_en],0          ; Stop UEFI ConOut before final GetMemoryMap/ExitBootServices
 .retry:
     mov rax,[map_capacity]
@@ -610,6 +631,7 @@ check_model:
 %include "drivers/usb_xhci/xhci_kbd.inc"
 %ifdef USB_MSC
 %include "drivers/usb_storage/usb_msc.inc"
+%include "drivers/usb_storage/rtc.inc"
 %include "drivers/usb_storage/fat.inc"
 %include "drivers/usb_xhci/xhci_bulk.inc"
 %include "drivers/usb_storage/disk_cmd.inc"
