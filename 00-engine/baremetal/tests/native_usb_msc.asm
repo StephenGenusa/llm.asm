@@ -882,6 +882,7 @@ _start:
     call make_gpt
     mov dword [disk+512+80],0xffffffff
     xor byte [boot_part_sig+3],1
+    mov dword [n_cmd],0
     call msc_find_part
     test eax,eax
     require jnz
@@ -977,6 +978,207 @@ _start:
     call msc_find_part
     test eax,eax
     require jnz
+    ; ---- LLM_ASM_DATA partition selection -------------------------------
+    ; Standard GPT: ESP at entry 0 (64..1063), LLM_ASM_DATA at entry 1 (1100..2000)
+    call make_gpt_data
+    mov byte [boot_part_sigtype],2
+    lea rsi,[g_part1]
+    lea rdi,[boot_part_sig]
+    mov ecx,16
+    rep movsb
+    mov qword [boot_part_start],64
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],1100
+    require je
+    cmp qword [msc_part_secs],901
+    require je
+    cmp byte [msc_part_is_data],1
+    require je
+
+    ; Reordered GPT: LLM_ASM_DATA at entry 0 (1100..2000), ESP at entry 1 (64..1063)
+    call make_gpt_data
+    lea rsi,[disk+2*512]                ; swap entry 0 and entry 1 via dst
+    lea rdi,[dst]
+    mov ecx,128
+    rep movsb
+    lea rsi,[disk+2*512+128]
+    lea rdi,[disk+2*512]
+    mov ecx,128
+    rep movsb
+    lea rsi,[dst]
+    lea rdi,[disk+2*512+128]
+    mov ecx,128
+    rep movsb
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],1100
+    require je
+    cmp qword [msc_part_secs],901
+    require je
+    cmp byte [msc_part_is_data],1
+    require je
+
+    ; Unrelated stick with LLM_ASM_DATA but wrong boot GUID: MUST be refused
+    call make_gpt_data
+    xor byte [boot_part_sig+5],1
+    call msc_find_part
+    test eax,eax
+    require jnz
+    cmp qword [msc_part_lba],0
+    require je
+    cmp qword [msc_part_secs],0
+    require je
+    cmp byte [msc_part_is_data],0
+    require je
+    xor byte [boot_part_sig+5],1        ; restore g_part1
+
+    ; Booted from CD/network (sigtype 0) with ESP + LLM_ASM_DATA: selects LLM_ASM_DATA
+    call make_gpt_data
+    mov byte [boot_part_sigtype],0
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],1100
+    require je
+    cmp qword [msc_part_secs],901
+    require je
+    cmp byte [msc_part_is_data],1
+    require je
+
+    ; Fallback when LLM_ASM_DATA is absent: boot partition, msc_part_is_data == 0
+    call make_gpt
+    mov byte [boot_part_sigtype],2
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],64
+    require je
+    cmp qword [msc_part_secs],1000
+    require je
+    cmp byte [msc_part_is_data],0
+    require je
+
+    ; Name must match LLM_ASM_DATA exactly (no suffix, prefix, or wrong case)
+    call make_gpt_data
+    mov word [disk+2*512+128+56+24],'2' ; "LLM_ASM_DATA2"
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],64
+    require je
+    cmp byte [msc_part_is_data],0
+    require je
+
+    call make_gpt_data
+    mov word [disk+2*512+128+56+22],0   ; "LLM_ASM_DAT"
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],64
+    require je
+    cmp byte [msc_part_is_data],0
+    require je
+
+    call make_gpt_data
+    mov word [disk+2*512+128+56],'l'    ; "lLM_ASM_DATA"
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],64
+    require je
+    cmp byte [msc_part_is_data],0
+    require je
+
+    ; Unused GPT slot (type GUID = 0) with leftover LLM_ASM_DATA name: ignored
+    call make_gpt_data
+    mov qword [disk+2*512+128],0
+    mov qword [disk+2*512+128+8],0
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],64
+    require je
+    cmp byte [msc_part_is_data],0
+    require je
+
+    ; Malformed LLM_ASM_DATA: refused (must NOT silently fall back to writing ESP)
+    call make_gpt_data
+    mov qword [disk+2*512+128+40],DISK_SECS ; past end of disk
+    call msc_find_part
+    test eax,eax
+    require jnz
+
+    call make_gpt_data
+    mov qword [disk+2*512+128+40],1099  ; ends before start
+    call msc_find_part
+    test eax,eax
+    require jnz
+
+    call make_gpt_data
+    mov qword [disk+2*512+128+32],0     ; starts at LBA 0
+    mov qword [disk+2*512+128+40],10
+    call msc_find_part
+    test eax,eax
+    require jnz
+
+    call make_gpt_data
+    mov qword [disk+2*512+128+32],1000  ; overlaps ESP (64..1063)
+    mov qword [disk+2*512+128+40],1500
+    call msc_find_part
+    test eax,eax
+    require jnz
+
+    call make_gpt_data
+    mov qword [disk+2*512+128+32],64    ; identical to ESP (64..1063)
+    mov qword [disk+2*512+128+40],1063
+    call msc_find_part
+    test eax,eax
+    require jnz
+
+    ; 256-byte GPT entries with LLM_ASM_DATA at entry 1 (offset 256)
+    call make_gpt_data
+    mov dword [disk+512+84],256
+    lea rsi,[disk+2*512+128]
+    lea rdi,[disk+2*512+256]
+    mov ecx,128
+    rep movsb
+    lea rdi,[disk+2*512+128]            ; clear padding of entry 0
+    xor eax,eax
+    mov ecx,128
+    rep stosb
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],1100
+    require je
+    cmp qword [msc_part_secs],901
+    require je
+    cmp byte [msc_part_is_data],1
+    require je
+
+    ; LLM_ASM_DATA in a later GPT sector (entry 5, in LBA 3)
+    call make_gpt_data
+    lea rsi,[disk+2*512+128]
+    lea rdi,[disk+3*512+128]
+    mov ecx,128
+    rep movsb
+    lea rdi,[disk+2*512+128]
+    xor eax,eax
+    mov ecx,128
+    rep stosb
+    call msc_find_part
+    test eax,eax
+    require jz
+    cmp qword [msc_part_lba],1100
+    require je
+    cmp qword [msc_part_secs],901
+    require je
+    cmp byte [msc_part_is_data],1
+    require je
+
     ; a read error while looking: nothing, and no crash
     call make_gpt
     mov dword [k_read_fail],1000000
@@ -1046,6 +1248,18 @@ make_gpt:
     rep movsb
     mov qword [disk+2*512+128+32],1100
     mov qword [disk+2*512+128+40],2000
+    ret
+
+make_gpt_data:
+    call make_gpt
+    lea rsi,[g_data_type]               ; entry 1: Basic Data named LLM_ASM_DATA
+    lea rdi,[disk+2*512+128]
+    mov ecx,16
+    rep movsb
+    lea rsi,[s_data_name]
+    lea rdi,[disk+2*512+128+56]
+    mov ecx,s_data_name_len
+    rep movsb
     ret
 
 make_mbr:
@@ -1467,7 +1681,10 @@ cdb_tur:    times 16 db 0
 s_name:     db 'VendorX Product Name',0
 s_name_len  equ $-s_name
 g_esp_type: db 0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b
+g_data_type: db 0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7
 g_linux_type: db 0xaf,0x3d,0xc6,0x0f,0x83,0x84,0x72,0x47,0x8e,0x79,0x3d,0x69,0xd8,0x47,0x7d,0xe4
+s_data_name: dw __utf16__('LLM_ASM_DATA'),0
+s_data_name_len equ $-s_data_name
 g_part1:    db 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
 g_part2:    db 0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xaa,0xab,0xac,0xad,0xae,0xaf,0xb0
 fail_msg:   db 'test_usb_msc: check '

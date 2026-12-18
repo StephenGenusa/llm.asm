@@ -102,7 +102,7 @@ iso: build/BOOTX64_QWEN35.EFI
 	bash qwen35/pack_iso.sh "$(GGUF)" "$(ISO_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)"
 
 usb-img: build/BOOTX64_QWEN35.EFI
-	@if [ -z "$(GGUF)" ]; then echo "Usage: make usb-img GGUF=/path/to/model.gguf [PLE_GGUF=/path/to/ple.gguf] [TARGET=nvidia-ga10x] [USB_OUT=out-usb.img] [DATA_MIB=0]"; exit 1; fi
+	@if [ -z "$(GGUF)" ]; then echo "Usage: make usb-img GGUF=/path/to/model.gguf [PLE_GGUF=/path/to/ple.gguf] [TARGET=nvidia-ga10x] [USB_OUT=out-usb.img] [DATA_MIB=256]"; exit 1; fi
 	bash qwen35/pack_usb.sh "$(GGUF)" "$(USB_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)" $(if $(DATA_MIB),--data-mib $(DATA_MIB))
 
 # The layout of the USB image (partition table, data partition, model area), from stand-in files.
@@ -493,7 +493,7 @@ data-part-test: build/usbmsc/BOOTX64.EFI tests/data_part_qemu_test.py qwen35/pac
 	python3 tests/data_part_qemu_test.py "$(GGUF)" build/usbmsc/BOOTX64.EFI build/GSP.DAT build/usbmsc/qemu_data
 
 data-part-ci: build/qemu_standin/BOOTX64_USBMSC.EFI tests/data_part_qemu_test.py qwen35/pack_usb.sh
-	python3 tests/data_part_qemu_test.py build/qemu_standin/model.gguf build/qemu_standin/BOOTX64_USBMSC.EFI build/qemu_standin/GSP.DAT build/qemu_standin/qemu_data
+	python3 tests/data_part_qemu_test.py build/qemu_standin/model.gguf build/qemu_standin/BOOTX64_USBMSC.EFI build/qemu_standin/GSP.DAT build/d
 
 test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_tcpc
 	build/test_rtl8168h

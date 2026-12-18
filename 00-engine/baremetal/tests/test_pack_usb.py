@@ -134,18 +134,8 @@ class PackUsb(unittest.TestCase):
         else:
             self.assertTrue(4085 <= clus < 65525, f"FAT16 requires 4085..65524 clusters, got {clus} (spc={spc})")
 
-    def test_default_omits_data_partition_matching_existing_layout(self):
+    def test_default_has_a_256_mib_data_partition(self):
         img, _, text = self.pack()
-        self.common(img)
-        self.assertEqual([p[3] for p in img.parts], ["LLM_ASM_ESP", "LLM_ASM_GGUF"])
-        self.assertEqual(img.part("LLM_ASM_GGUF")[1], 104 * MIB)            # where a loader without the table lookup reads
-        self.assertEqual(img.read(104 * MIB, 8), b"ASMLGGUF")
-        self.assertEqual(img.models(), [("model", self.gguf.read_bytes(), None)])
-        self.assertEqual(img.size, 106 * MIB)
-        self.assertIn("no data partition", text)
-
-    def test_256_mib_data_partition(self):
-        img, _, text = self.pack("--data-mib", "256")
         self.common(img)
         self.assertEqual([p[3] for p in img.parts], ["LLM_ASM_ESP", "LLM_ASM_DATA", "LLM_ASM_GGUF"])
         self.assertEqual(img.part("LLM_ASM_DATA"), (DATA_TYPE, 104 * MIB, 256 * MIB, "LLM_ASM_DATA"))
@@ -219,9 +209,9 @@ class PackUsb(unittest.TestCase):
     def test_the_flasher_knows_the_size_before_it_builds(self):
         # buildusb-writeusb.sh checks that the image fits the drive before the long build, with its own sum.
         script = (BM.parent.parent / "buildusb-writeusb.sh").read_text()
-        start = script.index("DATA_MIB=0\npacked_image_bytes() {")
+        start = script.index("DATA_MIB=256\npacked_image_bytes() {")
         func = script[start:script.index("\n}\n", start) + 3]
-        for mib, opts, payload in ((0, (), [self.gguf]), (256, ("--data-mib", "256"), [self.gguf]),
+        for mib, opts, payload in ((256, (), [self.gguf]), (0, ("--data-mib", "0"), [self.gguf]),
                                    (48, ("--data-mib", "48", "--add", self.gguf2, self.ple, "Second"), [self.gguf, self.gguf2, self.ple])):
             with self.subTest(mib=mib):
                 img, _, _ = self.pack(*opts)
@@ -231,7 +221,7 @@ class PackUsb(unittest.TestCase):
         self.assertIn('--data-mib "$DATA_MIB"', script)        # and builds with the same number
 
     def test_sizes_it_refuses(self):
-        for bad in ("15", "1", "-5", "abc", "", "16.5", "2097153"):         # under 16 MiB; no number; over 2 TiB
+        for bad in ("15", "1", "-5", "abc", "", "16.5", "2097049", "2097100"):   # under 16 MiB; no number; ends past 2 TiB (2^32 sectors)
             with self.subTest(size=bad):
                 img, rc, text = self.pack("--data-mib", bad, check=False)
                 self.assertNotEqual(rc, 0)

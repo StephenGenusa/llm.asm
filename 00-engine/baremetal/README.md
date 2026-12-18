@@ -10,21 +10,35 @@ Only the local keyboard or serial console can enable remote tools with `/httptoo
 
 ## The USB boot drive
 
-On the Qwen image the OS can read and write the USB drive it was booted from, after ExitBootServices, with its own driver: USB mass storage (Bulk-Only Transport, SCSI) on the xHCI controller that also runs the keyboard. On top of that it reads and writes files on the boot partition (FAT16 or FAT32).
+On the Qwen image the OS can read and write the USB drive it was booted from, after ExitBootServices, with its own driver: USB mass storage (Bulk-Only Transport, SCSI) on the xHCI controller that also runs the keyboard. On top of that it reads and writes files on the drive's `LLM_ASM_DATA` partition (FAT16 or FAT32), leaving the EFI boot partition untouched; on older images or `--data-mib 0` images with no `LLM_ASM_DATA` partition it falls back to the boot partition.
 
 | | |
 |---|---|
-| Which drive | The one the firmware loaded `BOOTX64.EFI` from. The loader reads the partition's GPT GUID (or MBR signature) and first block from the EFI device path before ExitBootServices; a drive is kept only if its partition table has that partition. Booted from a CD or the network, the first drive with an EFI System Partition (or, on an MBR disk, a FAT partition) is taken. |
-| Boot line | `USB: xHCI 7a60 spad 31 ports 26 p2:S p5:K`: `S` is the boot drive, `s` a drive that was refused. Then `DISK: <name>, <size> MiB, boot partition at block <n> (<size> MiB, FAT32)`, or `no files: <reason>` in place of the file system. The shell command `disk` prints the same, or why there is no drive. |
+| Which drive | The one the firmware loaded `BOOTX64.EFI` from. The loader reads the partition's GPT GUID (or MBR signature) and first block from the EFI device path before ExitBootServices; a drive is kept only if its partition table has that partition. Booted from a CD or the network, the first drive with an EFI System Partition (or, on an MBR disk, a FAT partition) is taken. Once the boot drive is verified, a valid `LLM_ASM_DATA` partition on that same GPT disk is used for files instead of the EFI boot partition. |
+| Boot line | `USB: xHCI 7a60 spad 31 ports 26 p2:S p5:K`: `S` is the boot drive, `s` a drive that was refused. Then `DISK: <name>, <size> MiB, data partition at block <n> (<size> MiB, FAT32)` (or `boot partition at block <n>` when the image has no `LLM_ASM_DATA` partition, or `no files: <reason>` in place of the file system). The shell command `disk` prints the same, or why there is no drive. |
 | Where it can be | On a root port (USB 2 or USB 3) or behind one USB 2 hub, on the **same xHCI controller as the USB keyboard or mouse**. A controller with no keyboard or mouse is shut down as before, and its drive with it: `disk` says so. Drives behind a USB 3 hub are not seen. |
 | Drives | 512-byte blocks, LUN 0, Bulk-Only Transport. UAS-only devices and 4 KiB-block drives are refused. |
 | Errors | A stalled transfer is cleared and the command sent again, up to 4 times. Data the drive's status says it left out does not count as moved: a short read or write is sent again, then fails. A drive that does not answer gets reset recovery; after two timeouts in a row, or a reset that fails, it is given up until the next boot. |
 | Boot time | When the machine was booted from a USB partition and the drive is not found (other controller), the port scan waits up to 1.25 s longer for it. |
 
 Tests: `make build/test_usb_msc && build/test_usb_msc` runs the driver against a simulated drive that stalls, fails, times out and answers wrongly, and the partition finder against GPT, MBR and unpartitioned disks. `make usb-msc-test USB_IMG=<image from make usb-img>` boots a copy of the image in QEMU (no GPU) seven ways: the stick on a SuperSpeed port, behind a hub with the keyboard, after an unrelated stick, on another controller, on a controller with no USB keyboard, with a refused stick on another controller, and plugged in after boot. Each case runs the test-only shell command `disktest` (write and read back 20 blocks in the gap before the first partition, make the drive stall, recover) and checks the blocks in the image file.
-### Files on the boot partition
+### The layout of the USB image
 
-`drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it. Saved apps (below) sit on it.
+`qwen35/pack_usb.sh` (`make usb-img`, and `buildusb-writeusb.sh` at the top of the repository) makes a GPT disk with up to three partitions, found by their names:
+
+| Name | Where | What |
+|---|---|---|
+| `LLM_ASM_ESP` | 1 MiB, 100 MiB long | FAT32 EFI system partition: the loader and `GSP.DAT`. |
+| `LLM_ASM_DATA` | 104 MiB, `--data-mib` MiB long (`DATA_MIB=` for make; 256 unless given) | An empty FAT volume (FAT32 from 64 MiB, FAT16 under that) for what the OS saves. Type "basic data", so other systems mount it. `--data-mib 0` leaves it out; the smallest is 16. |
+| `LLM_ASM_GGUF` | after it, to the end | The model table and the models, raw. |
+
+The loader reads the partition table of each disk and takes the partition named `LLM_ASM_GGUF`, so the data partition can have any size without a loader built for it. Where no partition has that name (the DVD image, which has no GPT) it looks at 104 MiB as before. An image made with `--data-mib 0` is laid out as images were before the data partition existed.
+
+Tests: `make pack-usb-test` builds images from stand-in files and verifies them with `sgdisk`, `fsck.fat`, `mtools`, and direct GPT/BPB checks. `make data-part-ci` builds a stand-in `BOOTX64_USBMSC.EFI` (no NVIDIA firmware required) and boots packed images in QEMU/OVMF across default (`256`), `16`, `1024`, and `0` MiB data partitions (running `fattest` on `LLM_ASM_DATA` and verifying `LLM_ASM_ESP` is untouched byte-for-byte) plus renamed and misnamed `LLM_ASM_GGUF` fallbacks. `make data-part-test GGUF=...` runs the same QEMU suite against a real `BOOTX64_QWEN35.EFI` and model GGUF.
+
+### Files on the USB drive
+
+`drivers/usb_storage/fat.inc` reads, writes, replaces, deletes and lists whole files with 8.3 names, in the root directory or one directory below it, on the `LLM_ASM_DATA` partition (or the boot partition if no `LLM_ASM_DATA` partition exists). Saved apps (below) sit on it.
 
 | | |
 |---|---|
@@ -37,7 +51,7 @@ Tests: `make build/test_usb_msc && build/test_usb_msc` runs the driver against a
 Tests: `make fat-test` (needs `mkfs.fat`, `fsck.fat` and mtools) runs the driver in a Linux process over volumes that `mkfs.fat` made. `fsck.fat` and mtools judge what it wrote, and it reads what they wrote. It covers every file size around the sector and cluster edges, fragmented files and free space, full disk and full directory, a power cut after every possible number of blocks written (new file, replace, delete, new directory, directory growth), every single read or write error, damaged boot sectors, FATs and directories, 400 randomly damaged volumes per FAT type, and it checks throughout that no transfer left the partition. In QEMU, `make usb-msc-test` also runs the test-only command `fattest`, then checks the image's boot partition with `fsck.fat` and mtools and boots the stick again.
 ### Saved apps
 
-Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the boot partition, in the directory `/LLMASM`, so that what the model wrote yesterday is there today. Qwen EFI image only.
+Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the `LLM_ASM_DATA` partition (or the boot partition on images without one), in the directory `/LLMASM`, so that what the model wrote yesterday is there today without modifying the EFI boot partition. Qwen EFI image only.
 
 | | |
 |---|---|
@@ -48,19 +62,6 @@ Apps live in RAM (`os/app_fs.inc`). `os/app_store.inc` keeps them on the boot pa
 | Limits | Names of 1 to 31 printable ASCII characters without `<` and `>`. C and web apps. At most 16 apps, as in RAM. The same drive limits as above: the stick must be on the keyboard's USB controller, and writing a new image to the stick erases the saved apps with the rest of the EFI partition. |
 
 Tests: `make app-store-test` runs it in a Linux process over the real FAT driver and volumes from `mkfs.fat`, with a stand-in for the app registry; mtools and `fsck.fat` read what it saved, and it loads files they put there. `make app-save-test USB_IMG=...` (and `make app-save-ci`, using the stand-in image in CI) boots a USB image three times in QEMU and runs the shell command `apptest` (test builds only), which starts the registry as the agent screen does, verifies `app_save`/`app_load` are rejected as model tools, and exercises local console `/save <name>`, `/save`, startup reload, `/load <name>`, and host edits.
-## The layout of the USB image
-
-`qwen35/pack_usb.sh` (`make usb-img`, and `buildusb-writeusb.sh` at the top of the repository) makes a GPT disk with two partitions by default, or three when `--data-mib` is non-zero:
-
-| Name | Where | What |
-|---|---|---|
-| `LLM_ASM_ESP` | 1 MiB, 100 MiB long | FAT32 EFI system partition: the loader and `GSP.DAT`. |
-| `LLM_ASM_DATA` | 104 MiB, `--data-mib` MiB long (`DATA_MIB=` for make; `0` by default) | Optional empty FAT volume (FAT32 from 64 MiB, FAT16 under that), type "basic data". `--data-mib 0` omits it; the smallest non-zero size is 16 MiB. |
-| `LLM_ASM_GGUF` | after it, to the end | The model table and the models, raw. |
-
-The loader reads the GPT of each disk and opens the partition named `LLM_ASM_GGUF`, so an optional data partition can have any size without rebuilding the loader. Where no partition has that name (the DVD image, which has no GPT) or the named partition does not start with the `ASMLGGUF` superblock, the loader falls back to the fixed 104 MiB offset. With the default `--data-mib 0`, the image has the same two-partition layout as before.
-
-Tests: `make pack-usb-test` builds images from stand-in files and verifies them with `sgdisk`, `fsck.fat`, `mtools`, and direct GPT/BPB checks. `make data-part-ci` builds a stand-in `BOOTX64_QWEN35.EFI` (no NVIDIA firmware required) and boots packed images in QEMU/OVMF across default (`0`), `256`, `16`, and `1024` MiB data partitions plus renamed and misnamed `LLM_ASM_GGUF` fallbacks. `make data-part-test GGUF=...` runs the same QEMU suite against a real `BOOTX64_QWEN35.EFI` and model GGUF.
 ## Historical M0 firmware tests
 
 M0 boots a hand-built AMD64 PE32+ EFI application, loads the Qwen3 ASML v2 model and the GA10x R610 ELF from the boot volume, exits firmware boot services and accepts commands over COM1. Both the El Torito DVD and GPT USB images passed on Q35/KVM with OVMF, 4 GiB of guest RAM and standard VGA. The guest and native test executable run the same NASM firmware-data and page-table code.

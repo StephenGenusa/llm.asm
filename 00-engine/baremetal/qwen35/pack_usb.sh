@@ -3,8 +3,9 @@ set -euo pipefail
 # Pack a real-hardware bootable UEFI GPT USB/SSD disk image:
 #   - Protective MBR + Primary/Backup GPT
 #   - LLM_ASM_ESP  (1..101 MiB): FAT32 EFI System Partition (/EFI/BOOT/BOOTX64.EFI + /GSP.DAT)
-#   - LLM_ASM_DATA (optional, --data-mib N, default 0): when non-zero, an empty FAT
-#     volume starting at 104 MiB (FAT32 from 64 MiB, FAT16 under that, type "basic data").
+#   - LLM_ASM_DATA (from 104 MiB, --data-mib MiB long, 256 unless given): an empty FAT
+#     volume for what the OS saves (apps, in /LLMASM). The OS never writes to the
+#     partition it boots from when this one is there. --data-mib 0 leaves it out.
 #   - LLM_ASM_GGUF (after it, to the end): ASMLGGUF superblock (4 KiB) + GGUF + optional
 #     PLE GGUF, then any further models (--add), each a GGUF + optional PLE GGUF
 # The loader finds the model partition by name (LLM_ASM_GGUF) in the GPT, so the data
@@ -20,9 +21,9 @@ set -euo pipefail
 # Write directly to a physical USB flash drive or SSD:
 #   sudo dd if=llm-asm-usb.img of=/dev/sdX bs=4M status=progress conv=fsync
 
-DATA_MIB=0
+DATA_MIB=256
 DATA_MIB_MIN=16                                # under this mkfs.fat has little to work with
-DATA_MIB_MAX=2097152                           # 2 TiB: the most a FAT volume of 512-byte sectors holds
+DATA_MIB_MAX=2097048                           # 2 TiB minus the 104 MiB offset: stays within 32-bit LBA (READ/WRITE 10)
 
 usage() {
     echo "Usage: $0 <model.gguf> <out.img> [BOOTX64_QWEN35.EFI] [GSP.DAT] [ple.gguf]" >&2

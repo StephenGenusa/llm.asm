@@ -116,7 +116,12 @@ disk_cmd:
     mov rax,[msc_blocks]
     shr rax,11
     call print_dec
-    say k_disk_part
+    lea rdi,[k_disk_part]
+    cmp byte [msc_part_is_data],0
+    je .part_lbl
+    lea rdi,[k_disk_data_part]
+.part_lbl:
+    call puts
     mov rax,[msc_part_lba]
     call print_dec
     say k_disk_open
