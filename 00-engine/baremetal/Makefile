@@ -27,7 +27,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test theme-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test theme-test agent-harness-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -619,7 +619,21 @@ fuzz: build/fuzz_http build/fuzz_json build/fuzz_dhcp build/fuzz_dns build/fuzz_
 	./build/fuzz_http_fetch -max_total_time=$(FUZZ_SECONDS) -max_len=4096 -dict=$(FUZZ_DIR)/http_fetch.dict build/corpus/http_fetch
 	./build/fuzz_http_get -max_total_time=$(FUZZ_SECONDS) -max_len=8192 -dict=$(FUZZ_DIR)/http.dict build/corpus/http_get
 
+# Preserve user-downloaded NVIDIA drivers, kernel-module trees, and GSP/MODEL links in build/.
+# Use `make distclean` to remove everything including build/.
 clean:
+	@if [ -d build ]; then \
+		find build -mindepth 1 -maxdepth 1 \
+			! -name 'NVIDIA-Linux-*' \
+			! -name 'open-gpu-kernel-modules-*' \
+			! -name '*.run' \
+			! -name 'GSP.DAT' \
+			! -name 'MODEL.DAT' \
+			-exec rm -rf -- {} +; \
+	fi
+	$(MAKE) -C qwen35 clean
+
+distclean:
 	rm -rf build
 	$(MAKE) -C qwen35 clean
 
