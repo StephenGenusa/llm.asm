@@ -142,11 +142,16 @@ xk_s_cmd:
     jne xk_s_cc
     ; Timed out: retire the outstanding command on the controller (xHCI 4.6.1.2)
     ; by asserting CRCR.CA while CRR is set, then drain until CRR clears.
+    ; Use a full 64-bit CRCR read-modify-write (matching xhci_kbd.inc and
+    ; xHCI 5.5) so controllers that commit CRCR on the high-dword write (such
+    ; as qemu-xhci) always latch CA while preserving any readable address bits.
     push rbx
     mov rax,[r14+XS_OP]
-    test dword [rax+0x18],8             ; CRR (Command Ring Running)?
+    mov rdx,[rax+0x18]
+    test edx,8                          ; CRR (Command Ring Running)?
     jz .ab_drain
-    mov dword [rax+0x18],4              ; CA (Command Abort)
+    or rdx,4                            ; CA (Command Abort)
+    mov [rax+0x18],rdx                  ; 64-bit CRCR write (low + high dwords)
     mov ebx,10000                       ; up to 500 ms in 50 us steps
 .ab_lp:
     call xk_s_pump

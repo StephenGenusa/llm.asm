@@ -123,9 +123,10 @@ _start:
     cmp dword [evt_rd],2                ; both events were drained
     require je
 
-    ; ---- Case 2: Command timeout writes CRCR.CA, waits for CRR=0, clears waiter ----
+    ; ---- Case 2: Command timeout writes 64-bit CRCR|CA, preserves address bits, waits for CRR=0 ----
     call sim_reset
-    mov dword [fake_op+0x18],8          ; CRR = 1 (Command Ring Running)
+    mov rax,0x123456789abcde48          ; nonzero 64-bit address fields + CRR=1 (bit 3)
+    mov [fake_op+0x18],rax
     mov dword [sim_abort_polls],3       ; clear CRR after 3 udelay steps once CA is written
     lea r15,[dma_block]
     lea r14,[r15+XK_ST]
@@ -139,6 +140,11 @@ _start:
     require je
     test dword [fake_op+0x18],8         ; CRR cleared before returning
     require jz
+    mov rax,[fake_op+0x18]
+    and rax,~0x3f                       ; 64-bit address fields must be preserved
+    mov rdx,0x123456789abcde40
+    cmp rax,rdx
+    require je
     ; Now a late completion for the timed-out command (slot 0) arrives before the next
     ; command (slot 1): the next command must ignore slot 0 and match slot 1.
     lea rdi,[dma_block + XK_CMD + 0]    ; late completion for timed-out slot 0 (cc=19)
