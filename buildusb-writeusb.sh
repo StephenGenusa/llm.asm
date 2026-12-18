@@ -15,6 +15,8 @@
 #   --no-log               don't save the boot log to NVRAM automatically
 #   --diag                 add the photographable bring-up dump (implies the log)
 #   --build-only           build the image, don't write it
+#   --data-mib N           size of the partition the OS saves to (apps), in MiB:
+#                          256 unless given, 16 or more, 0 for none
 #   --yes                  don't ask for confirmation before writing
 #   --list                 list the model names and the USB disks, then exit
 #
@@ -145,10 +147,11 @@ fi
 gb() { awk -v b="$1" 'BEGIN{printf "%.1f GB", b/1e9}'; }
 
 # Exact image size produced by qwen35/pack_usb.sh for the given file sizes (bytes):
-# 104 MiB ESP/GPT + 4 KiB superblock + each payload 4 KiB-aligned, rounded up to
-# 1 MiB, plus 1 MiB tail for the backup GPT.
+# 104 MiB ESP/GPT + the data partition + 4 KiB superblock + each payload 4 KiB-aligned,
+# rounded up to 1 MiB, plus 1 MiB tail for the backup GPT.
+DATA_MIB=256
 packed_image_bytes() {
-    local data_end=$(( 104*1024*1024 + 4096 )) sz
+    local data_end=$(( (104 + DATA_MIB)*1024*1024 + 4096 )) sz
     for sz in "$@"; do
         data_end=$(( ((data_end + 4095) / 4096) * 4096 + sz ))
     done
@@ -224,6 +227,7 @@ usage() {
     echo "  --no-log               don't save the boot log to NVRAM (default: saved)"
     echo "  --diag                 add the photographable bring-up dump"
     echo "  --build-only           build the image in scratch/usb/, don't write it"
+    echo "  --data-mib N           MiB for what the OS saves (apps): default 256, 0 for none"
     echo "  --yes                  skip the \"type the drive name\" confirmation"
     echo "  --list                 show only the models and drives"
     echo
@@ -249,6 +253,10 @@ while (( $# )); do
         --no-log) LOG="" ;;
         --diag) DIAG=1 ;;
         --build-only) BUILD_ONLY=1 ;;
+        --data-mib) shift
+                    [[ ${1:-} =~ ^[0-9]+$ ]] && (( 10#$1 == 0 || (10#$1 >= 16 && 10#$1 <= 2097152) )) \
+                        || die "--data-mib takes 0 or a whole number of MiB from 16 up"
+                    DATA_MIB=$((10#$1)) ;;
         --yes|-y) YES=1 ;;
         --list|-l) list_all; exit 0 ;;
         -h|--help) usage; exit 0 ;;
@@ -323,7 +331,7 @@ mk=(make -s -C "$BM" TARGET="$TARGET" FIRMWARE="$FIRMWARE" GSP_FIRMWARE="$FIRMWA
 info "Building the EFI loader and engine"
 "${mk[@]}" qwen35-efi
 info "Packing $IMG"
-pack=("${GGUFS[0]}" "$IMG" build/BOOTX64_QWEN35.EFI build/GSP.DAT "${PLES[0]}" --name "${DESCS[0]}")
+pack=("${GGUFS[0]}" "$IMG" build/BOOTX64_QWEN35.EFI build/GSP.DAT "${PLES[0]}" --name "${DESCS[0]}" --data-mib "$DATA_MIB")
 for (( _i = 1; _i < ${#GGUFS[@]}; _i++ )); do
     pack+=(--add "${GGUFS[_i]}" "${PLES[_i]}" "${DESCS[_i]}")
 done

@@ -27,7 +27,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test app-store-test app-save-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -107,8 +107,12 @@ iso: build/BOOTX64_QWEN35.EFI
 	bash qwen35/pack_iso.sh "$(GGUF)" "$(ISO_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)"
 
 usb-img: build/BOOTX64_QWEN35.EFI
-	@if [ -z "$(GGUF)" ]; then echo "Usage: make usb-img GGUF=/path/to/model.gguf [PLE_GGUF=/path/to/ple.gguf] [TARGET=nvidia-ga10x] [USB_OUT=out-usb.img]"; exit 1; fi
-	bash qwen35/pack_usb.sh "$(GGUF)" "$(USB_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)"
+	@if [ -z "$(GGUF)" ]; then echo "Usage: make usb-img GGUF=/path/to/model.gguf [PLE_GGUF=/path/to/ple.gguf] [TARGET=nvidia-ga10x] [USB_OUT=out-usb.img] [DATA_MIB=256]"; exit 1; fi
+	bash qwen35/pack_usb.sh "$(GGUF)" "$(USB_OUT)" build/BOOTX64_QWEN35.EFI build/GSP.DAT "$(PLE_GGUF)" $(if $(DATA_MIB),--data-mib $(DATA_MIB))
+
+# The layout of the USB image (partition table, data partition, model area), from stand-in files.
+pack-usb-test: tests/test_pack_usb.py qwen35/pack_usb.sh
+	python3 tests/test_pack_usb.py
 
 # TARGET_DEFINES selects the target's GSP signature section in radix3.asm; the chip stamp
 # rebuilds these objects when TARGET switches between GA102 and AD102.
@@ -465,6 +469,12 @@ build/usbmsc/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* driv
 usb-msc-test: build/usbmsc/BOOTX64.EFI tests/usb_msc_qemu_test.py
 	@if [ -z "$(USB_IMG)" ]; then echo "Usage: make usb-msc-test USB_IMG=/path/to/usb.img (from make usb-img)"; exit 1; fi
 	python3 tests/usb_msc_qemu_test.py "$(USB_IMG)" build/usbmsc/BOOTX64.EFI build/usbmsc/qemu
+
+# The data partition in QEMU: images packed here with several --data-mib sizes must boot (the
+# loader finds the models behind the data partition) and keep saved apps where they belong.
+data-part-test: build/usbmsc/BOOTX64.EFI tests/data_part_qemu_test.py qwen35/pack_usb.sh
+	@if [ -z "$(GGUF)" ]; then echo "Usage: make data-part-test GGUF=/path/to/model.gguf"; exit 1; fi
+	python3 tests/data_part_qemu_test.py "$(GGUF)" build/usbmsc/BOOTX64.EFI build/GSP.DAT build/usbmsc/qemu_data
 
 # Saved apps across reboots, in QEMU, through the agent's tools (shell command apptest).
 app-save-test: build/usbmsc/BOOTX64.EFI tests/app_store_qemu_test.py
