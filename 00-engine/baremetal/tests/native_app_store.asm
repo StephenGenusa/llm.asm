@@ -14,7 +14,9 @@ section .text
 
 global t_as_reset, t_as_put, t_as_meta, t_as_src, t_as_fname
 global t_as_save, t_as_save_all, t_as_load, t_as_load_all, t_as_text, t_as_ext
+global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc
 
+%include "os/doc_fs.inc"                ; the docs: the real registry
 %include "os/app_store.inc"
 
 ; ---- the registry ------------------------------------------------------------
@@ -221,6 +223,30 @@ t_as_reset:
     mov ecx,APP_MAX_SLOTS*APP_META_SZ
     xor eax,eax
     rep stosb
+    jmp doc_fs_init
+
+; t_ds_put(name, length, text, length) -> slot or -1
+t_ds_put:
+    jmp doc_fs_write
+t_ds_meta:
+    jmp doc_meta_ptr
+t_ds_text:
+    jmp doc_text_ptr
+
+; t_as_save_doc(slot) -> code
+t_as_save_doc:
+    POISON
+    call app_store_save_doc
+    UNPOISON
+    ret
+
+; t_as_load_doc(name, length) -> code
+t_as_load_doc:
+    POISON
+    mov ecx,esi
+    mov rsi,rdi
+    call app_store_load_doc
+    UNPOISON
     ret
 
 ; t_as_put(name, length, source, length, language, open) -> slot or -1
@@ -251,13 +277,16 @@ t_as_save:
     UNPOISON
     ret
 
-; t_as_save_all(&failed) -> saved
+; t_as_save_all(&failed, &docs) -> apps saved
 t_as_save_all:
     POISON
     push rdi
+    push rsi
     call app_store_save_all
+    pop rsi
     pop rdi
     mov [rdi],edx
+    mov [rsi],ecx
     UNPOISON
     ret
 
@@ -276,13 +305,16 @@ t_as_load:
     UNPOISON
     ret
 
-; t_as_load_all(&failed) -> loaded
+; t_as_load_all(&failed, &docs) -> apps loaded
 t_as_load_all:
     POISON
     push rdi
+    push rsi
     call app_store_load_all
+    pop rsi
     pop rdi
     mov [rdi],edx
+    mov [rsi],ecx
     UNPOISON
     ret
 
@@ -297,4 +329,6 @@ section .bss
 app_meta:       resb APP_MAX_SLOTS*APP_META_SZ
 app_src_pool:   resb APP_MAX_SLOTS*APP_SRC_CAP
 app_last_err:   resb APP_ERR_CAP
+doc_meta:       resb DOC_MAX_SLOTS*DOC_META_SZ
+doc_pool:       resb DOC_MAX_SLOTS*DOC_TEXT_CAP
 %include "os/app_store_state.inc"

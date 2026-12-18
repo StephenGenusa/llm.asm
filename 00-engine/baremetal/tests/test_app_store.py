@@ -21,7 +21,8 @@ T.WORK.mkdir(parents=True, exist_ok=True)
 LIB = T.LIB
 OK, E_IO, E_NOFS, E_CORRUPT, E_NOTFOUND, E_FULL, E_NAME, E_BIG, E_TYPE, E_DIRFULL, E_WP, E_NOTMOUNTED = range(12)
 E_CLASH, E_LANG, E_COMPILE = 20, 21, 22
-C, WEB, ASM = 1, 2, 3
+C, WEB, ASM, DOC = 1, 2, 3, 4            # DOC: what os/app_store.inc calls a doc's file, no app language
+DOC_CAP = 8192
 READY, ERROR = 1, 2
 SRC_CAP, SLOTS = 16384, 16
 
@@ -32,9 +33,14 @@ LIB.t_as_src.argtypes = [ctypes.c_uint]
 LIB.t_as_src.restype = ctypes.c_void_p
 LIB.t_as_fname.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_char_p]
 LIB.t_as_save.argtypes = [ctypes.c_uint]
-LIB.t_as_save_all.argtypes = [ctypes.POINTER(ctypes.c_uint)]
+LIB.t_as_save_all.argtypes = [ctypes.POINTER(ctypes.c_uint)] * 2
 LIB.t_as_load.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint]
-LIB.t_as_load_all.argtypes = [ctypes.POINTER(ctypes.c_uint)]
+LIB.t_as_load_all.argtypes = [ctypes.POINTER(ctypes.c_uint)] * 2
+LIB.t_ds_put.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint]
+for f in (LIB.t_ds_meta, LIB.t_ds_text):
+    f.argtypes, f.restype = [ctypes.c_uint], ctypes.c_void_p
+LIB.t_as_save_doc.argtypes = [ctypes.c_uint]
+LIB.t_as_load_doc.argtypes = [ctypes.c_char_p, ctypes.c_uint]
 LIB.t_as_text.argtypes = [ctypes.c_int]
 LIB.t_as_text.restype = ctypes.c_char_p
 LIB.t_as_ext.argtypes = [ctypes.c_char_p]
@@ -50,7 +56,7 @@ def fnv16(name):
 def file_of(name, lang=C):
     """The file an app is saved in, worked out here."""
     name = name.encode() if isinstance(name, str) else name
-    ext = "C" if lang == C else "HTM"
+    ext = {C: "C", WEB: "HTM", DOC: "MD"}[lang]
     if len(name) <= 8 and all(chr(b) in "abcdefghijklmnopqrstuvwxyz0123456789_-" for b in name):
         return f"{name.decode().upper()}.{ext}"
     four = "".join(chr(b).upper() if chr(b).isascii() and chr(b).isalnum() else "_" for b in name[:4]).ljust(4, "_")
@@ -59,6 +65,8 @@ def file_of(name, lang=C):
 
 def header(name, lang=C):
     name = name.encode() if isinstance(name, str) else name
+    if lang == DOC:
+        return b"<!-- llm.asm doc: " + name + b" -->\n"
     return b"// llm.asm app: " + name + b"\n" if lang == C else b"<!-- llm.asm app: " + name + b" -->\n"
 
 
@@ -93,14 +101,53 @@ def slot_of(name):
     raise KeyError(name)
 
 
+def dput(name, text):
+    name = name.encode() if isinstance(name, str) else name
+    return LIB.t_ds_put(name, len(name), text, len(text))
+
+
+def docs():
+    """The docs in RAM: {name: text}."""
+    out = {}
+    for slot in range(SLOTS):
+        meta = ctypes.string_at(LIB.t_ds_meta(slot), 64)
+        if meta[0]:
+            out[meta[:32].split(b"\0")[0].decode("latin-1")] = ctypes.string_at(LIB.t_ds_text(slot), struct.unpack_from("<I", meta, 32)[0])
+    return out
+
+
+def dslot(name):
+    for slot in range(SLOTS):
+        if ctypes.string_at(LIB.t_ds_meta(slot), 32).split(b"\0")[0] == name.encode():
+            return slot
+    raise KeyError(name)
+
+
+def dload(name):
+    return LIB.t_as_load_doc(name.encode(), len(name))
+
+
+def save_all3():
+    """(apps saved, docs saved, apps and docs not saved)"""
+    failed, ndocs = ctypes.c_uint(99), ctypes.c_uint(99)
+    return LIB.t_as_save_all(ctypes.byref(failed), ctypes.byref(ndocs)), ndocs.value, failed.value
+
+
+def load_all3():
+    failed, ndocs = ctypes.c_uint(99), ctypes.c_uint(99)
+    return LIB.t_as_load_all(ctypes.byref(failed), ctypes.byref(ndocs)), ndocs.value, failed.value
+
+
 def save_all():
-    failed = ctypes.c_uint(99)
-    return LIB.t_as_save_all(ctypes.byref(failed)), failed.value
+    apps_, ndocs, failed = save_all3()
+    assert ndocs == 0, ndocs
+    return apps_, failed
 
 
 def load_all():
-    failed = ctypes.c_uint(99)
-    return LIB.t_as_load_all(ctypes.byref(failed)), failed.value
+    apps_, ndocs, failed = load_all3()
+    assert ndocs == 0, ndocs
+    return apps_, failed
 
 
 def load(name, open_=0):
@@ -145,7 +192,8 @@ class FileNames(Case):
     def test_which_files_are_apps(self):
         for file, lang in (("A.C", C), ("ABCDEFGH.C", C), ("A.HTM", WEB), ("ABCDEFGH.HTM", WEB), ("A.H", 0), ("A.CC", 0),
                            ("A.CPP", 0), ("A.HT", 0), ("A.HTX", 0), ("A.XTM", 0), ("A.HXM", 0), ("A.TXT", 0), ("C", 0),
-                           ("HTM", 0), ("ABCDEFGH", 0), ("A.D", 0), ("A.B", 0), ("C.TXT", 0), ("HTM.BIN", 0)):
+                           ("HTM", 0), ("ABCDEFGH", 0), ("A.D", 0), ("A.B", 0), ("C.TXT", 0), ("HTM.BIN", 0),
+                           ("A.MD", DOC), ("ABCDEFGH.MD", DOC), ("A.M", 0), ("A.MDX", 0), ("A.MC", 0), ("A.XD", 0), ("MD", 0), ("MD.TXT", 0)):
             with self.subTest(file=file):
                 self.assertEqual(LIB.t_as_ext(file.encode()), lang)
 
@@ -429,6 +477,221 @@ class FilesFromElsewhere(Case):
         d = self.disk(huge.bytes())
         self.assertEqual(LIB.t_as_save(slot_of("calc")), E_CLASH)
         self.assertEqual(d.img().get("LLMASM/CALC.C"), bytes(SRC_CAP + 500))
+
+
+class Docs(Case):
+    """The model's notes (os/doc_fs.inc) go to the drive with the apps, as NAME.MD."""
+    DOCS = {
+        "calc": b"# calc\n\nAdds. Next: subtract.\n",                  # an app has this name too
+        "Self Test": b"notes without a line end",
+        "plan": b"\xe2\x9c\x93 done\r\n- [ ] more\r\n",
+        "tricky": b"<!-- llm.asm doc: other -->\nits own first line looks like ours\n",
+        "big": T.blob(DOC_CAP - 1),                                     # the largest there is
+        "one": b"x",
+    }
+
+    def fill(self):
+        put("calc", b"int a;")
+        put("page", b"<p>", WEB)
+        for name, text in self.DOCS.items():
+            self.assertGreaterEqual(dput(name, text), 0, name)
+
+    def test_a_doc_is_saved_as_its_text_under_one_line(self):
+        self.assertEqual(fname("calc", DOC), (OK, "CALC.MD"))
+        self.assertEqual(fname("Self Test", DOC), (OK, file_of("Self Test", DOC)))
+        for label, make in (("FAT16", T.F16), ("FAT32 as the USB image has it", T.ESP)):
+            LIB.t_as_reset()
+            d = self.disk(make())
+            self.fill()
+            self.assertEqual(save_all3(), (2, len(self.DOCS), 0))
+            self.assertEqual(d.read("CALC.MD"), (E_NOTFOUND, 0))     # back in the root
+            img = self.clean(d)
+            with self.subTest(volume=label):
+                self.assertEqual(img.names("LLMASM"), sorted(["CALC.C", "PAGE.HTM"] + [file_of(n, DOC) for n in self.DOCS]))
+                for name, text in self.DOCS.items():
+                    self.assertEqual(img.get("LLMASM/" + file_of(name, DOC)), header(name, DOC) + text, name)
+                self.assertEqual(img.get("LLMASM/CALC.C"), header("calc") + b"int a;")
+
+    def test_after_a_reboot_the_docs_are_back(self):
+        d = self.disk(T.F32())
+        self.fill()
+        self.assertEqual(save_all3(), (2, len(self.DOCS), 0))
+        d = self.reboot(d)
+        self.assertEqual(docs(), {})
+        self.assertEqual(load_all3(), (2, len(self.DOCS), 0))
+        self.assertEqual(docs(), {n: t for n, t in self.DOCS.items()})
+        self.assertEqual(apps(), {"calc": (C, READY, b"int a;", 0), "page": (WEB, READY, b"<p>", 0)})   # and no doc became an app
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+        self.assertEqual(d.read("CALC.MD"), (E_NOTFOUND, 0))
+
+    def test_saving_again_replaces(self):
+        d = self.disk(T.F16())
+        dput("plan", b"first, and the longer of the two")
+        self.assertEqual(save_all3(), (0, 1, 0))
+        dput("plan", b"second")
+        self.assertEqual(save_all3(), (0, 1, 0))
+        img = self.clean(d)
+        self.assertEqual(img.names("LLMASM"), ["PLAN.MD"])
+        self.assertEqual(img.get("LLMASM/PLAN.MD"), header("plan", DOC) + b"second")
+
+    def test_one_doc_saved_and_brought_back(self):
+        d = self.disk(T.F16())
+        self.fill()
+        self.assertEqual(LIB.t_as_save_doc(dslot("plan")), OK)
+        self.assertEqual(LIB.t_as_save_doc(dslot("calc")), OK)
+        self.assertEqual(d.read("PLAN.MD"), (E_NOTFOUND, 0))
+        self.assertEqual(self.clean(d).names("LLMASM"), ["CALC.MD", "PLAN.MD"])      # the doc, not the app of its name
+        dput("plan", b"changed in RAM")
+        dput("calc", b"changed too")
+        self.assertEqual(dload("plan"), OK)
+        self.assertEqual(docs()["plan"], self.DOCS["plan"])
+        self.assertEqual(docs()["calc"], b"changed too")
+        self.assertEqual(apps()["calc"][2], b"int a;")
+        self.assertEqual(d.read("PLAN.MD"), (E_NOTFOUND, 0))
+        self.assertEqual(dload("one"), E_NOTFOUND)              # in RAM, not saved
+        self.assertEqual(dload("page"), E_NOTFOUND)             # an app is saved under that name, no doc
+        self.assertEqual(load("plan"), E_NOTFOUND)              # and a doc is no app
+        self.assertEqual(dload("a\nb"), E_NAME)
+        self.assertEqual(d.read("PLAN.MD"), (E_NOTFOUND, 0))
+        self.assertEqual(LIB.t_as_save_doc(11), E_NOTFOUND)     # an empty slot
+
+    def test_loading_one_doc_that_is_not_there_to_load(self):
+        img = T.Img(T.F16())
+        img.put(header("plan", DOC) + b"in the root, not ours", "PLAN.MD")
+        d = self.disk(img.bytes())
+        before = d.vol()
+        self.assertEqual(dload("plan"), E_NOTFOUND)             # no /LLMASM: none is made, and the root is not searched
+        self.assertEqual(docs(), {})
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(LIB.t_get(T.S_WCALLS), 0)
+        img.run("mmd", "::/LLMASM")
+        files = {"HUGE.MD": bytes(SRC_CAP + 500), "BARE.MD": header("bare", DOC), "OVER.MD": b"o" * DOC_CAP,
+                 "MINE.MD": b"by hand", "FIRST.MD": header("first", DOC) + b"1"}
+        for name, data in files.items():
+            img.put(data, "LLMASM/" + name)
+        vol = img.bytes()
+        d = self.disk(vol)
+        self.assertEqual(dload("first"), OK)                    # into the first slot
+        self.assertEqual(dload("mine"), OK)                     # no line of ours: the file's name, all of its text
+        self.assertEqual(docs(), {"first": b"1", "mine": b"by hand"})
+        dput("huge", b"kept")
+        dput("bare", b"kept")
+        dput("over", b"kept")
+        for name in ("huge", "bare", "over"):                   # too large to be one, no text, more text than a doc holds
+            self.assertEqual(dload(name), E_NOTFOUND, name)
+            self.assertEqual(docs()[name], b"kept")
+        self.assertEqual(d.vol(), vol)
+        self.assertEqual(LIB.t_get(T.S_READS) > 0, True)
+        d = self.disk(vol)
+        dput("mine", b"in RAM")
+        k = 0
+        while True:                                             # a read that fails: said so, and the doc in RAM stays
+            k += 1
+            LIB.t_set(T.S_RFAIL, k)
+            rc = dload("mine")
+            fired = LIB.t_get(T.S_RFAIL) == 0
+            LIB.t_set(T.S_RFAIL, 0)
+            if not fired:
+                break
+            self.assertEqual(rc, E_IO, k)
+            self.assertEqual(docs()["mine"], b"in RAM")
+            self.assertEqual(d.read("MINE.MD"), (E_NOTFOUND, 0))
+        self.assertGreater(k, 2)
+
+    def test_markdown_written_on_another_computer_is_a_doc(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        img.put(b"# Read me\n\nBy hand.\n", "LLMASM/README.MD")
+        img.put(header("Snake Game 2", DOC) + b"edited elsewhere\n", "LLMASM/SNAKXXXX.MD")
+        img.put(b"<!-- llm.asm app: page -->\nan app's line makes no doc name\n", "LLMASM/ODD.MD")
+        img.put(b"int a;", "LLMASM/README.C")
+        img.put(b"text", "LLMASM/NOTES.TXT")
+        img.run("mmd", "::/LLMASM/DIR.MD")
+        self.disk(img.bytes())
+        self.assertEqual(load_all3(), (1, 3, 0))
+        self.assertEqual(docs(), {"readme": b"# Read me\n\nBy hand.\n", "Snake Game 2": b"edited elsewhere\n",
+                                  "odd": b"<!-- llm.asm app: page -->\nan app's line makes no doc name\n"})
+        self.assertEqual(apps(), {"readme": (C, READY, b"int a;", 0)})
+
+    def test_files_that_cannot_be_docs_are_counted_and_the_rest_load(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        files = {"GOOD.MD": b"ok", "EMPTY.MD": b"", "BARE.MD": header("bare", DOC), "EDGE.MD": b"e" * (DOC_CAP - 1),
+                 "OVER.MD": b"o" * DOC_CAP, "HUGE.MD": bytes(SRC_CAP + 500), "NAMED.MD": header('a"b', DOC) + b"x", "LAST.MD": b"last"}
+        for name, data in files.items():
+            img.put(data, "LLMASM/" + name)
+        d = self.disk(img.bytes())
+        before = d.vol()
+        self.assertEqual(load_all3(), (0, 3, 5))
+        self.assertEqual(docs(), {"good": b"ok", "edge": b"e" * (DOC_CAP - 1), "last": b"last"})
+        self.assertEqual(d.vol(), before)
+
+    def test_more_docs_on_the_drive_than_ram_holds(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        for i in range(SLOTS + 3):
+            img.put(b"doc %d" % i, "LLMASM/D%d.MD" % i)
+        img.put(b"int a;", "LLMASM/APP.C")
+        self.disk(img.bytes())
+        self.assertEqual(load_all3(), (1, SLOTS, 3))
+        self.assertEqual(len(docs()), SLOTS)
+
+    def test_another_docs_file_is_not_overwritten(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        taken = header("someone else", DOC) + b"theirs"
+        img.put(taken, "LLMASM/PLAN.MD")
+        img.put(b"by hand", "LLMASM/MINE.MD")
+        d = self.disk(img.bytes())
+        dput("plan", b"mine")
+        dput("mine", b"mine")
+        before = d.vol()
+        self.assertEqual(LIB.t_as_save_doc(dslot("plan")), E_CLASH)
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(dload("plan"), E_NOTFOUND)             # nor loaded as this doc
+        self.assertEqual(save_all3(), (0, 1, 1))                # the one without a line is this doc: its name
+        img = self.clean(d)
+        self.assertEqual(img.get("LLMASM/PLAN.MD"), taken)
+        self.assertEqual(img.get("LLMASM/MINE.MD"), header("mine", DOC) + b"mine")
+
+    def test_an_app_and_its_doc_fail_apart(self):
+        d = self.disk(T.F16())
+        put("calc", b"int a;")
+        dput("calc", b"notes")
+        LIB.t_set(T.S_WP, 1)
+        before = d.vol()
+        self.assertEqual(LIB.t_as_save_doc(dslot("calc")), E_WP)
+        self.assertEqual(save_all3(), (0, 0, 2))
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(docs(), {"calc": b"notes"})
+        self.disk(bytes(1 << 20), mount=False)
+        self.assertEqual(LIB.t_as_save_doc(dslot("calc")), E_NOTMOUNTED)
+        self.assertEqual(dload("calc"), E_NOTMOUNTED)
+        self.assertEqual(save_all3(), (0, 0, 2))
+        self.assertEqual(load_all3(), (0, 0, 0))
+
+    def test_read_errors_while_loading_docs(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        img.put(b"a" * 3000, "LLMASM/A.MD")
+        img.put(b"b" * 3000, "LLMASM/B.MD")
+        vol = img.bytes()
+        self.disk(vol)
+        self.assertEqual(load_all3(), (0, 2, 0))
+        reads = LIB.t_get(T.S_READS)
+        for k in range(1, reads + 1):
+            LIB.t_as_reset()
+            d = self.disk(vol)
+            LIB.t_set(T.S_RFAIL, k)
+            napps, ndocs, failed = load_all3()
+            LIB.t_set(T.S_RFAIL, 0)                             # (the last ones are past what a load reads)
+            got = docs()
+            with self.subTest(read=k):
+                self.assertEqual((napps, ndocs), (0, len(got)))
+                self.assertLessEqual(ndocs + failed, 2)
+                for name, text in got.items():                  # what is loaded is whole
+                    self.assertEqual(text, name.encode() * 3000)
+                self.assertEqual(d.read("A.MD"), (E_NOTFOUND, 0))
 
 
 class WhenItCannot(Case):

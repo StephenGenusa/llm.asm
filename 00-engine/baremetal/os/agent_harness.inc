@@ -1605,14 +1605,19 @@ agent_exec_tool:
     je .as_fail
     cmp dword [ag_arg_name_len],0
     jne .sv_one
-    push rdi                            ; no name: all of them
+    push rdi                            ; no name: all of them, and the docs
     call app_store_save_all
     pop rdi
     mov r12d,eax
     mov r13d,edx
+    mov ebx,ecx
     lea rsi,[k_ar_sv_all]
     call http_buf_puts
     mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ar_sv_docs]
+    call http_buf_puts
+    mov eax,ebx
     call http_buf_u64
     lea rsi,[k_ar_sv_not]
     call http_buf_puts
@@ -1621,29 +1626,63 @@ agent_exec_tool:
     lea rsi,[k_ar_close]
     call http_buf_puts
     jmp .as_logged
-.sv_one:
+.sv_one:                                ; the app of that name, the doc of that name, or both
+    xor ebx,ebx                         ; bit 0: an app was saved, bit 1: a doc
     push rdi
     lea rdi,[ag_arg_name]
     mov esi,[ag_arg_name_len]
     call app_fs_find
     pop rdi
     cmp eax,0
-    jl .as_none
+    jl .sv_doc
     push rdi
     mov edi,eax
     call app_store_save
     pop rdi
     test eax,eax
     jnz .as_fail
+    or ebx,1
+    mov rax,[app_store_fname]           ; the doc's file takes its place
+    mov [app_store_fname2],rax
+    mov rax,[app_store_fname+8]
+    mov [app_store_fname2+8],rax
+.sv_doc:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call doc_fs_find
+    pop rdi
+    cmp eax,0
+    jl .sv_answer
+    push rdi
+    mov edi,eax
+    call app_store_save_doc
+    pop rdi
+    test eax,eax
+    jnz .as_fail
+    or ebx,2
+.sv_answer:
+    test ebx,ebx
+    jz .as_none
     lea rsi,[k_ar_rd_0]
     call http_buf_puts
     lea rsi,[ag_arg_name]
     mov edx,[ag_arg_name_len]
     call json_escape_append
+    test ebx,1
+    jz .sv_doc_file
     lea rsi,[k_ar_sv_file]
+    call http_buf_puts
+    lea rsi,[app_store_fname2]
+    call http_buf_puts
+.sv_doc_file:
+    test ebx,2
+    jz .sv_close
+    lea rsi,[k_ar_sv_doc]
     call http_buf_puts
     lea rsi,[app_store_fname]
     call http_buf_puts
+.sv_close:
     lea rsi,[k_ar_close_q]
     call http_buf_puts
     jmp .as_logged
@@ -1662,14 +1701,35 @@ agent_exec_tool:
     mov r9d,[ag_arg_open]
     call app_store_load
     pop rdi
+    mov ebx,eax                         ; 0: the app is loaded
     test eax,eax
+    jz .ld_doc
+    cmp eax,FAT_E_NOTFOUND              ; no app of that name is saved: a doc may be
+    jne .as_fail
+.ld_doc:
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    call app_store_load_doc
+    pop rdi
+    mov r13d,eax                        ; 0: the doc is loaded
+    test eax,eax
+    jz .ld_answer
+    cmp eax,FAT_E_NOTFOUND
+    jne .as_fail
+    test ebx,ebx                        ; neither
     jnz .as_fail
+.ld_answer:
     lea rsi,[k_ar_rd_0]
     call http_buf_puts
     lea rsi,[ag_arg_name]
     mov edx,[ag_arg_name_len]
     call json_escape_append
     lea rsi,[k_ar_close_q]
+    test r13d,r13d
+    jnz .ld_close
+    lea rsi,[k_ar_ld_doc]
+.ld_close:
     call http_buf_puts
 .as_logged:
     push rdi
@@ -3484,7 +3544,12 @@ os_main_run:
     call wm_chat_puts
     call app_store_save_all
     mov ebx,edx
+    push rcx                            ; docs saved
     mov edi,eax
+    call wm_chat_print_u64
+    lea rdi,[k_os_save_apps]
+    call wm_chat_puts
+    pop rdi
     call wm_chat_print_u64
     lea rdi,[k_os_save_1]
     call wm_chat_puts

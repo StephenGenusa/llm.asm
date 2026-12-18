@@ -449,7 +449,7 @@ build/libfat_test.so: tests/native_fat.asm drivers/usb_storage/fat.inc drivers/u
 build/app_fs_defs.inc: os/app_fs.inc | build
 	grep '^%define' $< > $@
 
-build/libapp_store_test.so: tests/native_app_store.asm tests/native_fat.asm os/app_store.inc os/app_store_state.inc \
+build/libapp_store_test.so: tests/native_app_store.asm tests/native_fat.asm os/app_store.inc os/app_store_state.inc os/doc_fs.inc \
 		drivers/usb_storage/fat.inc drivers/usb_storage/fat_state.inc build/app_fs_defs.inc | build
 	nasm -Werror -f elf64 $< -o build/native_app_store.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_app_store.o
