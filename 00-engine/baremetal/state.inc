@@ -438,6 +438,7 @@ ag_stop_req:        resb 1                ; Esc pressed during generation
 ag_coding_shown:    resb 1
 ag_step_http:       resb 1
 agent_http_tools:   resb 1
+os_cmd_unload:      resb 1                ; the chat command being run is /unload, not /delete
 agent_http_sampled: resb 1                ; this API request changed the sampler; restore after
 ag_tc_passthru:     resb 1                ; this API request's tool calls go back to the caller
 wm_str_buf:         resb 128

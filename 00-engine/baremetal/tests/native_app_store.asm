@@ -15,7 +15,7 @@ section .text
 global t_as_reset, t_as_put, t_as_meta, t_as_src, t_as_fname
 global t_as_save, t_as_save_all, t_as_load, t_as_load_all, t_as_text, t_as_ext
 global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc, t_as_delete
-global t_as_scan, t_as_scan_out
+global t_as_scan, t_as_scan_out, t_as_unload
 
 %include "os/doc_fs.inc"                ; the docs: the real registry
 %include "os/app_store.inc"
@@ -251,6 +251,30 @@ t_as_delete:
     pop rdi
     mov [rdi],edx
     UNPOISON
+    ret
+
+; t_as_unload(name, length, &what) -> code
+t_as_unload:
+    POISON
+    push rdx
+    mov ecx,esi
+    mov rsi,rdi
+    mov rdi,-1                          ; the name is in rsi and nowhere else
+    call app_store_unload
+    pop rdi
+    mov [rdi],edx
+    UNPOISON
+    ret
+
+; app_fs_delete(edi = slot): the stand-in forgets the app
+app_fs_delete:
+    call app_meta_ptr
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,APP_META_SZ
+    rep stosb
+    mov rax,-1                          ; as the real one, which redraws: it returns nothing
+    mov rdx,-1
     ret
 
 ; t_as_scan() -> code
