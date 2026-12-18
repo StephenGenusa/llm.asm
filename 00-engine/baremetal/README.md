@@ -151,8 +151,9 @@ On the Qwen EFI image, `os/compaction.inc` compacts the live conversation before
 | Automatic | On by default (`/compact auto on|off` toggles, `/compact auto` shows state). Triggers before a turn at `min(80% of max_seq, max_seq - 1536)` (floored at `max_seq / 2`, so `2048`-token windows trigger at `1024` rather than resetting every turn). |
 | Top bar | `CTX pos/maxK` turns amber at ≥ 75% and red at ≥ 90%. |
 | Fallbacks | If remaining headroom is too tight, the model returns empty text, or `Esc` cancels compaction, the OS falls back to resetting with the deterministic app/doc anchor and last-turn tail and reports `[compacted (state only): ...]`. |
+| Prefix snapshot | `qwen35/bm_prefix.inc` snapshots the DeltaNet linear-layer states, Qwen4 PLE/HC history, and `head_in` at the largest 128-token chunk boundary inside the system prompt using optional leftover VRAM (falls back cleanly to cold prefill on OOM). On `/compact`, `/clear`, or matching stateless HTTP turns, full-attention KV rows `0..N-1` stay intact and the snapshot is restored in one GPU copy graph. |
 
-Tests: `make compaction-test` (`tests/native_compaction.asm`, `tests/test_compaction.py`) runs `os/compaction.inc`, `os/chat_families.inc`, `os/doc_fs.inc`, and `hal/llm_ops.inc` in a Linux process against a mock HAL engine (15 cases covering thresholds across `2K..64K`, budget math, `/compact` parsing, deterministic anchors, tail clamping/rollback, `Esc`/empty/no-headroom fallbacks, repeated compaction, and guard bands).
+Tests: `make compaction-test` (`tests/native_compaction.asm`, `tests/test_compaction.py`) runs `os/compaction.inc`, `os/chat_families.inc`, `os/doc_fs.inc`, and `hal/llm_ops.inc` in a Linux process against a mock HAL engine (15 cases covering thresholds across `2K..64K`, budget math, `/compact` parsing, deterministic anchors, tail clamping/rollback, `Esc`/empty/no-headroom fallbacks, repeated compaction, and guard bands). `make bm-prefix-test` (`tests/native_bm_prefix.asm`, `tests/test_bm_prefix.py`) tests the prefix snapshot controller for both Qwen3.5/3.6 and Qwen4 (+/- MTP).
 
 ## Historical M0 firmware tests
 
