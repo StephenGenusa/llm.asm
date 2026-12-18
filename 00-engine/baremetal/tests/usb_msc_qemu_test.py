@@ -15,7 +15,7 @@ with no USB keyboard at all (not supported: must boot and say so); plugged in af
 partition that fsck.fat and mtools then check. Commands are typed on the USB keyboard where the
 case says so: its reports share the event ring with the drive's transfers.
 """
-import os, shutil, socket, subprocess, sys, time
+import hashlib, os, shutil, socket, subprocess, sys, time
 
 img, efi = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 work = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else "build/usbmsc/qemu")
@@ -97,12 +97,45 @@ def check(name, cond, text):
 
 def usb_line(text): return next((l for l in text.split("\n") if l.startswith("USB: xHCI") and " ports " in l), "")
 
+def gpt_part(want_name):
+    with open(disk, "rb") as f:
+        f.seek(512); hdr = f.read(512)
+        if hdr[:8] != b"EFI PART": return None
+        ent_lba = int.from_bytes(hdr[72:80], "little")
+        ent_cnt = min(int.from_bytes(hdr[80:84], "little"), 128)
+        ent_sz = int.from_bytes(hdr[84:88], "little")
+        f.seek(ent_lba * 512); raw = f.read(ent_cnt * ent_sz)
+    for i in range(ent_cnt):
+        e = raw[i * ent_sz:(i + 1) * ent_sz]
+        if e[:16] == bytes(16): continue
+        name = e[56:128].decode("utf-16le", errors="ignore").split("\x00", 1)[0]
+        if name == want_name:
+            first = int.from_bytes(e[32:40], "little")
+            last = int.from_bytes(e[40:48], "little")
+            return first, last - first + 1
+    return None
+
+DATA_PART = gpt_part("LLM_ASM_DATA")
+ESP_PART = gpt_part("LLM_ASM_ESP") or (2048, 100 * 2048)
+TARGET_PART = DATA_PART or ESP_PART
+TARGET_LABEL = f"data partition at block {DATA_PART[0]}" if DATA_PART else f"boot partition at block {ESP_PART[0]}"
+TARGET_MIB = TARGET_PART[1] >> 11
+TARGET_FAT = "FAT16" if (DATA_PART and TARGET_MIB < 64) else "FAT32"
+TARGET_FS = f"({TARGET_MIB} MiB, {TARGET_FAT})"
+
+def extract_part(loc, name):
+    with open(disk, "rb") as f:
+        f.seek(loc[0] * 512); data = f.read(loc[1] * 512)
+    path = work + "/" + name
+    with open(path, "wb") as f: f.write(data)
+    return path, hashlib.sha256(data).hexdigest()
+
 wipe()
 t = run("superspeed", f"{XHCI} -device usb-kbd,bus=xhci.0 {STICK},bootindex=1", ["disktest", "usb:disk", "usb:disktest"])
 check("superspeed: found", ":S" in usb_line(t) and ":K" in usb_line(t), t)
 check("superspeed: disktest, twice, the second typed on the USB keyboard", t.count("DISKTEST PASS") == 2, t)
 check("superspeed: the image has the blocks", on_disk(), t)
-check("superspeed: disk line", t.count("boot partition at block 2048") >= 2, t)
+check("superspeed: disk line", t.count(TARGET_LABEL) >= 2, t)
 print("ok superspeed    ", usb_line(t))
 
 wipe()
@@ -139,40 +172,43 @@ check("a drive refused on a controller that was shut down is not the reason give
       ":s" in t and "DISK: no USB boot drive" in t and "is not the one this machine booted from" not in t, t)
 print("ok refused elsewhere")
 
-# The file system on the boot partition (drivers/usb_storage/fat.inc): `fattest` makes a directory
-# and files there. fsck.fat and mtools then read the partition out of the image file, the loader
-# must be untouched, and the stick must still boot: the firmware reads the same FAT.
-def esp():
-    with open(disk, "rb") as f:
-        f.seek(2 * 512 + 32); first, last = (int.from_bytes(f.read(8), "little") for _ in range(2))
-        f.seek(first * 512); data = f.read((last - first + 1) * 512)
-    with open(work + "/esp.img", "wb") as f: f.write(data)
-    return work + "/esp.img"
+# The file system on the data partition (or boot partition if LLM_ASM_DATA is absent):
+# `fattest` makes a directory and files there. fsck.fat and mtools then read the partition
+# out of the image file; when LLM_ASM_DATA is present, LLM_ASM_ESP must be untouched byte-for-byte.
 def tool(*cmd):
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
     return p.returncode, p.stdout
 TEXT = b"written by the llm.asm file system self-test\n"
 wipe()
+_, esp_before = extract_part(ESP_PART, "esp_before.img")
 t = run("files", f"{XHCI} -device usb-kbd,bus=xhci.0 {STICK},bootindex=1", ["disk", "fattest", "usb:fattest"])
-check("files: the disk line names the file system", "(100 MiB, FAT32)" in t, t)
+check("files: the disk line names the file system", TARGET_FS in t, t)
 check("files: fattest, twice, the second typed on the USB keyboard", t.count("FATTEST PASS") == 2, t)
-part = esp()
+part, _ = extract_part(TARGET_PART, "target.img")
 rc, out = tool("fsck.fat", "-n", part)
 check("files: fsck.fat finds nothing wrong", rc == 0, out.decode())
 check("files: the file is there for mtools", tool("mcopy", "-i", part, "::/LLMTEST/SELFTEST.TXT", "-") == (0, TEXT), t)
 rc, out = tool("mdir", "-b", "-i", part, "::/LLMTEST")
 check("files: and nothing else in its directory", out.split() == [b"::/LLMTEST/SELFTEST.TXT"], out.decode())
-check("files: the loader is as it was", tool("mcopy", "-i", part, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
+esp_path, esp_after = extract_part(ESP_PART, "esp_after.img")
+if DATA_PART:
+    check("files: LLM_ASM_ESP untouched byte-for-byte", esp_before == esp_after, "")
+else:
+    check("files: the loader is as it was", tool("mcopy", "-i", esp_path, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
 t = run("files-again", f"{XHCI} -device usb-kbd,bus=xhci.0 {STICK},bootindex=1", ["fattest"])
 check("files: the stick boots again, and the files are replaced", "FATTEST PASS" in t, t)
-rc, out = tool("fsck.fat", "-n", esp())
+part, _ = extract_part(TARGET_PART, "target.img")
+rc, out = tool("fsck.fat", "-n", part)
 check("files: fsck.fat still finds nothing wrong", rc == 0, out.decode())
+if DATA_PART:
+    _, esp_after2 = extract_part(ESP_PART, "esp_after2.img")
+    check("files: LLM_ASM_ESP still untouched after second boot", esp_before == esp_after2, "")
 print("ok files         ", next(l for l in t.split("\n") if l.startswith("DISK:")))
 
 wipe()
 t = run("hotplug", f"{XHCI} {VIRTIO} -device usb-kbd,bus=xhci.0", ["disk", "mon:device_add usb-storage,bus=xhci.0,drive=stick,id=hot", "usbscan", "disktest", "usb:disk"])
 check("hotplug: none, then found after usbscan", "DISK: no USB boot drive" in t and "DISKTEST PASS" in t and on_disk(), t)
-check("hotplug: its file system is in use", "(100 MiB, FAT32)" in t, t)
-check("hotplug: the USB keyboard works after the rescan", t.count("boot partition at block 2048") >= 2, t)
+check("hotplug: its file system is in use", TARGET_FS in t, t)
+check("hotplug: the USB keyboard works after the rescan", t.count(TARGET_LABEL) >= 2, t)
 print("ok hotplug")
 print("usb_msc_qemu_test: all cases pass")

@@ -89,7 +89,8 @@ devpath_guid: dd 0x09576e91
 c_disk:       db `disk`,0
 k_disk_hdr:   db `DISK: `,0
 k_disk_sep:   db `, `,0
-k_disk_part:  db ` MiB, boot partition at block `,0
+k_disk_part:      db ` MiB, boot partition at block `,0
+k_disk_data_part: db ` MiB, data partition at block `,0
 k_disk_open:  db ` (`,0
 k_disk_mib:   db ` MiB, `,0
 k_disk_fat32: db `FAT32`,0

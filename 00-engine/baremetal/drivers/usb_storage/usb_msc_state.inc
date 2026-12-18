@@ -4,6 +4,7 @@ msc_buf:            resq 1              ; 4 KiB the transport can reach: the dat
 msc_blocks:         resq 1              ; 512-byte blocks on the disk
 msc_part_lba:       resq 1              ; the partition msc_find_part chose: first block
 msc_part_secs:      resq 1              ;   and its length in blocks
+msc_part_is_data:   resb 1              ; 1 = LLM_ASM_DATA partition, 0 = boot partition
 ; Where the firmware loaded this image from (the loader fills these before
 ; ExitBootServices): the partition's first block, its GPT unique GUID or the
 ; MBR disk signature, and which of the two (0 = not booted from a partition).

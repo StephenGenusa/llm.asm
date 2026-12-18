@@ -573,7 +573,10 @@ msc_flush:
     ret
 
 ; ----------------------------------------------------------------------------
-; msc_find_part() -> eax = 0 found (msc_part_lba, msc_part_secs), 1 not
+; msc_find_part() -> eax = 0 found (msc_part_lba, msc_part_secs, msc_part_is_data), 1 not
+; On a GPT boot drive, prefers a valid partition named LLM_ASM_DATA (disjoint from
+; the boot partition) so saved files never touch the EFI boot partition; falls back
+; to the boot partition when no LLM_ASM_DATA partition is present.
 ; ----------------------------------------------------------------------------
 msc_find_part:
     push rbx
@@ -581,8 +584,11 @@ msc_find_part:
     push r12
     push r13
     push r14
+    sub rsp,48                          ; locals: +0 boot_lba, +8 boot_secs, +16 data_lba,
+                                        ;         +24 data_secs, +32 data_seen
     mov qword [msc_part_lba],0
     mov qword [msc_part_secs],0
+    mov byte [msc_part_is_data],0
     xor edi,edi
     call .sector
     jnz .none
@@ -681,10 +687,16 @@ msc_find_part:
     jbe .gpt_scan
     mov r14d,MSC_GPT_MAX
 .gpt_scan:
+    xor eax,eax
+    mov [rsp+0],rax                     ; boot_lba
+    mov [rsp+8],rax                     ; boot_secs
+    mov [rsp+16],rax                    ; data_lba
+    mov [rsp+24],rax                    ; data_secs
+    mov [rsp+32],rax                    ; data_seen
     xor r13d,r13d                       ; offset in the sector; 0 = read the next one
 .gpt_lp:
     test r14d,r14d
-    jz .none
+    jz .gpt_done
     test r13d,r13d
     jnz .gpt_have
     mov rdi,r12
@@ -694,37 +706,111 @@ msc_find_part:
 .gpt_have:
     lea rsi,[msc_sec]
     add rsi,r13
+    mov rax,[rsi]                       ; unused GPT entry: all-zero type GUID
+    or rax,[rsi+8]
+    jz .gpt_next
+
+    ; 1. Verify the boot partition (if not yet matched)
+    cmp qword [rsp+8],0
+    jne .gpt_chk_data
     cmp byte [boot_part_sigtype],2
     jne .gpt_esp
     mov rax,[rsi+32]
     cmp rax,[boot_part_start]
-    jne .gpt_next
+    jne .gpt_chk_data
     mov rax,[rsi+16]                    ; the partition's own GUID
     cmp rax,[boot_part_sig]
-    jne .gpt_next
+    jne .gpt_chk_data
     mov rax,[rsi+24]
     cmp rax,[boot_part_sig+8]
-    jne .gpt_next
-    jmp .gpt_take
+    jne .gpt_chk_data
+    jmp .gpt_boot_hit
 .gpt_esp:
     mov rax,0x11d2f81fc12a7328          ; EFI System Partition type
     cmp [rsi],rax
-    jne .gpt_next
+    jne .gpt_chk_data
     mov rax,0x3bc93ec9a0004bba
     cmp [rsi+8],rax
-    jne .gpt_next
-.gpt_take:
+    jne .gpt_chk_data
+.gpt_boot_hit:
     mov rbp,[rsi+32]                    ; first block
-    mov r13,[rsi+40]                    ; last block; one before the first
-    sub r13,rbp                         ; wraps: empty, or too big for .take
-    inc r13
+    mov rax,[rsi+40]                    ; last block
+    cmp rax,rbp
+    jb .none
+    sub rax,rbp
+    inc rax
     jz .none
-    jmp .take
+    mov rdx,rbp
+    add rdx,rax
+    jc .none
+    cmp rdx,[msc_blocks]
+    ja .none
+    mov [rsp+0],rbp
+    mov [rsp+8],rax
+
+.gpt_chk_data:
+    ; 2. Look for a partition named LLM_ASM_DATA (first match stands)
+    cmp qword [rsp+32],0
+    jne .gpt_chk_done
+    push rsi
+    lea rdi,[rsi+56]
+    lea rsi,[k_msc_data_name]
+    mov ecx,K_MSC_DATA_NAME_LEN
+    repe cmpsb
+    pop rsi
+    jne .gpt_chk_done
+    mov qword [rsp+32],1                ; data_seen = 1
+    mov rbp,[rsi+32]                    ; first block
+    test rbp,rbp
+    jz .gpt_chk_done                    ; LBA 0 is protective MBR
+    mov rax,[rsi+40]                    ; last block
+    cmp rax,rbp
+    jb .gpt_chk_done
+    sub rax,rbp
+    inc rax
+    jz .gpt_chk_done
+    mov rdx,rbp
+    add rdx,rax
+    jc .gpt_chk_done
+    cmp rdx,[msc_blocks]
+    ja .gpt_chk_done
+    mov [rsp+16],rbp
+    mov [rsp+24],rax
+
+.gpt_chk_done:
+    cmp qword [rsp+8],0
+    je .gpt_next
+    cmp qword [rsp+32],0
+    jne .gpt_done
 .gpt_next:
     dec r14d
     add r13d,ebx
     and r13d,511
     jmp .gpt_lp
+.gpt_done:
+    cmp qword [rsp+8],0                 ; must have found the boot partition on this drive
+    je .none
+    cmp qword [rsp+32],0                ; no LLM_ASM_DATA on this drive -> fall back to boot partition
+    je .gpt_use_boot
+    mov rbp,[rsp+16]
+    mov r13,[rsp+24]
+    test r13,r13                        ; malformed LLM_ASM_DATA -> refuse rather than writing ESP
+    jz .none
+    mov rax,rbp                         ; must be disjoint from the boot partition
+    add rax,r13
+    cmp rax,[rsp+0]
+    jbe .gpt_use_data
+    mov rax,[rsp+0]
+    add rax,[rsp+8]
+    cmp rax,rbp
+    ja .none
+.gpt_use_data:
+    mov byte [msc_part_is_data],1
+    jmp .take
+.gpt_use_boot:
+    mov rbp,[rsp+0]
+    mov r13,[rsp+8]
+    jmp .take
 .mbr_done:                              ; r13 = 0 unless the MBR loop took one
     test r13,r13
     jz .none
@@ -741,6 +827,7 @@ msc_find_part:
 .none:
     mov eax,1
 .out:
+    add rsp,48
     pop r14
     pop r13
     pop r12
@@ -786,6 +873,9 @@ msc_err_text:
     lea rsi,[k_msc_e_io]
 .ret:
     ret
+
+k_msc_data_name:  dw __utf16__('LLM_ASM_DATA'),0
+K_MSC_DATA_NAME_LEN equ $-k_msc_data_name
 
 k_msc_e_nodisk:   db 'No USB drive found',0
 k_msc_e_io:       db 'The USB drive did not complete the transfer',0

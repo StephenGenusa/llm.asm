@@ -9,7 +9,7 @@ Packs an image for each data partition size and boots it on q35 + OVMF + qemu-xh
 The loader must find the models behind the data partition, whatever its size, and at the fixed
 place when no partition has their name.
 """
-import os, shutil, socket, subprocess, sys, time
+import hashlib, os, shutil, socket, subprocess, sys, time
 
 gguf, efi, gsp = (os.path.abspath(a) for a in sys.argv[1:4])
 work = os.path.abspath(sys.argv[4] if len(sys.argv) > 4 else "build/usbmsc/qemu_data")
@@ -73,14 +73,58 @@ def boot(name, cmds):
 def check(what, cond, text):
     if not cond: raise SystemExit(f"FAIL {what}\n{text[-2500:]}")
 
-for label, opts, models_at in (("default", (), 360), ("16 MiB", ("--data-mib", "16"), 120),
-                               ("1 GiB", ("--data-mib", "1024"), 1128), ("none", ("--data-mib", "0"), 104)):
+def gpt_part(want_name):
+    """Find a GPT partition by name -> (first_lba, secs) or None."""
+    with open(disk, "rb") as f:
+        f.seek(512)
+        hdr = f.read(512)
+        if hdr[:8] != b"EFI PART": return None
+        ent_lba = int.from_bytes(hdr[72:80], "little")
+        ent_cnt = min(int.from_bytes(hdr[80:84], "little"), 128)
+        ent_sz = int.from_bytes(hdr[84:88], "little")
+        f.seek(ent_lba * 512)
+        raw = f.read(ent_cnt * ent_sz)
+    for i in range(ent_cnt):
+        e = raw[i * ent_sz:(i + 1) * ent_sz]
+        if e[:16] == bytes(16): continue
+        name = e[56:128].decode("utf-16le", errors="ignore").split("\x00", 1)[0]
+        if name == want_name:
+            first = int.from_bytes(e[32:40], "little")
+            last = int.from_bytes(e[40:48], "little")
+            return first, last - first + 1
+    return None
+
+def part_bytes(first, secs):
+    with open(disk, "rb") as f:
+        f.seek(first * 512); return f.read(secs * 512)
+
+TEXT = b"written by the llm.asm file system self-test\n"
+
+for label, opts, models_at, want_disk, do_fat in (
+    ("default", (), 360, "data partition at block 212992 (256 MiB, FAT32)", True),
+    ("16 MiB", ("--data-mib", "16"), 120, "data partition at block 212992 (16 MiB, FAT16)", True),
+    ("1 GiB", ("--data-mib", "1024"), 1128, "data partition at block 212992 (1024 MiB, FAT32)", False),
+    ("none", ("--data-mib", "0"), 104, "boot partition at block 2048 (100 MiB, FAT32)", False),
+):
     pack(*opts)
     with open(disk, "rb") as f:
         f.seek(models_at * MIB); check(f"{label}: the models are at {models_at} MiB in the image", f.read(8) == b"ASMLGGUF", "")
-    t = boot(label.replace(" ", ""), ["disk"])
+    esp_loc = gpt_part("LLM_ASM_ESP")
+    esp_sha_before = hashlib.sha256(part_bytes(*esp_loc)).hexdigest() if do_fat else None
+    cmds = ["disk", "fattest"] if do_fat else ["disk"]
+    t = boot(label.replace(" ", ""), cmds)
     check(f"{label}: the loader found and loaded the model", "GGUF v3 loaded into RAM OK!" in t, t)
-    check(f"{label}: the OS finds its boot partition", "boot partition at block 2048 (100 MiB, FAT32)" in t, t)
+    check(f"{label}: the OS selects the expected partition", want_disk in t, t)
+    if do_fat:
+        check(f"{label}: fattest passed on LLM_ASM_DATA", "FATTEST PASS" in t, t)
+        data_loc = gpt_part("LLM_ASM_DATA")
+        part_img = work + f"/data_{label.replace(' ', '')}.img"
+        with open(part_img, "wb") as f: f.write(part_bytes(*data_loc))
+        rc, out = tool("fsck.fat", "-n", part_img)
+        check(f"{label}: fsck.fat clean on LLM_ASM_DATA", rc == 0, out.decode())
+        check(f"{label}: file present on LLM_ASM_DATA", tool("mcopy", "-i", part_img, "::/LLMTEST/SELFTEST.TXT", "-") == (0, TEXT), t)
+        esp_sha_after = hashlib.sha256(part_bytes(*esp_loc)).hexdigest()
+        check(f"{label}: LLM_ASM_ESP untouched byte-for-byte", esp_sha_before == esp_sha_after, "")
     print(f"ok {label:8} models at {models_at} MiB;", next(l for l in t.split("\n") if l.startswith("DISK:")))
 
 # No partition of that name (as on the DVD image, which has no GPT): the fixed place.

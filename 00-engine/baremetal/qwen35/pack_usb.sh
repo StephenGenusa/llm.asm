@@ -130,9 +130,22 @@ dd if="$ESP_IMG" of="$OUT_IMG" bs=1M seek=1 conv=notrunc status=none
 #    FAT32 has too few clusters to be valid (the OS reads both). Only what mkfs.fat writes
 #    is stored; the rest of the image stays a hole.
 if (( DATA_MIB )); then
-    fat_bits=16; (( DATA_MIB >= 64 )) && fat_bits=32
+    # Pick sectors-per-cluster explicitly from DATA_MIB: mkfs.fat --offset otherwise
+    # chooses cluster size from the whole disk image size, which drops 64..256 MiB FAT32
+    # volumes below the 65,525-cluster FAT32 minimum when a large model sits after it.
+    if (( DATA_MIB < 64 )); then
+        fat_bits=16; fat_spc=4
+    elif (( DATA_MIB < 256 )); then
+        fat_bits=32; fat_spc=1
+    elif (( DATA_MIB < 512 )); then
+        fat_bits=32; fat_spc=4
+    elif (( DATA_MIB < 16384 )); then
+        fat_bits=32; fat_spc=8
+    else
+        fat_bits=32; fat_spc=16
+    fi
     # (it warns that the file is longer than the volume, which is the point)
-    mkfs_out=$(mkfs.fat -F "$fat_bits" -n LLMASM_DATA --offset $((DATA_OFF / 512)) "$OUT_IMG" $((DATA_MIB * 1024)) 2>&1) \
+    mkfs_out=$(mkfs.fat -F "$fat_bits" -s "$fat_spc" -n LLMASM_DATA --offset $((DATA_OFF / 512)) "$OUT_IMG" $((DATA_MIB * 1024)) 2>&1) \
         || { echo "$mkfs_out" >&2; echo "mkfs.fat could not make the $DATA_MIB MiB data partition" >&2; exit 1; }
 fi
 

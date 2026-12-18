@@ -13,7 +13,7 @@ fsck.fat and mtools then read the file from the image. Second boot: the app is t
 anything is asked, and app_load undoes a change made in RAM. Then the file is edited from here,
 as on another computer, and the third boot runs the edited source.
 """
-import json, os, shutil, socket, subprocess, sys, time
+import hashlib, json, os, shutil, socket, subprocess, sys, time
 
 img, efi = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 work = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else "build/usbmsc/qemu_apps")
@@ -33,11 +33,37 @@ FILE = f"SELF{fnv16(NAME):04X}.C"
 shutil.rmtree(work, ignore_errors=True); os.makedirs(work)
 disk = work + "/disk.img"
 subprocess.run(["cp", "--sparse=always", img, disk], check=True)
-PART = disk + "@@1048576"
+def gpt_part(want_name):
+    with open(disk, "rb") as f:
+        f.seek(512); hdr = f.read(512)
+        if hdr[:8] != b"EFI PART": return None
+        ent_lba = int.from_bytes(hdr[72:80], "little")
+        ent_cnt = min(int.from_bytes(hdr[80:84], "little"), 128)
+        ent_sz = int.from_bytes(hdr[84:88], "little")
+        f.seek(ent_lba * 512); raw = f.read(ent_cnt * ent_sz)
+    for i in range(ent_cnt):
+        e = raw[i * ent_sz:(i + 1) * ent_sz]
+        if e[:16] == bytes(16): continue
+        name = e[56:128].decode("utf-16le", errors="ignore").split("\x00", 1)[0]
+        if name == want_name:
+            first = int.from_bytes(e[32:40], "little")
+            last = int.from_bytes(e[40:48], "little")
+            return first, last - first + 1
+    return None
+
+ESP_LOC = gpt_part("LLM_ASM_ESP") or (2048, 100 * 2048)
+DATA_LOC = gpt_part("LLM_ASM_DATA")
+TARGET_LOC = DATA_LOC or ESP_LOC
+ESP_PART = f"{disk}@@{ESP_LOC[0] * 512}"
+PART = f"{disk}@@{TARGET_LOC[0] * 512}"
 def tool(*cmd, data=None):
     p = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
     return p.returncode, p.stdout
-assert tool("mcopy", "-o", "-i", PART, efi, "::/EFI/BOOT/BOOTX64.EFI")[0] == 0
+assert tool("mcopy", "-o", "-i", ESP_PART, efi, "::/EFI/BOOT/BOOTX64.EFI")[0] == 0
+def read_loc(loc):
+    with open(disk, "rb") as f:
+        f.seek(loc[0] * 512); return f.read(loc[1] * 512)
+esp_sha_before = hashlib.sha256(read_loc(ESP_LOC)).hexdigest()
 
 def boot(name):
     """Boot, run apptest; -> the serial text and the tools' answers."""
@@ -93,14 +119,15 @@ check("first boot: the app compiles", r[1].get("ok") is True and r[1]["name"] ==
 check("first boot: app_save names the file", r[2] == {"ok": True, "name": NAME, "file": "/LLMASM/" + FILE}, t)
 check("first boot: saving all saves it, and not the built-in app", r[3] == {"ok": True, "saved": 1, "not_saved": 0}, t)
 check("first boot: done", "APPTEST SAVED" in t, t)
-with open(disk, "rb") as f:
-    f.seek(1048576); esp = f.read(100 << 20)
-open(work + "/esp.img", "wb").write(esp)
-rc, out = tool("fsck.fat", "-n", work + "/esp.img")
+open(work + "/target.img", "wb").write(read_loc(TARGET_LOC))
+rc, out = tool("fsck.fat", "-n", work + "/target.img")
 check("the file system is clean", rc == 0, out.decode())
 check("one file, in /LLMASM", on_drive() == ["::/LLMASM/" + FILE], str(on_drive()))
 check("it is the source under its name", tool("mcopy", "-i", PART, "::/LLMASM/" + FILE, "-") == (0, f"// llm.asm app: {NAME}\n{V1}".encode()), t)
-check("the loader is as it was", tool("mcopy", "-i", PART, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
+if DATA_LOC:
+    check("LLM_ASM_ESP untouched byte-for-byte", hashlib.sha256(read_loc(ESP_LOC)).hexdigest() == esp_sha_before, "")
+else:
+    check("the loader is as it was", tool("mcopy", "-i", ESP_PART, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
 
 t, r = boot("2-load")
 check("second boot: the app is there when the registry starts", len(r) == 5 and names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready")}, t)
@@ -117,8 +144,9 @@ assert tool("mcopy", "-i", PART, work + "/hand.c", "::/LLMASM/HAND.C")[0] == 0
 t, r = boot("3-edited")
 check("third boot: both are apps", names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready"), "hand": ("c", "ready")}, t)
 check("third boot: the edited source runs", r[1]["code"] == V3, t)
-with open(disk, "rb") as f:
-    f.seek(1048576); open(work + "/esp.img", "wb").write(f.read(100 << 20))
-rc, out = tool("fsck.fat", "-n", work + "/esp.img")
+open(work + "/target.img", "wb").write(read_loc(TARGET_LOC))
+rc, out = tool("fsck.fat", "-n", work + "/target.img")
 check("the file system is still clean", rc == 0, out.decode())
+if DATA_LOC:
+    check("LLM_ASM_ESP still untouched after all 3 boots", hashlib.sha256(read_loc(ESP_LOC)).hexdigest() == esp_sha_before, "")
 print("ok saved apps: written and saved, loaded at the next boot, app_load, edited elsewhere;", "/LLMASM/" + FILE)
