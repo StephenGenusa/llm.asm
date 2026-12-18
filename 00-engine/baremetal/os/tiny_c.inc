@@ -5325,6 +5325,8 @@ tiny_c_exec:
     jb .fault_oob
     cmp rcx,TC_DATA_TOTAL
     jae .fault_oob
+    dec r11d
+    js .fault_steps
     cmp byte [r13+rcx],0
     je .vm_loop
     inc rcx
@@ -5401,6 +5403,8 @@ tiny_c_exec:
     jb .fault_oob
     cmp r9,TC_DATA_TOTAL
     jae .fault_oob
+    dec r11d
+    js .fault_steps
     mov al,[r13+r9]
     mov [r13+r8],al
     inc r8
@@ -5422,6 +5426,8 @@ tiny_c_exec:
     jb .fault_oob
     cmp r9,TC_DATA_TOTAL
     jae .fault_oob
+    dec r11d
+    js .fault_steps
     movzx eax,byte [r13+r8]
     movzx ecx,byte [r13+r9]
     sub eax,ecx
@@ -5451,6 +5457,9 @@ tiny_c_exec:
     sub r10,r8
     cmp rcx,r10
     ja .fault_oob
+    cmp rcx,r11
+    ja .fault_steps
+    sub r11d,ecx
 .ms_lp:
     mov [r13+r8],r9b
     inc r8

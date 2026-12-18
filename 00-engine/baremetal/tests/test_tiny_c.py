@@ -625,7 +625,37 @@ def test_sandbox_safety():
         "int main() { char b[8]; memset(b, 7, 8); memset(b, 0, 0); return b[0] + b[7]; }"
     )
     assert rc == 0 and main_ret(out) == 14, f"Valid memset failed: rc={rc} {out} {err}"
-    print("PASS Sandbox safety (infinite loop, div-by-zero, INT64_MIN/-1, OOB array, NULL deref, stack overflow, memset bounds)")
+
+    # 8. M4: Bulk string/memory built-ins must charge VM step budget proportionally
+    #    (60 * 10000 = 600000 byte-steps > 500000 TC_MAX_STEPS, using only ~300 opcodes)
+    bulk_dos_cases = (
+        (
+            "memset",
+            "char b[10000]; int main() { int i; for (i = 0; i < 60; i++) memset(b, 65, 10000); return b[0]; }",
+        ),
+        (
+            "strlen",
+            "char b[10000]; int main() { int i; int s = 0; memset(b, 65, 9999); b[9999] = 0; "
+            "for (i = 0; i < 60; i++) s += strlen(b); return s; }",
+        ),
+        (
+            "strcpy",
+            "char a[10000]; char b[10000]; int main() { int i; memset(a, 65, 9999); a[9999] = 0; "
+            "for (i = 0; i < 60; i++) strcpy(b, a); return b[0]; }",
+        ),
+        (
+            "strcmp",
+            "char a[10000]; char b[10000]; int main() { int i; int s = 0; memset(a, 65, 9999); a[9999] = 0; "
+            "memset(b, 65, 9999); b[9999] = 0; for (i = 0; i < 60; i++) s += strcmp(a, b); return s; }",
+        ),
+    )
+    for name, code in bulk_dos_cases:
+        rc, out, _ = run_c(code)
+        assert rc == 3 and "VM_FAULT=1:" in out, (
+            f"Expected step limit fault for bulk {name}: rc={rc} {out}"
+        )
+
+    print("PASS Sandbox safety (infinite loop, div-by-zero, INT64_MIN/-1, OOB array, NULL deref, stack overflow, memset bounds, bulk builtin step budget)")
 
 
 if __name__ == "__main__":
