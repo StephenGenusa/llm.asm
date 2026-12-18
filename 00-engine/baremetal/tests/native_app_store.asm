@@ -15,6 +15,7 @@ section .text
 global t_as_reset, t_as_put, t_as_meta, t_as_src, t_as_fname
 global t_as_save, t_as_save_all, t_as_load, t_as_load_all, t_as_text, t_as_ext
 global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc, t_as_delete
+global t_as_scan, t_as_scan_out
 
 %include "os/doc_fs.inc"                ; the docs: the real registry
 %include "os/app_store.inc"
@@ -250,6 +251,30 @@ t_as_delete:
     pop rdi
     mov [rdi],edx
     UNPOISON
+    ret
+
+; t_as_scan() -> code
+t_as_scan:
+    POISON
+    mov rax,-1                          ; it must not count on what a register held
+    mov rcx,-1
+    call app_store_scan
+    UNPOISON
+    ret
+
+; t_as_scan_out(0 the apps' states, 1 the docs', 2 the count of files not in RAM, 3 those files) -> address
+t_as_scan_out:
+    lea rax,[app_store_st_app]
+    test edi,edi
+    jz .out
+    lea rax,[app_store_st_doc]
+    cmp edi,1
+    je .out
+    lea rax,[app_store_only_n]
+    cmp edi,2
+    je .out
+    lea rax,[app_store_only]
+.out:
     ret
 
 ; t_as_load_doc(name, length) -> code
