@@ -43,6 +43,7 @@ section .text
     mov rdi,rax
     mov esi,%2
     mov edx,0x1234
+    lea rcx,[x_query+12]
     call dns_parse_reply
     cmp eax,%3
     require je
@@ -65,6 +66,7 @@ section .text
     mov dword [rx_id_xor],0
     mov dword [rx_src_xor],0
     mov dword [rx_port_xor],0
+    mov dword [rx_cksum_mode],0
 %endmacro
 
 %define OUR_IP   0x7244a8c0             ; 192.168.68.114 (NBO)
@@ -221,6 +223,21 @@ _start:
     parse_is r_badlabel, r_badlabel_len, DNS_E_BAD
     parse_is r_rdlen, r_rdlen_len, DNS_E_BAD       ; RDLENGTH runs past the end
     parse_is r_two_q, r_two_q_len, DNS_E_BAD       ; two questions
+    ; question matching & answer owner / CNAME chain validation
+    parse_is r_wrong_qname, r_wrong_qname_len, DNS_E_BAD
+    parse_is r_wrong_qname_nx, r_wrong_qname_nx_len, DNS_E_BAD
+    parse_is r_wrong_qtype, r_wrong_qtype_len, DNS_E_BAD
+    parse_is r_wrong_qclass, r_wrong_qclass_len, DNS_E_BAD
+    parse_is r_case_a, r_case_a_len, DNS_OK
+    cmp edx,ANS_IP
+    require je
+    parse_is r_unrelated_a, r_unrelated_a_len, DNS_E_NOADDR
+    parse_is r_unrelated_cname, r_unrelated_cname_len, DNS_E_NOADDR
+    parse_is r_cname_ooo, r_cname_ooo_len, DNS_OK
+    cmp edx,CNAME_IP
+    require je
+    parse_is r_ptr_loop, r_ptr_loop_len, DNS_E_BAD
+    parse_is r_cname_bad_rd, r_cname_bad_rd_len, DNS_E_BAD
     ; another transaction's reply
     lea rsi,[r_a]
     mov edx,r_a_len
@@ -228,6 +245,7 @@ _start:
     mov rdi,rax
     mov esi,r_a_len
     mov edx,0x1235
+    lea rcx,[x_query+12]
     call dns_parse_reply
     cmp eax,DNS_E_BAD
     require je
@@ -240,6 +258,7 @@ _start:
     mov rdi,rax
     mov esi,ebp
     mov edx,0x1234
+    lea rcx,[x_query+12]
     call dns_parse_reply
     cmp eax,DNS_OK
     require jne
@@ -254,6 +273,7 @@ _start:
     mov rdi,rax
     mov esi,ebp
     mov edx,0x1234
+    lea rcx,[x_query+12]
     call dns_parse_reply
     cmp eax,DNS_OK
     require jne
@@ -354,7 +374,8 @@ _start:
     cmp dword [tx_count],DNS_TRIES
     require je
 
-    ; replies that are not ours are ignored: wrong id, wrong sender, wrong port
+    ; replies that are not ours are ignored: wrong id, wrong sender, wrong port,
+    ; wrong question, and corrupted nonzero UDP checksum
     reply_with r_a, r_a_len
     mov dword [rx_id_xor],0x0100
     resolve n_example, n_example_len
@@ -367,6 +388,23 @@ _start:
     require je
     reply_with r_a, r_a_len
     mov dword [rx_port_xor],0x0100
+    resolve n_example, n_example_len
+    cmp eax,DNS_E_TIMEOUT
+    require je
+    reply_with r_wrong_qname, r_wrong_qname_len
+    resolve n_example, n_example_len
+    cmp eax,DNS_E_TIMEOUT
+    require je
+    ; valid nonzero UDP checksum is accepted; corrupted nonzero checksum is dropped
+    reply_with r_a, r_a_len
+    mov dword [rx_cksum_mode],1
+    resolve n_example, n_example_len
+    cmp eax,DNS_OK
+    require je
+    cmp edx,ANS_IP
+    require je
+    reply_with r_a, r_a_len
+    mov dword [rx_cksum_mode],2
     resolve n_example, n_example_len
     cmp eax,DNS_E_TIMEOUT
     require je
@@ -400,12 +438,54 @@ _start:
     require je
 
     ; ---- DHCP option 6 -------------------------------------------------
+    ; Server A's OFFER is selected, then an ignored OFFER from server B carries
+    ; a different DNS server, then server A's ACK omits option 6: A's DNS wins.
     mov dword [dhcp_xid],0x44332211
-    mov byte [dhcp_state],DHCP_STATE_REQUEST
+    mov dword [dhcp_offered_dns],0
+    mov dword [net_dns],0
+    mov byte [dhcp_state],DHCP_STATE_DISCOVER
     mov eax,[net_mac+0]
+    mov [dhcp_offer_a+28],eax
+    mov [dhcp_offer_b+28],eax
+    mov [dhcp_ack_nodns+28],eax
     mov [dhcp_ack+28],eax
     mov ax,[net_mac+4]
+    mov [dhcp_offer_a+32],ax
+    mov [dhcp_offer_b+32],ax
+    mov [dhcp_ack_nodns+32],ax
     mov [dhcp_ack+32],ax
+    mov edi,GW_IP
+    lea rsi,[dhcp_offer_a]
+    mov edx,dhcp_offer_a_len
+    call net_dhcp_rx
+    cmp byte [dhcp_state],DHCP_STATE_REQUEST
+    require je
+    cmp dword [dhcp_offered_dns],0x08080808
+    require je
+    ; ignored second OFFER from another server must not clobber dhcp_offered_dns
+    mov edi,DNS_IP
+    lea rsi,[dhcp_offer_b]
+    mov edx,dhcp_offer_b_len
+    call net_dhcp_rx
+    cmp byte [dhcp_state],DHCP_STATE_REQUEST
+    require je
+    cmp dword [dhcp_offered_dns],0x08080808
+    require je
+    ; ACK without option 6 commits the accepted OFFER's DNS server
+    mov edi,GW_IP
+    lea rsi,[dhcp_ack_nodns]
+    mov edx,dhcp_ack_nodns_len
+    call net_dhcp_rx
+    cmp byte [dhcp_state],DHCP_STATE_BOUND
+    require je
+    cmp dword [net_dns],0x08080808
+    require je
+
+    ; ACK with option 6 overrides an offered DNS server with the first ACK server
+    mov dword [dhcp_xid],0x44332211
+    mov dword [dhcp_offered_dns],0x09090909
+    mov dword [net_dns],0
+    mov byte [dhcp_state],DHCP_STATE_REQUEST
     mov edi,GW_IP
     lea rsi,[dhcp_ack]
     mov edx,dhcp_ack_len
@@ -524,6 +604,27 @@ net_rx_poll:
     mov ax,[tx_cap+42]                  ; the query's id
     xor ax,[rx_id_xor]
     mov [rbx+42],ax
+    cmp dword [rx_cksum_mode],0
+    je .rx_ck_done
+    mov edi,[rbx+26]
+    mov esi,[rbx+30]
+    mov dl,IP_PROTO_UDP
+    lea rcx,[rbx+34]
+    lea r8d,[r12d+8]
+    call net_pseudo_cksum
+    test ax,ax
+    jnz .rx_ck_nz
+    mov ax,0xffff
+.rx_ck_nz:
+    cmp dword [rx_cksum_mode],2
+    jne .rx_ck_store
+    xor ax,0x0001                       ; corrupt checksum (guaranteed nonzero if != 1; handle 1 -> 2)
+    test ax,ax
+    jnz .rx_ck_store
+    mov ax,0x0002
+.rx_ck_store:
+    mov [rbx+40],ax
+.rx_ck_done:
     lea eax,[r12d+42]
     pop r12
     pop rbx
@@ -667,6 +768,108 @@ r_two_q:
     db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 93,184,216,34
 r_two_q_len equ $-r_two_q
 
+r_wrong_qname:                          ; answer for other.com instead of example.com
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    db 5,"other",3,"com",0, 0,1, 0,1
+    db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 6,6,6,6
+r_wrong_qname_len equ $-r_wrong_qname
+
+r_wrong_qname_nx:                       ; NXDOMAIN for other.com must not satisfy example.com
+    db 0x12,0x34, 0x81,0x83, 0,1, 0,0, 0,0, 0,0
+    db 5,"other",3,"com",0, 0,1, 0,1
+r_wrong_qname_nx_len equ $-r_wrong_qname_nx
+
+r_wrong_qtype:                          ; QTYPE=AAAA instead of A
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    db 7,"example",3,"com",0, 0,28, 0,1
+    db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 93,184,216,34
+r_wrong_qtype_len equ $-r_wrong_qtype
+
+r_wrong_qclass:                         ; QCLASS=CH (3) instead of IN (1)
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    db 7,"example",3,"com",0, 0,1, 0,3
+    db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 93,184,216,34
+r_wrong_qclass_len equ $-r_wrong_qclass
+
+r_case_a:                               ; mixed-case QNAME and owner name
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    db 7,"ExAmPlE",3,"CoM",0, 0,1, 0,1
+    db 7,"EXAMPLE",3,"COM",0, 0,1, 0,1, 0,0,1,0x2c, 0,4, 93,184,216,34
+r_case_a_len equ $-r_case_a
+
+r_unrelated_a:                          ; question is example.com, A belongs to other.com
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    QUESTION
+    db 5,"other",3,"com",0, 0,1, 0,1, 0,0,1,0x2c, 0,4, 6,6,6,6
+r_unrelated_a_len equ $-r_unrelated_a
+
+r_unrelated_cname:                      ; unrelated CNAME + A must not satisfy example.com
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,2, 0,0, 0,0
+    QUESTION
+    db 5,"other",3,"com",0, 0,5, 0,1, 0,0,1,0x2c, 0,9, 3,"tgt",3,"com",0
+    db 3,"tgt",3,"com",0, 0,1, 0,1, 0,0,1,0x2c, 0,4, 6,6,6,6
+r_unrelated_cname_len equ $-r_unrelated_cname
+
+r_cname_ooo:                            ; A appears before the CNAME that points to it
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,2, 0,0, 0,0
+    QUESTION
+    db 3,"www",3,"cdn",0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 1,2,3,4
+    db 0xc0,0x0c, 0,5, 0,1, 0,0,1,0x2c, 0,2, 0xc0,0x1d
+r_cname_ooo_len equ $-r_cname_ooo
+
+r_ptr_loop:                             ; answer owner compression pointer points to itself (offset 0x1d)
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    QUESTION
+    db 0xc0,0x1d, 0,1, 0,1, 0,0,1,0x2c, 0,4, 93,184,216,34
+r_ptr_loop_len equ $-r_ptr_loop
+
+r_cname_bad_rd:                         ; CNAME RDATA has trailing garbage past the name
+    db 0x12,0x34, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    QUESTION
+    db 0xc0,0x0c, 0,5, 0,1, 0,0,1,0x2c, 0,4, 0xc0,0x0c, 0xaa,0xbb
+r_cname_bad_rd_len equ $-r_cname_bad_rd
+
+dhcp_offer_a:
+    db 2,1,6,0
+    dd 0x44332211                       ; xid
+    times 8 db 0
+    db 192,168,68,100                   ; yiaddr
+    times 216 db 0
+    dd DHCP_MAGIC_LE
+    db 53,1,2                           ; DHCPOFFER
+    db 54,4, 192,168,68,1
+    db 1,4, 255,255,255,0
+    db 3,4, 192,168,68,1
+    db 6,4, 8,8,8,8
+    db 255
+dhcp_offer_a_len equ $-dhcp_offer_a
+
+dhcp_offer_b:
+    db 2,1,6,0
+    dd 0x44332211                       ; xid
+    times 8 db 0
+    db 192,168,68,101                   ; yiaddr
+    times 216 db 0
+    dd DHCP_MAGIC_LE
+    db 53,1,2                           ; DHCPOFFER (ignored in REQUEST state)
+    db 54,4, 192,168,68,53
+    db 6,4, 9,9,9,9
+    db 255
+dhcp_offer_b_len equ $-dhcp_offer_b
+
+dhcp_ack_nodns:
+    db 2,1,6,0
+    dd 0x44332211                       ; xid
+    times 8 db 0
+    db 192,168,68,100                   ; yiaddr
+    times 216 db 0
+    dd DHCP_MAGIC_LE
+    db 53,1,5                           ; DHCPACK without option 6
+    db 1,4, 255,255,255,0
+    db 3,4, 192,168,68,1
+    db 255
+dhcp_ack_nodns_len equ $-dhcp_ack_nodns
+
 dhcp_ack:
     db 2,1,6,0
     dd 0x44332211                       ; xid
@@ -691,6 +894,7 @@ rx_armed:    resd 1
 rx_id_xor:   resd 1
 rx_src_xor:  resd 1
 rx_port_xor: resd 1
+rx_cksum_mode: resd 1
 tx_count:    resd 1
 tx_len:      resd 1
 timer_port:  resw 1

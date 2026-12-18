@@ -92,6 +92,22 @@ net_udp_rx:
     jb .ret
     cmp eax,ecx
     ja .ret
+    ; Verify IPv4 UDP checksum when nonzero (RFC 768 permits 0 to omit it)
+    cmp word [rdx+6],0
+    je .ck_ok
+    push rdi
+    push rdx
+    push rax
+    mov rcx,rdx
+    mov r8d,eax
+    mov dl,IP_PROTO_UDP
+    call net_pseudo_cksum
+    test ax,ax
+    pop rax
+    pop rdx
+    pop rdi
+    jnz .ret
+.ck_ok:
     movzx r8d,word [rdx+0]
     rol r8w,8                           ; src_port
     movzx r9d,word [rdx+2]
@@ -241,6 +257,7 @@ net_dhcp_rx:
     jne .ret
 
     push rbx
+    push rbp
     push r12
     push r13
     push r14
@@ -251,6 +268,7 @@ net_dhcp_rx:
     mov r14d,edx                        ; len
 
     xor ebx,ebx                         ; msg_type = 0
+    xor ebp,ebp                         ; pkt_dns = 0 (packet-local option 6)
     mov r8d,NET_STATIC_MASK             ; default subnet mask 255.255.255.0
     mov r9d,[r13+20]                    ; siaddr fallback
     mov r10d,0                          ; router gw = 0
@@ -310,8 +328,7 @@ net_dhcp_rx:
     jne .opt_nxt
     cmp r15d,4
     jb .opt_nxt
-    mov eax,[r13+rcx+2]
-    mov [dhcp_offered_dns],eax
+    mov ebp,[r13+rcx+2]
     jmp .opt_nxt
 %endif
 .opt_pad:
@@ -339,6 +356,9 @@ net_dhcp_rx:
     mov [dhcp_server_ip],r9d
     mov [dhcp_offered_mask],r8d
     mov [dhcp_offered_gw],r10d
+%ifdef NET_DNS
+    mov [dhcp_offered_dns],ebp
+%endif
     mov byte [dhcp_state],DHCP_STATE_REQUEST
     mov edi,3                           ; immediately send DHCPREQUEST!
     call net_dhcp_send_msg
@@ -361,8 +381,11 @@ net_dhcp_rx:
 .gw_ok:
     mov [net_gw],r10d
 %ifdef NET_DNS
-    mov eax,[dhcp_offered_dns]
-    mov [net_dns],eax
+    test ebp,ebp
+    jnz .dns_ok
+    mov ebp,[dhcp_offered_dns]
+.dns_ok:
+    mov [net_dns],ebp
 %endif
     mov byte [dhcp_state],DHCP_STATE_BOUND
     mov byte [net_dhcp_ok],1
@@ -372,6 +395,7 @@ net_dhcp_rx:
     pop r14
     pop r13
     pop r12
+    pop rbp
     pop rbx
 .ret:
     ret
