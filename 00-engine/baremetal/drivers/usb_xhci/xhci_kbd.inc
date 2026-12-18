@@ -135,6 +135,7 @@ XK_SCAN_PASSES equ 8                    ; 300 ms + 7 * 250 ms = ~2 s worst case
 %define XS_P_SINMPS     0x1E0
 %define XS_P_SOUT       0x1E4           ;   bulk OUT endpoint address and packet size
 %define XS_P_SOUTMPS    0x1E8
+%define XS_S_C_TRB      0x1F0           ; qword TRB address of the in-flight xk_s_cmd (0 = none)
 XE_MSC   equ 4                          ; xk_enum: a mass-storage device, configured (slot kept)
 XK_S_PASSES equ 6                       ; scan passes to wait for the boot drive (250 ms apart)
 %endif
@@ -967,14 +968,15 @@ xhci_kbd_init:
     cmp dword [r14+XS_PIPE_M+XP_SLOT],0
     je .port_next
     cmp dword [rsp],-2                  ; fallback pass: mouse found, no keyboard expected
-    je .scan_end
+    je .kept_s
     cmp dword [r14+XS_PIPE_K+XP_SLOT],0
     je .port_next
+.kept_s:
 %ifdef USB_MSC
     cmp dword [r14+XS_S_SLOT],0         ; the other ports may have the drive
     je .port_next
 %endif
-    jmp .scan_end                       ; keyboard and mouse: nothing left to look for
+    jmp .scan_end                       ; keyboard (or fallback mouse) and drive: done
 .port_rfail:
     cmp dword [r14+XS_SCAN],XK_SCAN_PASSES-1
     jb .port_next
@@ -991,6 +993,11 @@ xhci_kbd_init:
     cmp dword [r14+XS_PIPE_K+XP_SLOT],0
 %ifdef USB_MSC
     jne .pass_kbd
+    cmp dword [rsp],-2                  ; mouse-only fallback: don't wait for a keyboard,
+    jne .pass_more                      ;   only wait for the boot drive if still missing
+    cmp dword [r14+XS_PIPE_M+XP_SLOT],0
+    jne .pass_kbd
+.pass_more:
 %else
     jne .scan_end
 %endif

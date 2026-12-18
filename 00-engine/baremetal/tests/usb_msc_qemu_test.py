@@ -143,4 +143,10 @@ t = run("hotplug", f"{XHCI} {VIRTIO} -device usb-kbd,bus=xhci.0", ["disk", "mon:
 check("hotplug: none, then found after usbscan", "DISK: no USB boot drive" in t and "DISKTEST PASS" in t and on_disk(), t)
 check("hotplug: the USB keyboard works after the rescan", t.count("boot partition at block 2048") >= 2, t)
 print("ok hotplug")
+
+wipe()
+t = run("mouse-fallback", f"{XHCI} -device usb-mouse,bus=xhci.0,port=1 -device usb-hub,bus=xhci.0,port=2,id=h {STICK},port=2.1,bootindex=1 -device qemu-xhci,id=x2", ["disk", "disktest"])
+fb_lines = [l for l in t.split("\n") if l.startswith("USB: xHCI") and " ports " in l]
+check("mouse-only fallback: finds boot drive on later port", len(fb_lines) >= 3 and ":M" in fb_lines[-1] and ":S" in fb_lines[-1] and fb_lines[-1].index(":M") < fb_lines[-1].index(":S") and "DISKTEST PASS" in t and on_disk(), t)
+print("ok mouse fallback", fb_lines[-1])
 print("usb_msc_qemu_test: all cases pass")
