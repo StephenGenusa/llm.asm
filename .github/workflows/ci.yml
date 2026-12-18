@@ -193,6 +193,9 @@ jobs:
       - name: Test the layout of the USB image
         working-directory: 00-engine/baremetal
         run: make pack-usb-test
+      - name: Test the model's Markdown notes
+        working-directory: 00-engine/baremetal
+        run: make doc-fs-test
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test

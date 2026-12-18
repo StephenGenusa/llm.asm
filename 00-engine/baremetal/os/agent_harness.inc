@@ -129,10 +129,16 @@ ag_store_arg:
     jmp .done
 
 .chk_code:
-    ; "code", "html", or "replace" -> ag_arg_code
+    ; "code", "html", "text", or "replace" -> ag_arg_code
     mov rdi,r12
     mov esi,r13d
     lea rdx,[k_aj_code]
+    call http_slice_eq
+    test eax,eax
+    jnz .do_code
+    mov rdi,r12
+    mov esi,r13d
+    lea rdx,[k_aj_text]
     call http_slice_eq
     test eax,eax
     jnz .do_code
@@ -685,6 +691,43 @@ ag_append_apps_array:
     pop rbx
     ret
 
+; Helper: the names of the docs, as "a","b" (rdi = cursor, r14 = end -> rdi)
+ag_append_docs_array:
+    push rbx
+    push r12
+    xor ebx,ebx
+    xor r12d,r12d                       ; names written
+.lp:
+    push rdi
+    mov edi,ebx
+    call doc_meta_ptr
+    pop rdi
+    cmp byte [rax+DM_NAME],0
+    je .nxt
+    test r12d,r12d
+    jz .name
+    cmp rdi,r14
+    jae .done
+    mov byte [rdi],','
+    inc rdi
+.name:
+    push rax
+    lea rsi,[k_ar_quote]
+    call http_buf_puts
+    pop rsi                             ; a name holds nothing that JSON escapes
+    call http_buf_puts
+    lea rsi,[k_ar_quote]
+    call http_buf_puts
+    inc r12d
+.nxt:
+    inc ebx
+    cmp ebx,DOC_MAX_SLOTS
+    jb .lp
+.done:
+    pop r12
+    pop rbx
+    ret
+
 ; Helper: print concise colored [TOOL] status line in Left Chat when TUI active
 ; rdi=ok_flag (1=ok, 2=hot-reloaded, 0=err), rsi=err_zstr_or_0
 ag_log_tool_ui:
@@ -890,8 +933,26 @@ agent_exec_tool:
     pop rdi
     test eax,eax
     jnz .t_http_get
+
+    ; 10. doc_write, 11. doc_read (os/doc_fs.inc)
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_doc_write]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_doc_write
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_doc_read]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_doc_read
 %ifdef USB_MSC
-    ; 10. app_save, 11. app_load (os/app_store.inc)
+    ; 12. app_save, 13. app_load (os/app_store.inc)
     push rdi
     lea rdi,[ag_tool_name]
     mov esi,[ag_tool_name_len]
@@ -1231,7 +1292,96 @@ agent_exec_tool:
     lea rsi,[k_ar_al_0]
     call http_buf_puts
     call ag_append_apps_array
+    lea rsi,[k_ar_al_docs]              ; and the names of the docs (os/doc_fs.inc)
+    call http_buf_puts
+    call ag_append_docs_array
     lea rsi,[k_ar_al_end]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool: doc_write(name, text) ---
+.t_doc_write:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    lea rdx,[ag_arg_code]
+    mov ecx,[ag_arg_code_len]
+    call doc_fs_write
+    pop rdi
+    cmp eax,0
+    jge .dw_ok
+    mov r12,rsi                         ; why not
+.doc_fail:                              ; r12 = a sentence
+    lea rsi,[k_ar_ok_false]
+    call http_buf_puts
+    push rdi
+    mov rdi,r12
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    mov rsi,r12
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    mov rsi,r12
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+.dw_ok:
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_dw_bytes]
+    call http_buf_puts
+    mov eax,[ag_arg_code_len]
+    call http_buf_u64
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool: doc_read(name) ---
+.t_doc_read:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call doc_fs_find
+    pop rdi
+    lea r12,[k_ar_doc_none]
+    cmp eax,0
+    jl .doc_fail
+    mov ebx,eax
+    push rdi
+    mov edi,ebx
+    call doc_meta_ptr
+    mov r12,rax
+    mov edi,ebx
+    call doc_text_ptr
+    mov r13,rax
+    pop rdi
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    mov rsi,r12
+    call http_buf_puts
+    lea rsi,[k_ar_dr_text]
+    call http_buf_puts
+    mov rsi,r13
+    mov edx,[r12+DM_LEN]
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
     call http_buf_puts
     push rdi
     mov edi,1

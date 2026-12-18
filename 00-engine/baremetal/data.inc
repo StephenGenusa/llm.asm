@@ -110,6 +110,9 @@ K_AT_NAME_LEN equ $-k_at_name-1
 k_at_v1:      db `#include <os.h>\nint n = 1;\nvoid on_draw() { clear(0x102030); num(8, 8, n, 0xffffff); }\n`,0
 k_at_v2:      db `#include <os.h>\nint n = 2;\nvoid on_draw() { clear(0x302010); num(8, 8, n, 0xffffff); }\n`,0
 k_at_nl:      db `\r\n`,0
+c_doctest:    db `doctest`,0
+k_dt_v1:      db `# Self Test\n\nShows n. Next: "v3" counts clicks.\n`,0
+k_dt_done:    db `DOCTEST DONE\r\n`,0
 k_at_saved:   db `APPTEST SAVED\r\n`,0
 k_at_loaded:  db `APPTEST LOADED\r\n`,0
 k_ft_dir:     db `LLMTEST`,0

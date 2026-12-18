@@ -493,6 +493,9 @@ reserve_align 4096
 web_ui_ram_buf:     resb 65536
 reserve_align 4096
 app_meta:           resb 16 * 256
+doc_meta:           resb 16 * 64            ; os/doc_fs.inc
+reserve_align 4096
+doc_pool:           resb 16 * 8192
 reserve_align 4096
 app_tmp_code:       resb 32768
 reserve_align 4096

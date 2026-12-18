@@ -543,4 +543,35 @@ apptest_cmd:
     lea rdi,[k_at_nl]
     call puts
     ret
+
+; ----------------------------------------------------------------------------
+; doctest_cmd() - shell command "doctest": the model's notes (os/doc_fs.inc),
+; through the agent's own tools, each answer printed as the model would get it.
+; Starts the registry as a boot does. The doc "Self Test" is asked for before
+; it exists, written, read back and listed; a write without text is refused
+; and leaves it as it was.
+; ----------------------------------------------------------------------------
+doctest_cmd:
+    call app_fs_init
+    xor esi,esi
+    call apptest_cmd.args
+    lea rsi,[k_tn_doc_read]
+    call apptest_cmd.tool
+    lea rsi,[k_dt_v1]
+    call apptest_cmd.args
+    lea rsi,[k_tn_doc_write]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_doc_read]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_app_list]
+    call apptest_cmd.tool
+    xor esi,esi
+    call apptest_cmd.args
+    lea rsi,[k_tn_doc_write]
+    call apptest_cmd.tool
+    lea rsi,[k_tn_doc_read]
+    call apptest_cmd.tool
+    lea rdi,[k_dt_done]
+    call puts
+    ret
 %endif
