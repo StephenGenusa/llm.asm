@@ -191,6 +191,9 @@ jobs:
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test
+      - name: Test the layout of the USB image
+        working-directory: 00-engine/baremetal
+        run: make pack-usb-test
       - name: Build and binary-audit the S9 M3 engine EFI
         working-directory: 00-engine/baremetal
         run: make m3hw-audit
@@ -205,6 +208,9 @@ jobs:
       - name: Boot saved-apps persistence self-test in QEMU/OVMF
         working-directory: 00-engine/baremetal
         run: make app-save-ci
+      - name: Boot packed USB images with optional data partitions in QEMU/OVMF
+        working-directory: 00-engine/baremetal
+        run: make data-part-ci
       - name: Boot M5 qwen35-moe simulator in QEMU/OVMF and verify VRAM QMDs + HTTP completion
         working-directory: 00-engine/baremetal
         run: make m5sim-test
