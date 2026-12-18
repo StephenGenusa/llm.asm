@@ -385,6 +385,7 @@ db '- app_load(name, open=true): bring back the saved version of an app and its 
 %endif
 db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
 db '- doc_read(name): read notes back. To continue earlier work: app_list, then doc_read and app_read.',10
+db '- app_delete(name): delete an app and the doc of that name, from RAM and from the boot drive. Only when the user asks for it.',10
 db '- read_web_ui(): read the editable :8080/preview HTML.',10
 db '- patch_web_ui(find, replace) or patch_web_ui(html): edit the sandboxed :8080/preview page.',10
 db '- http_get(url): fetch a web page or LAN service over plain http:// (https does NOT work) and return its status and the first 8 KB of the body. Redirects are not followed.',10
@@ -429,6 +430,22 @@ k_tn_patch_webui:  db 'patch_web_ui',0
 k_tn_http_get:     db 'http_get',0
 k_tn_doc_write:    db 'doc_write',0
 k_tn_doc_read:     db 'doc_read',0
+k_tn_app_delete:   db 'app_delete',0
+k_ar_del_noname:   db 'app_delete needs the name of the app or doc',0
+k_ar_del_none:     db 'nothing has that name: no app, no doc, no saved file',0
+k_ar_del_app:      db '","app":',0
+k_ar_del_doc:      db ',"doc":',0
+k_ar_del_files:    db ',"files":',0
+k_os_c_delete:     db '/delete',0
+k_os_del_usage:    db 'Usage: /delete name (the app, the doc and the saved files of that name)',0
+k_os_del_none:     db 'Nothing has that name: no app, no doc, no saved file',0
+k_os_del_fail:     db 'not deleted: ',0
+k_os_del_0:        db 'Deleted ',0
+k_os_del_1:        db ': ',0
+k_os_del_app:      db 'the app, ',0
+k_os_del_doc:      db 'its doc, ',0
+k_os_del_files:    db ' saved files',0
+k_os_del_nl:       db 10,0
 %ifdef USB_MSC
 k_tn_app_save:     db 'app_save',0
 k_tn_app_load:     db 'app_load',0
@@ -583,6 +600,7 @@ k_os_st_4:         db ' | experts=',0
 k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
                    db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs or the hints at the bottom to switch, an app in the launcher to run it; wheel scrolls the chat',10
                    db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
+                   db '      /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
                    db '      /save (the apps, to the boot drive: they are loaded again at every boot)',10
 %endif

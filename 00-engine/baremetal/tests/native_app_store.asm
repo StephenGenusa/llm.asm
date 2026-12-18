@@ -14,7 +14,7 @@ section .text
 
 global t_as_reset, t_as_put, t_as_meta, t_as_src, t_as_fname
 global t_as_save, t_as_save_all, t_as_load, t_as_load_all, t_as_text, t_as_ext
-global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc
+global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc, t_as_delete
 
 %include "os/doc_fs.inc"                ; the docs: the real registry
 %include "os/app_store.inc"
@@ -237,6 +237,18 @@ t_ds_text:
 t_as_save_doc:
     POISON
     call app_store_save_doc
+    UNPOISON
+    ret
+
+; t_as_delete(name, length, &kinds) -> code
+t_as_delete:
+    POISON
+    push rdx
+    mov ecx,esi
+    mov rsi,rdi
+    call app_store_delete
+    pop rdi
+    mov [rdi],edx
     UNPOISON
     ret
 

@@ -131,6 +131,7 @@ flowchart LR
 - `inspect_os()` — Live theme, GPU telemetry, IP address, active pane/app, and installed apps
 - `set_theme({...})` — Instant RAM palette update (`default`, `matrix`, `doom`, `cyberpunk`, `amber`, `solar`, or custom colors)
 - `app_write(name, code, lang="c"|"web", open=true)` · `app_read(name)` · `app_list()` · `app_run(name)` — Atomic Ring-0 C compile & hot-reload (`<os.h>` canvas `464x664`) or HTML/JS served at `GET /apps/<name>`
+- `app_delete(name)` — Remove an app, the doc of its name and their saved files; the chat command `/delete name` does the same
 - `doc_write(name, text)` · `doc_read(name)` — Markdown notes the model keeps about its work (16 docs of up to `8 KiB`, listed by `app_list()`, saved to the drive as `NAME.MD` with the apps); [details](00-engine/baremetal/README.md#the-models-notes)
 - `read_web_ui()` · `patch_web_ui(...)` — Live-edit the `:8080` Ring-0 Web Chat UI in RAM (`64 KiB` buffer)
 - `http_get(url)` — Fetch a plain-`http://` page or LAN service (DNS from DHCP, no TLS) and read its status and the first `8 KiB` of the body; [limits](00-engine/baremetal/README.md#the-http_get-tool)

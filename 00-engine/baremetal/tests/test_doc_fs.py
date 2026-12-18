@@ -128,6 +128,23 @@ class Docs(unittest.TestCase):
         self.assertEqual(write(b"a", b"x"), 0)
         self.assertEqual(LIB.t_doc_err(), b"")
 
+    def test_delete_frees_the_slot_and_only_that(self):
+        for name in (b"a", b"b", b"c"):
+            write(name, name * 100)
+        LIB.t_doc_delete(1)
+        self.assertEqual((find(b"a"), find(b"b"), find(b"c")), (0, -1, 2))
+        self.assertEqual(ctypes.string_at(LIB.t_doc_meta(1), META), bytes(META))
+        self.assertEqual((doc(0), doc(2)), ((b"a", b"a" * 100), (b"c", b"c" * 100)))
+        self.assertEqual(write(b"new", b"x"), 1)                     # the freed slot is the next one taken
+        self.assertEqual(doc(1), (b"new", b"x"))
+        LIB.t_doc_delete(9)                                          # a free slot: nothing happens
+        self.assertEqual((find(b"a"), find(b"new"), find(b"c")), (0, 1, 2))
+        for i in range(3, SLOTS):
+            write(b"d%d" % i, b"x")
+        self.assertEqual(write(b"full", b"x"), -1)
+        LIB.t_doc_delete(SLOTS - 1)                                  # the last slot
+        self.assertEqual(write(b"fits", b"y"), SLOTS - 1)
+
     def test_init_forgets_every_doc(self):
         for i in range(SLOTS):
             write(b"doc%d" % i, b"x")

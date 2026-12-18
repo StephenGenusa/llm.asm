@@ -167,11 +167,15 @@ check("docs: it is the text under its name", tool("mcopy", "-i", PART, "::/LLMAS
 open(work + "/notes.md", "w").write("# By hand\n")                      # and one written on another computer
 assert tool("mcopy", "-i", PART, work + "/notes.md", "::/LLMASM/NOTES.MD")[0] == 0
 t, r = boot("5-docs-again", "doctest")
-check("docs, next boot: the doc is there before anything is asked", len(r) == 5 and r[0] == {"ok": True, "name": NAME, "text": DOC1}, t)
+check("docs, next boot: the doc is there before anything is asked", len(r) == 8 and r[0] == {"ok": True, "name": NAME, "text": DOC1}, t)
 check("docs, next boot: changed in RAM", r[1] == {"ok": True, "name": NAME, "bytes": 14}, t)
 check("docs, next boot: app_load brings the app and its doc back", r[2] == {"ok": True, "name": NAME, "doc": True}, t)
 check("docs, next boot: as saved", r[3] == r[0], t)
 check("docs, next boot: the file written elsewhere is a doc too", sorted(r[4]["docs"]) == [NAME, "notes"], t)
+check("delete: the app, its doc and both files", r[5] == {"ok": True, "name": NAME, "app": True, "doc": True, "files": 2}, t)
+check("delete: neither is listed any more", NAME not in names(r[6]) and r[6]["docs"] == ["notes"] and "hand" in names(r[6]), t)
+check("delete: asked again, nothing has that name", r[7] == {"ok": False, "error": "nothing has that name: no app, no doc, no saved file"}, t)
+check("delete: the two files are off the drive, the others stay", on_drive() == ["::/LLMASM/HAND.C", "::/LLMASM/NOTES.MD"], str(on_drive()))
 check("docs, next boot: done", "DOCTEST LOADED" in t, t)
 open(work + "/target.img", "wb").write(read_loc(TARGET_LOC))
 rc, out = tool("fsck.fat", "-n", work + "/target.img")
