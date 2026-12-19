@@ -213,6 +213,12 @@ jobs:
       - name: Test saved apps over the FAT driver
         working-directory: 00-engine/baremetal
         run: make app-store-test
+      - name: Test saved checkpoints and transcripts over the FAT driver
+        working-directory: 00-engine/baremetal
+        run: make chat-store-test
+      - name: Test bare-metal agent harness tools and stream filter
+        working-directory: 00-engine/baremetal
+        run: make agent-harness-test
       - name: Build and binary-audit the S9 M3 engine EFI
         working-directory: 00-engine/baremetal
         run: make m3hw-audit

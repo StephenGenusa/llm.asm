@@ -15,6 +15,9 @@
 %define AGENT_CODE_CAP          16384   ; 16 KiB decoded code/html argument
 %define AGENT_FIND_CAP          4096    ; 4 KiB decoded find argument
 %define AGENT_MAX_KV_PAIRS      16
+%ifndef COMPACT_BUILD_CAP
+%define COMPACT_BUILD_CAP       12288
+%endif
 
 ; ============================================================================
 ; Section 1: Dual-Format Tool-Call Parser (JSON + Qwen XML <function=...>)
@@ -1083,6 +1086,31 @@ agent_exec_tool:
     pop rdi
     test eax,eax
     jnz .t_app_load
+    ; 14. chat_list, 15. chat_read, 16. chat_save (os/chat_store.inc)
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_chat_list]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_chat_list
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_chat_read]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_chat_read
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_chat_save]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_chat_save
 %endif
 
     lea rsi,[k_ar_unknown_tool]
@@ -2048,6 +2076,159 @@ agent_exec_tool:
     call ag_log_tool_ui
     pop rdi
     jmp .finish
+
+; --- Tool 14: chat_list() -> {"checkpoints":[{"name":...,"kind":...,"date":...,"bytes":...,"preview":...},...]} ---
+.t_chat_list:
+    push rdi
+    lea rdi,[chat_store_ents]
+    mov ecx,CHAT_LIST_MAX
+    call chat_store_list                ; eax=rc, edx=count
+    pop rdi
+    test eax,eax
+    jnz .cs_fail
+    mov r12d,edx                        ; count
+    lea rsi,[k_ar_cl_0]
+    call http_buf_puts
+    lea rbx,[chat_store_ents]
+    xor r13d,r13d                       ; idx
+.cl_lp:
+    cmp r13d,r12d
+    jae .cl_done
+    test r13d,r13d
+    jz .cl_no_comma
+    cmp rdi,r14
+    jae .cl_done
+    mov byte [rdi],','
+    inc rdi
+.cl_no_comma:
+    lea rsi,[k_ar_al_nm]
+    call http_buf_puts
+    lea rsi,[rbx+CHAT_ENT_NAME]
+    call http_buf_json_puts
+    lea rsi,[k_ar_cl_kind]
+    call http_buf_puts
+    lea rsi,[k_ar_cl_chk]
+    cmp byte [rbx+CHAT_ENT_KIND],CHAT_KIND_TXT
+    jne .cl_kind_put
+    lea rsi,[k_ar_cl_txt]
+.cl_kind_put:
+    call http_buf_puts
+    lea rsi,[k_ar_cl_date]
+    call http_buf_puts
+    push rdi
+    mov edi,[rbx+CHAT_ENT_STAMP]
+    lea rsi,[chat_store_date_buf]
+    call chat_store_fmt_date
+    pop rdi
+    lea rsi,[chat_store_date_buf]
+    call http_buf_puts
+    lea rsi,[k_ar_cl_bytes]
+    call http_buf_puts
+    mov eax,[rbx+CHAT_ENT_SIZE]
+    call http_buf_u64
+    lea rsi,[k_ar_cl_prev]
+    call http_buf_puts
+    lea rsi,[rbx+CHAT_ENT_PREV]
+    call http_buf_json_puts
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    add rbx,CHAT_ENT_SZ
+    inc r13d
+    jmp .cl_lp
+.cl_done:
+    lea rsi,[k_ar_cl_end]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool 15: chat_read(name) -> {"ok":true,"name":"...","text":"..."} (non-destructive) ---
+.t_chat_read:
+    lea r12,[k_ar_cs_noname]
+    cmp dword [ag_arg_name_len],0
+    je .as_fail_text
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    lea rdi,[http_resp_buf]             ; scratch buffer for reading checkpoint body
+    mov edx,CHAT_CHK_CAP
+    call chat_store_load_chk            ; eax=rc, edx=body_len
+    pop rdi
+    test eax,eax
+    jnz .cs_fail
+    mov r12d,edx                        ; body_len
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    call http_buf_json_puts
+    lea rsi,[k_ar_dr_text]
+    call http_buf_puts
+    lea rsi,[http_resp_buf]
+    mov edx,r12d
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool 16: chat_save(name) -> {"ok":true,"name":"...","file":"/CHATS/..."} ---
+.t_chat_save:
+    lea r12,[k_ar_cs_noname]
+    cmp dword [ag_arg_name_len],0
+    je .as_fail_text
+    ; Use existing compact_build_buf if populated, else build anchor+summary checkpoint now
+    mov eax,[compact_build_len]
+    test eax,eax
+    jnz .cs_have_body
+    push rdi
+    lea rdi,[compact_build_buf]
+    mov esi,COMPACT_BUILD_CAP
+    lea rdx,[compact_sum_buf]
+    mov ecx,[compact_sum_len]
+    movzx r8d,byte [agent_tools_on]
+    call compact_build_checkpoint
+    mov [compact_build_len],eax
+    pop rdi
+.cs_have_body:
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    lea rdx,[compact_build_buf]
+    mov r8d,[compact_build_len]
+    call chat_store_save_chk
+    pop rdi
+    test eax,eax
+    jnz .cs_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    call http_buf_json_puts
+    lea rsi,[k_ar_cs_file]
+    call http_buf_puts
+    lea rsi,[chat_store_fname]
+    call http_buf_json_puts
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+.cs_fail:
+    push rdi
+    call chat_store_err_text
+    pop rdi
+    mov r12,rsi
+    jmp .as_fail_text
 %endif
 
 ; --- Tool 7: read_web_ui ---
@@ -3413,6 +3594,9 @@ os_main_run:
     mov dword [agent_temp_milli],600    ; sampling temperature 0.6 (/temp)
     call agent_apply_temp
     call compact_init
+%ifdef USB_MSC
+    call chat_store_init
+%endif
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
 
@@ -3498,6 +3682,9 @@ os_main_run:
     ; Full factory reset: KV, theme, all RAM-FS apps & Web UI, effort/tools, HUD, chat!
     call llm_hal_reset
     call compact_init
+%ifdef USB_MSC
+    call chat_store_init
+%endif
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     mov byte [agent_effort],1
@@ -3541,7 +3728,7 @@ os_main_run:
     lea rdi,[agent_input_buf]
     call compact_parse_cmd
     test eax,eax
-    jz .chk_think
+    jz .chk_checkpoint
     cmp eax,2
     je .cmp_auto_show
     cmp eax,3
@@ -3614,6 +3801,263 @@ os_main_run:
     mov edi,CTAG_TEXT
     call wm_chat_set_tag
     jmp .os_lp
+
+.chk_checkpoint:
+%ifdef USB_MSC
+    lea rdi,[agent_input_buf]
+    call chat_store_parse_cmd           ; eax=CHAT_CMD_*, rdx=arg_ptr, ecx=arg_len
+    test eax,eax
+    jz .chk_think
+    mov r12,rdx                         ; arg_ptr
+    mov r13d,ecx                        ; arg_len
+    cmp eax,CHAT_CMD_LIST
+    je .cp_list
+    cmp eax,CHAT_CMD_SAVE_ON
+    je .cp_save_on
+    cmp eax,CHAT_CMD_SAVE_OFF
+    je .cp_save_off
+    cmp eax,CHAT_CMD_SAVE
+    je .cp_save_name
+    cmp eax,CHAT_CMD_LOAD
+    je .cp_load_name
+    cmp eax,CHAT_CMD_DELETE
+    je .cp_del_name
+    cmp eax,CHAT_CMD_TRANSCRIPT
+    je .cp_tr_save
+    cmp eax,CHAT_CMD_TR_USAGE
+    je .cp_tr_usage
+    ; CHAT_CMD_USAGE
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_usage]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+
+.cp_tr_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_tr_usage]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+
+.cp_save_on:
+    mov byte [chat_save_auto],1
+    jmp .cp_show_auto
+.cp_save_off:
+    mov byte [chat_save_auto],0
+.cp_show_auto:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_auto_on]
+    cmp byte [chat_save_auto],0
+    jne .cp_sa_put
+    lea rdi,[k_os_cp_auto_off]
+.cp_sa_put:
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+
+.cp_list:
+    lea rdi,[chat_store_ents]
+    mov ecx,CHAT_LIST_MAX
+    call chat_store_list                ; eax=rc, edx=count
+    test eax,eax
+    jnz .cp_err_eax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    test edx,edx
+    jnz .cp_list_have
+    lea rdi,[k_os_cp_empty]
+    call wm_chat_puts
+    jmp .cp_show_auto
+.cp_list_have:
+    mov r14d,edx                        ; count
+    lea rdi,[k_os_cp_hdr]
+    call wm_chat_puts
+    lea rbx,[chat_store_ents]
+    xor r15d,r15d
+.cp_list_lp:
+    cmp r15d,r14d
+    jae .cp_show_auto
+    lea rdi,[rbx+CHAT_ENT_NAME]
+    call wm_chat_puts
+    lea rdi,[k_os_cp_sp2]
+    call wm_chat_puts
+    mov edi,[rbx+CHAT_ENT_STAMP]
+    lea rsi,[chat_store_date_buf]
+    call chat_store_fmt_date
+    lea rdi,[chat_store_date_buf]
+    call wm_chat_puts
+    lea rdi,[k_os_cp_sp2]
+    call wm_chat_puts
+    mov eax,[rbx+CHAT_ENT_SIZE]
+    call wm_chat_print_u64
+    lea rdi,[k_os_cp_b]
+    call wm_chat_puts
+    lea rdi,[k_ar_cl_chk]
+    cmp byte [rbx+CHAT_ENT_KIND],CHAT_KIND_TXT
+    jne .cp_lk
+    lea rdi,[k_ar_cl_txt]
+.cp_lk:
+    call wm_chat_puts
+    lea rdi,[k_os_cp_rb]
+    call wm_chat_puts
+    lea rdi,[rbx+CHAT_ENT_PREV]
+    call wm_chat_puts
+    call wm_chat_nl
+    add rbx,CHAT_ENT_SZ
+    inc r15d
+    jmp .cp_list_lp
+
+.cp_save_name:
+    ; If KV has conversation and no checkpoint has been compacted yet, compact first
+    cmp dword [compact_build_len],0
+    jne .cp_save_do
+    cmp byte [agent_kv_started],0
+    je .cp_save_empty
+    cmp qword [q35_hud_metrics+HM_CTX_POS],0
+    je .cp_save_empty
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cmp_start]
+    call wm_chat_puts
+    xor edi,edi
+    movzx esi,byte [agent_tools_on]
+    call compact_run
+    test eax,eax
+    jz .cp_save_empty
+    mov edi,eax
+    xor esi,esi
+    call agent_print_compact_status
+.cp_save_do:
+    mov rsi,r12
+    mov ecx,r13d
+    lea rdx,[compact_build_buf]
+    mov r8d,[compact_build_len]
+    call chat_store_save_chk
+    test eax,eax
+    jnz .cp_err_eax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_saved_0]
+    call wm_chat_puts
+    mov rdi,r12
+    mov esi,r13d
+    call wm_chat_putn
+    lea rdi,[k_os_cp_saved_1]
+    call wm_chat_puts
+    lea rdi,[chat_store_fname]
+    call wm_chat_puts
+    lea rdi,[k_os_cp_saved_2]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+.cp_save_empty:
+    mov eax,CHAT_E_EMPTY
+    jmp .cp_err_eax
+
+.cp_load_name:
+    mov rsi,r12
+    mov ecx,r13d
+    lea rdi,[compact_build_buf]
+    mov edx,COMPACT_BUILD_CAP
+    call chat_store_load_chk            ; eax=rc, edx=body_len
+    test eax,eax
+    jnz .cp_err_eax
+    lea rdi,[compact_build_buf]
+    mov esi,edx
+    movzx edx,byte [agent_tools_on]
+    call compact_restore_checkpoint
+    test eax,eax
+    jz .cp_save_empty
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_load_0]
+    call wm_chat_puts
+    mov rdi,r12
+    mov esi,r13d
+    call wm_chat_putn
+    lea rdi,[k_os_cp_load_1]
+    call wm_chat_puts
+    mov rax,[compact_after_pos]
+    call wm_chat_print_u64
+    lea rdi,[k_os_cp_load_2]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+
+.cp_del_name:
+    mov rsi,r12
+    mov ecx,r13d
+    call chat_store_delete
+    test eax,eax
+    jnz .cp_err_eax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_del_0]
+    call wm_chat_puts
+    mov rdi,r12
+    mov esi,r13d
+    call wm_chat_putn
+    lea rdi,[k_os_cp_del_1]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+
+.cp_tr_save:
+    lea rdi,[http_resp_buf]
+    mov esi,65536
+    call chat_store_extract_log         ; eax=len
+    test eax,eax
+    jz .cp_save_empty
+    mov rsi,r12
+    mov ecx,r13d
+    lea rdx,[http_resp_buf]
+    mov r8d,eax
+    call chat_store_save_txt
+    test eax,eax
+    jnz .cp_err_eax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_tr_0]
+    call wm_chat_puts
+    mov rdi,r12
+    mov esi,r13d
+    call wm_chat_putn
+    lea rdi,[k_os_cp_saved_1]
+    call wm_chat_puts
+    lea rdi,[chat_store_fname]
+    call wm_chat_puts
+    lea rdi,[k_os_cp_saved_2]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+
+.cp_err_eax:
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_cp_err]
+    call wm_chat_puts
+    pop rax
+    call chat_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_cp_saved_2]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    jmp .os_lp
+%endif
 
 .chk_think:
     ; Check "/effort [off|low|high|xhigh]" first!

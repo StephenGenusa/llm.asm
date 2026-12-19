@@ -17,6 +17,43 @@ default rel
 global _start
 
 %define QWEN35_ENGINE
+%define USB_MSC
+%define FAT_OK              0
+%define FAT_E_NOTFOUND      4
+%define FAT_E_NOTMOUNTED    11
+%define APP_ST_SAVED        1
+%define APP_STORE_ONLY_MAX  24
+%define APP_STORE_ONLY_SZ   34
+%define APP_STORE_CAP       16512
+%define APP_STORE_PAGE      64
+%define APP_E_COMPILE       22
+%define CHAT_ENT_SZ         128
+%define CHAT_LIST_MAX       24
+%define CHAT_CHK_CAP        12416
+%define CHAT_TXT_CAP        65664
+%define CHAT_KIND_CHK       0
+%define CHAT_KIND_TXT       1
+%define CHAT_E_CLASH        20
+%define CHAT_E_EMPTY        21
+%define CHAT_ENT_KIND       0
+%define CHAT_ENT_NLEN       1
+%define CHAT_ENT_PLEN       2
+%define CHAT_ENT_SIZE       4
+%define CHAT_ENT_STAMP      8
+%define CHAT_ENT_NAME       12
+%define CHAT_ENT_PREV       44
+%define CHAT_CMD_NONE       0
+%define CHAT_CMD_LIST       1
+%define CHAT_CMD_SAVE_ON    2
+%define CHAT_CMD_SAVE_OFF   3
+%define CHAT_CMD_SAVE       4
+%define CHAT_CMD_LOAD       5
+%define CHAT_CMD_DELETE     6
+%define CHAT_CMD_USAGE      7
+%define CHAT_CMD_TRANSCRIPT 8
+%define CHAT_CMD_TR_USAGE   9
+%define CHAT_LOG_CAP        1024
+%define CHAT_LOG_MASK       1023
 %define HM_CTX_POS          0
 %define HM_CTX_MAX          8
 %define HM_CUR_TPS10        16
@@ -202,7 +239,124 @@ app_fs_delete_named:
 app_fs_init:
     ret
 
-; Stubs for UI / OS / net / compaction hooks referenced by agent_harness.inc
+; Stubs for UI / OS / net / compaction / app_store / chat_store hooks
+app_store_err_text:
+    lea rsi,[k_stub_err]
+    ret
+app_store_load:
+app_store_load_doc:
+app_store_rename:
+app_store_save:
+app_store_save_all:
+app_store_save_doc:
+app_store_scan:
+app_store_unload:
+    xor eax,eax
+    xor edx,edx
+    xor ecx,ecx
+    ret
+
+; Mock chat_store backend for testing agent_harness tool JSON serialization
+chat_store_init:
+    mov byte [chat_save_auto],0
+    ret
+
+chat_store_list:
+    ; Populate 2 entries (checkpoint + transcript) with hostile quotes/backslashes & real date stamp
+    push rbx
+    mov rbx,rdi
+    ; Entry 0: checkpoint
+    mov byte [rbx+CHAT_ENT_KIND],CHAT_KIND_CHK
+    mov dword [rbx+CHAT_ENT_SIZE],321
+    ; 2026-12-18 23:15 -> ((46<<9)|(12<<5)|18)<<16 | ((23<<11)|(15<<5)) = 0x5D92B9E0
+    mov dword [rbx+CHAT_ENT_STAMP],0x5D92B9E0
+    lea rdi,[rbx+CHAT_ENT_NAME]
+    lea rsi,[hostile_chk_name]
+    call copy_zstr
+    mov [rbx+CHAT_ENT_NLEN],al
+    lea rdi,[rbx+CHAT_ENT_PREV]
+    lea rsi,[hostile_chk_prev]
+    call copy_zstr
+    mov [rbx+CHAT_ENT_PLEN],al
+    ; Entry 1: transcript
+    add rbx,CHAT_ENT_SZ
+    mov byte [rbx+CHAT_ENT_KIND],CHAT_KIND_TXT
+    mov dword [rbx+CHAT_ENT_SIZE],4096
+    mov dword [rbx+CHAT_ENT_STAMP],0x5D9343C0 ; 2026-12-19 08:30
+    lea rdi,[rbx+CHAT_ENT_NAME]
+    lea rsi,[k_tr_name]
+    call copy_zstr
+    mov [rbx+CHAT_ENT_NLEN],al
+    lea rdi,[rbx+CHAT_ENT_PREV]
+    lea rsi,[k_tr_prev]
+    call copy_zstr
+    mov [rbx+CHAT_ENT_PLEN],al
+    xor eax,eax
+    mov edx,2
+    pop rbx
+    ret
+
+chat_store_load_chk:
+    ; Copy fixture_chk_body into rdi, return edx=len, eax=0
+    push rdi
+    lea rsi,[fixture_chk_body]
+    call copy_zstr
+    pop rdi
+    mov edx,eax
+    xor eax,eax
+    ret
+
+chat_store_save_chk:
+    ; Copy "SNAK1234.CHK" into chat_store_fname and return 0
+    push rdi
+    push rsi
+    lea rdi,[chat_store_fname]
+    lea rsi,[k_mock_chk_file]
+    call copy_zstr
+    pop rsi
+    pop rdi
+    xor eax,eax
+    ret
+
+chat_store_save_txt:
+chat_store_delete:
+chat_store_extract_log:
+chat_store_parse_cmd:
+    xor eax,eax
+    xor edx,edx
+    xor ecx,ecx
+    ret
+
+chat_store_err_text:
+    lea rsi,[k_stub_err]
+    ret
+
+chat_store_fmt_date:
+    ; Minimal stub formatter matching 2026-12-18 23:15 / 2026-12-19 08:30
+    push rdi
+    push rsi
+    mov eax,edi
+    mov rdi,rsi
+    lea rsi,[k_fmt_d1]
+    cmp eax,0x5D92B9E0
+    je .cp_d
+    lea rsi,[k_fmt_d2]
+.cp_d:
+    call copy_zstr
+    pop rsi
+    pop rdi
+    ret
+
+compact_build_checkpoint:
+    ; Copy fixture_chk_body into rdi -> rax=len
+    lea rsi,[fixture_chk_body]
+    call copy_zstr
+    ret
+
+compact_restore_checkpoint:
+    mov eax,1
+    ret
+
 net_fmt_ip:
     mov rax,'10.0.0.1'
     mov [rdi],rax
@@ -391,6 +545,30 @@ _start:
     test eax,eax
     jnz run_http_poll
 
+    mov rdi,r12
+    lea rsi,[k_cmd_chat_list]
+    call cstr_eq
+    test eax,eax
+    jnz run_chat_list
+
+    mov rdi,r12
+    lea rsi,[k_cmd_chat_read]
+    call cstr_eq
+    test eax,eax
+    jnz run_chat_read
+
+    mov rdi,r12
+    lea rsi,[k_cmd_chat_save]
+    call cstr_eq
+    test eax,eax
+    jnz run_chat_save
+
+    mov rdi,r12
+    lea rsi,[k_cmd_sys_prompt]
+    call cstr_eq
+    test eax,eax
+    jnz run_sys_prompt
+
     jmp fail
 
 .run_inspect:
@@ -476,6 +654,76 @@ _start:
     mov eax,1                           ; sys_write
     mov edi,1                           ; stdout
     lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_chat_list:
+    mov byte [fat_ok],1
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_chat_list]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_chat_read:
+    mov byte [fat_ok],1
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_chat_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_chk_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_chat_save:
+    mov byte [fat_ok],1
+    lea rdi,[compact_build_buf]
+    lea rsi,[fixture_chk_body]
+    call copy_zstr
+    mov [compact_build_len],eax
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_chat_save]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_chk_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_sys_prompt:
+    mov eax,1
+    mov edi,1
+    lea rsi,[k_agent_sys_prompt]
+    mov edx,K_AGENT_SYS_PROMPT_LEN
     syscall
     xor edi,edi
     mov eax,60
@@ -710,6 +958,19 @@ k_cmd_appwrite_c:   db 'app_write_c',0
 k_cmd_stream_ov_big: db 'stream_ov_big',0
 k_cmd_stream_ov_bnd: db 'stream_ov_bnd',0
 k_cmd_http_poll:    db 'http_poll',0
+k_cmd_chat_list:    db 'chat_list',0
+k_cmd_chat_read:    db 'chat_read',0
+k_cmd_chat_save:    db 'chat_save',0
+k_cmd_sys_prompt:   db 'sys_prompt',0
+hostile_chk_name:   db 'bad"chk\1',0
+hostile_chk_prev:   db 'Goal: "fix" \ path',0
+fixture_chk_body:   db '## Goal',10,'- keep "quotes" & \slashes',0
+k_tr_name:          db 'session 1',0
+k_tr_prev:          db 'You: hello',0
+k_mock_chk_file:    db 'SNAK1234.CHK',0
+k_fmt_d1:           db '2026-12-18 23:15',0
+k_fmt_d2:           db '2026-12-19 08:30',0
+k_stub_err:         db 'stub error',0
 k_lang_c:           db 'c',0
 k_pre_open:         db 'pre<tool_call>',0
 k_tc_open_str:      db '<tool_call>',0

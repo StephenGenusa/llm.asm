@@ -18,6 +18,8 @@ compact_sum_len:        resd 1          ; bytes captured in compact_sum_buf
 compact_tail_usr_len:   resd 1          ; bytes in compact_tail_usr
 compact_tail_ast_len:   resd 1          ; bytes in compact_tail_ast
 compact_last_mode:      resd 1          ; 0=none, 1=summarized, 2=fallback
+compact_build_len:      resd 1          ; bytes currently stored in compact_build_buf
+resd 1
 compact_before_pos:     resq 1          ; ctx_pos before last compaction
 compact_after_pos:      resq 1          ; ctx_pos after last compaction
 compact_count:          resq 1          ; total compactions performed this session

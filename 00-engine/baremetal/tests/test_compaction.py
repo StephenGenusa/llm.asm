@@ -40,6 +40,15 @@ LIB.t_build_checkpoint.restype = ctypes.c_uint
 
 LIB.t_compact_run.argtypes = [ctypes.c_char_p, ctypes.c_int]
 LIB.t_compact_run.restype = ctypes.c_int
+LIB.t_restore_checkpoint.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+LIB.t_restore_checkpoint.restype = ctypes.c_int
+LIB.t_get_build_len.restype = ctypes.c_uint32
+LIB.t_set_chat_save_auto.argtypes = [ctypes.c_int]
+LIB.t_set_fat_ok.argtypes = [ctypes.c_int]
+LIB.t_mock_save_calls.restype = ctypes.c_uint32
+LIB.t_mock_save_name.restype = ctypes.c_char_p
+LIB.t_mock_save_body.restype = ctypes.c_void_p
+LIB.t_mock_save_len.restype = ctypes.c_uint32
 
 LIB.t_set_ctx.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
 LIB.t_get_ctx_pos.restype = ctypes.c_uint64
@@ -460,6 +469,62 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(LIB.t_get_count(), 2)
         self.assertEqual(LIB.t_get_before_pos(), 14000)
         self.assertIn(rep2, prefill_text(3))
+        self.assertGreater(LIB.t_get_build_len(), 0)
+
+    def test_restore_checkpoint_resets_kv_and_prefills_anchor(self):
+        LIB.t_set_ctx(2000, 16384)
+        LIB.t_set_kv_started(1)
+        LIB.t_set_user_settings(0, 600, 7)
+        LIB.t_tail_begin(b"stale turn")
+        LIB.t_tail_append(b"stale reply", 11)
+        LIB.t_tail_finish()
+        cp = b"<compacted-summary>\n## Goal & Constraints\n- Resume retro snake.\n</compacted-summary>"
+
+        rc = LIB.t_restore_checkpoint(cp, len(cp), 1)
+        self.assertEqual(rc, 1)
+        self.assertEqual(LIB.t_get_kv_started(), 1)
+        self.assertEqual(LIB.t_get_need_im_end(), 0)
+        self.assertEqual(LIB.t_tail_has(), 0)
+        self.assertEqual(LIB.t_get_turns(), 7)
+        self.assertEqual(LIB.t_get_build_len(), len(cp))
+        self.assertGreater(LIB.t_get_after_pos(), 0)
+        self.assertEqual(LIB.t_mock_prefill_calls(), 1)
+        pf = prefill_text(0)
+        self.assertIn(b"SYS_TOOLS", pf)
+        self.assertIn(cp, pf)
+        self.assertIn(b"Understood.", pf)
+
+    def test_rolling_latest_auto_save_respects_toggle_and_fat_ok(self):
+        LIB.t_set_ctx(13200, 16384)
+        LIB.t_set_kv_started(1)
+        rep = b"## Goal & Constraints\n- Save rolling latest"
+        LIB.t_mock_set_reply(rep, len(rep))
+
+        # 1. Default (chat_save_auto = 0): compaction must NOT write 'latest'
+        LIB.t_set_chat_save_auto(0)
+        LIB.t_set_fat_ok(1)
+        self.assertEqual(LIB.t_compact_run(None, 1), 1)
+        self.assertEqual(LIB.t_mock_save_calls(), 0)
+
+        # 2. Toggle ON + unmounted (fat_ok = 0): must NOT call save
+        LIB.t_set_ctx(13200, 16384)
+        LIB.t_mock_set_reply(rep, len(rep))
+        LIB.t_set_chat_save_auto(1)
+        LIB.t_set_fat_ok(0)
+        self.assertEqual(LIB.t_compact_run(None, 1), 1)
+        self.assertEqual(LIB.t_mock_save_calls(), 0)
+
+        # 3. Toggle ON + mounted (fat_ok = 1): saves rolling 'latest' with checkpoint body
+        LIB.t_set_ctx(13200, 16384)
+        LIB.t_mock_set_reply(rep, len(rep))
+        LIB.t_set_chat_save_auto(1)
+        LIB.t_set_fat_ok(1)
+        self.assertEqual(LIB.t_compact_run(None, 1), 1)
+        self.assertEqual(LIB.t_mock_save_calls(), 1)
+        self.assertEqual(LIB.t_mock_save_name(), b"latest")
+        saved = ctypes.string_at(LIB.t_mock_save_body(), LIB.t_mock_save_len())
+        self.assertIn(rep, saved)
+        self.assertTrue(saved.startswith(b"<compacted-summary>\n"))
 
 
 if __name__ == "__main__":

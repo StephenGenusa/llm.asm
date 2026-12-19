@@ -84,6 +84,40 @@ class AgentHarnessJsonTests(unittest.TestCase):
         data = self.run_tool("http_poll")
         self.assertGreaterEqual(data["polls"], 6)
 
+    def test_chat_list_tool_json_and_escaping(self):
+        data = self.run_tool("chat_list")
+        cps = data["checkpoints"]
+        self.assertEqual(len(cps), 2)
+        self.assertEqual(cps[0]["name"], 'bad"chk\\1')
+        self.assertEqual(cps[0]["kind"], "checkpoint")
+        self.assertEqual(cps[0]["date"], "2026-12-18 23:15")
+        self.assertEqual(cps[0]["bytes"], 321)
+        self.assertEqual(cps[0]["preview"], 'Goal: "fix" \\ path')
+        self.assertEqual(cps[1]["name"], "session 1")
+        self.assertEqual(cps[1]["kind"], "transcript")
+        self.assertEqual(cps[1]["date"], "2026-12-19 08:30")
+        self.assertEqual(cps[1]["bytes"], 4096)
+
+    def test_chat_read_tool_json_and_escaping(self):
+        data = self.run_tool("chat_read")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["name"], 'bad"chk\\1')
+        self.assertEqual(data["text"], '## Goal\n- keep "quotes" & \\slashes')
+
+    def test_chat_save_tool_json_and_escaping(self):
+        data = self.run_tool("chat_save")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["name"], 'bad"chk\\1')
+        self.assertEqual(data["file"], "/CHATS/SNAK1234.CHK")
+
+    def test_sys_prompt_documents_chat_tools(self):
+        out = subprocess.run(
+            [str(BIN), "sys_prompt"], stdout=subprocess.PIPE, check=True, timeout=5
+        ).stdout.decode("utf-8")
+        self.assertIn("chat_list()", out)
+        self.assertIn("chat_read(name)", out)
+        self.assertIn("chat_save(name)", out)
+
 
 if __name__ == "__main__":
     unittest.main()

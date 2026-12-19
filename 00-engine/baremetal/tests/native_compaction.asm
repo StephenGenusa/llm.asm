@@ -15,6 +15,7 @@ bits 64
 %define AGENT_TOK_CAP       16384
 
 ; App registry constants extracted from os/app_fs.inc
+%define USB_MSC
 %include "build/app_fs_defs.inc"
 
 section .text
@@ -25,7 +26,8 @@ global t_compact_parse_cmd, t_parse_focus_ptr, t_parse_focus_len
 global t_tail_begin, t_tail_append, t_tail_finish
 global t_tail_has, t_tail_usr_ptr, t_tail_usr_len, t_tail_ast_ptr, t_tail_ast_len
 global t_build_anchor, t_build_req, t_build_checkpoint
-global t_compact_run
+global t_compact_run, t_restore_checkpoint, t_get_build_len
+global t_set_chat_save_auto, t_set_fat_ok, t_mock_save_calls, t_mock_save_name, t_mock_save_body, t_mock_save_len
 global t_set_ctx, t_get_ctx_pos, t_set_kv_started, t_set_need_im_end, t_set_auto_en, t_get_auto_en
 global t_set_user_settings, t_get_no_think, t_get_temp_milli, t_get_turns
 global t_set_app, t_set_active_app, t_doc_write
@@ -90,6 +92,36 @@ wm_bg_pump:
     ret
 
 tui_hud_refresh:
+    ret
+
+; Mock chat_store_save_chk(rsi=name, ecx=name_len, rdx=body, r8d=body_len) -> eax=0
+chat_store_save_chk:
+    push rbx
+    push r12
+    inc dword [mock_save_calls]
+    mov r12d,ecx
+    cmp r12d,31
+    jbe .nm_ok
+    mov r12d,31
+.nm_ok:
+    lea rdi,[mock_save_name]
+    mov ecx,r12d
+    rep movsb
+    mov byte [rdi],0
+    mov r12d,r8d
+    cmp r12d,4095
+    jbe .bd_ok
+    mov r12d,4095
+.bd_ok:
+    mov [mock_save_len],r12d
+    lea rdi,[mock_save_body]
+    mov rsi,rdx
+    mov ecx,r12d
+    rep movsb
+    mov byte [rdi],0
+    xor eax,eax
+    pop r12
+    pop rbx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -282,6 +314,11 @@ t_setup:
     mov byte [agent_effort],1
     mov dword [agent_temp_milli],600
     mov dword [wm_active_app],-1
+    mov byte [chat_save_auto],0
+    mov byte [fat_ok],1
+    mov dword [mock_save_calls],0
+    mov dword [mock_save_len],0
+    mov byte [mock_save_name],0
 
     ; Zero q35_hud_metrics & app_meta
     lea rdi,[q35_hud_metrics]
@@ -369,6 +406,21 @@ t_build_anchor:         jmp compact_build_anchor
 t_build_req:            jmp compact_build_req
 t_build_checkpoint:     jmp compact_build_checkpoint
 t_compact_run:          jmp compact_run
+t_restore_checkpoint:   jmp compact_restore_checkpoint
+t_get_build_len:        mov eax,[compact_build_len]
+                        ret
+t_set_chat_save_auto:   mov [chat_save_auto],dil
+                        ret
+t_set_fat_ok:           mov [fat_ok],dil
+                        ret
+t_mock_save_calls:      mov eax,[mock_save_calls]
+                        ret
+t_mock_save_name:       lea rax,[mock_save_name]
+                        ret
+t_mock_save_body:       lea rax,[mock_save_body]
+                        ret
+t_mock_save_len:        mov eax,[mock_save_len]
+                        ret
 
 t_set_ctx:
     mov [q35_hud_metrics+HM_CTX_POS],rdi
@@ -587,3 +639,10 @@ guard_2:                resb 64
 
 mock_reply_buf:         resb 8192
 mock_pf_bufs:           resb 4 * 16384
+chat_save_auto:         resb 1
+fat_ok:                 resb 1
+alignb 4
+mock_save_calls:        resd 1
+mock_save_len:          resd 1
+mock_save_name:         resb 32
+mock_save_body:         resb 4096

@@ -125,6 +125,7 @@ flowchart LR
 - `/effort off|low|high|xhigh` · `/think` — Set native Qwen4 reasoning effort with live violet `[THINK]` streaming **while preserving the live KV cache**
 - `/reset` — Factory reset: clears KV cache, chat log, theme, RAM-FS apps, and Web UI; restores HUD, chat focus, `effort=low`, and `tools=on`
 - `/clear` — Reset KV cache and clear chat log
+- `/checkpoint [list|save on|off|save <name>|load <name>|delete <name>]` · `/transcript save <name>` — Save, list, restore, or export compaction checkpoints (`.CHK`) and plain-text transcripts (`.TXT`) on the USB data partition (`/checkpoint save` defaults to `off`)
 - `/tools` · `/apps` · `/hud` · `/focus` · `/stats` · `/net` · `/help` · `/shell` · `/reboot` · `/shutdown`
 
 #### Built-In Agent Tools (`agent_harness.inc`)
@@ -135,6 +136,7 @@ flowchart LR
 - `app_rename(name, new_name)` — Rename an app, its doc and their saved files together (`/rename old > new`)
 - `app_unload(name)` — Take a saved app and its doc out of RAM and keep the files (`/unload name`); `app_list()` shows what is saved, changed, or on the drive only
 - `doc_write(name, text)` · `doc_read(name)` — Markdown notes the model keeps about its work (16 docs of up to `8 KiB`, listed by `app_list()`, saved to the drive as `NAME.MD` with the apps); [details](00-engine/baremetal/README.md#the-models-notes)
+- `chat_list()` · `chat_read(name)` · `chat_save(name)` — List saved checkpoints/transcripts in `/CHATS` (with RTC date and preview), read a checkpoint non-destructively into the current chat, or save the current checkpoint; [details](00-engine/baremetal/README.md#saved-checkpoints--transcripts)
 - `read_web_ui()` · `patch_web_ui(...)` — Live-edit the `:8080` Ring-0 Web Chat UI in RAM (`64 KiB` buffer)
 - `http_get(url)` — Fetch a plain-`http://` page or LAN service (DNS from DHCP, no TLS) and read its status and the first `8 KiB` of the body; [limits](00-engine/baremetal/README.md#the-http_get-tool)
 

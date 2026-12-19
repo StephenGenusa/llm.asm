@@ -102,6 +102,7 @@ compact_init:
     mov byte [compact_auto_en],1
     mov byte [compact_in_progress],0
     mov dword [compact_sum_len],0
+    mov dword [compact_build_len],0
     mov dword [compact_last_mode],0
     mov qword [compact_before_pos],0
     mov qword [compact_after_pos],0
@@ -517,6 +518,7 @@ compact_build_anchor:
     pop rbx
     ret
 
+
 ; ----------------------------------------------------------------------------
 ; Compaction request & resumption checkpoint builders
 ; ----------------------------------------------------------------------------
@@ -561,6 +563,7 @@ compact_build_req:
     pop rbp
     pop rbx
     ret
+
 
 compact_build_checkpoint:
     ; rdi=out_buf, esi=cap, rdx=sum_ptr, ecx=sum_len, r8d=include_anchor(tools_en) -> eax=len
@@ -630,6 +633,7 @@ compact_build_checkpoint:
     pop rbp
     pop rbx
     ret
+
 
 ; ----------------------------------------------------------------------------
 ; Silent output callback for summary capture (aborts if Esc sets ag_stop_req)
@@ -944,6 +948,7 @@ compact_run:
     mov r8d,[rsp+8]                     ; include_anchor = tools_en
     call compact_build_checkpoint
     mov r12,rax                         ; cp_len
+    mov [compact_build_len],eax
 
     ; Compute safe prefill cap = min(AGENT_TOK_CAP, ctx_max - 64)
     mov r15,AGENT_TOK_CAP
@@ -1062,6 +1067,22 @@ compact_run:
     inc qword [compact_count]
     mov [compact_last_mode],r14d
 
+%ifdef USB_MSC
+    ; If /checkpoint save on: update rolling 'latest' checkpoint on USB FAT
+    cmp byte [chat_save_auto],0
+    je .no_auto_save
+    cmp byte [fat_ok],0
+    je .no_auto_save
+    mov r8d,[compact_build_len]
+    test r8d,r8d
+    jz .no_auto_save
+    lea rsi,[k_cmp_latest]
+    mov ecx,6
+    lea rdx,[compact_build_buf]
+    call chat_store_save_chk
+.no_auto_save:
+%endif
+
     xor edi,edi
     call tui_hud_refresh
 
@@ -1078,6 +1099,139 @@ compact_run:
     pop rbp
     pop rbx
     ret
+
+
+; ----------------------------------------------------------------------------
+; compact_restore_checkpoint(rdi=text_ptr, esi=text_len, edx=tools_en) -> eax=1|0
+; Resets KV cache, restores a saved checkpoint into compact_build_buf, and
+; prefills [system prompt] + [USER: checkpoint] + [ASSISTANT: "Understood."].
+; ----------------------------------------------------------------------------
+compact_restore_checkpoint:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,24
+    ; [rsp+0] = saved HM_TURNS
+    ; [rsp+8] = tools_en (u32)
+    ; [rsp+16] = ctx_max (u64)
+
+    test rdi,rdi
+    jz .fail
+    test esi,esi
+    jz .fail
+    cmp esi,COMPACT_BUILD_CAP - 1
+    jbe .len_ok
+    mov esi,COMPACT_BUILD_CAP - 1
+.len_ok:
+    mov r12d,esi                        ; text_len
+    mov [rsp+8],edx
+    mov rax,[q35_hud_metrics+HM_TURNS]
+    mov [rsp+0],rax
+    mov rax,[q35_hud_metrics+HM_CTX_MAX]
+    mov [rsp+16],rax
+
+    ; Copy into compact_build_buf (skip copy if already aliased)
+    lea rcx,[compact_build_buf]
+    cmp rdi,rcx
+    je .aliased
+    mov rsi,rdi
+    mov rdi,rcx
+    mov ecx,r12d
+    cld
+    rep movsb
+    mov byte [rdi],0
+    jmp .copied
+.aliased:
+    mov byte [rcx+r12],0
+.copied:
+    mov [compact_build_len],r12d
+    mov dword [compact_sum_len],0
+
+    ; Reset KV and clear stale last-turn tail
+    call llm_hal_reset
+    call compact_clear_tail
+    mov byte [agent_kv_started],1
+    mov byte [agent_need_im_end],0
+
+    ; Safe prefill cap = min(AGENT_TOK_CAP, ctx_max - 64)
+    mov r15,AGENT_TOK_CAP
+    mov rax,[rsp+16]
+    cmp rax,128
+    jbe .cap_ok
+    sub rax,64
+    cmp rax,r15
+    cmovb r15,rax
+.cap_ok:
+    lea rbx,[agent_tok_ids]
+
+    ; 1. System prompt
+    mov rdi,rbx
+    mov rsi,r15
+    mov edx,[rsp+8]
+    call agent_emit_sys_prompt
+    sub r15,rax
+    shl rax,2
+    add rbx,rax
+
+    ; 2. Loaded checkpoint as CHAT_ROLE_USER
+    mov rdi,[agent_fam_ptr]
+    mov esi,CHAT_ROLE_USER
+    lea rdx,[compact_build_buf]
+    mov ecx,r12d
+    mov r8,rbx
+    mov r9,r15
+    call chat_fam_emit_turn
+    sub r15,rax
+    shl rax,2
+    add rbx,rax
+
+    ; 3. Brief CHAT_ROLE_ASSISTANT acknowledgement
+    mov rdi,[agent_fam_ptr]
+    mov esi,CHAT_ROLE_ASSISTANT
+    lea rdx,[k_cmp_ack]
+    mov ecx,K_CMP_ACK_LEN
+    mov r8,rbx
+    mov r9,r15
+    call chat_fam_emit_turn
+    shl rax,2
+    add rbx,rax
+
+    lea rax,[agent_tok_ids]
+    sub rbx,rax
+    shr rbx,2
+    mov dword [q35_hud_metrics+HM_INFERRING],1
+    xor edi,edi
+    call tui_hud_refresh
+
+    lea rdi,[agent_tok_ids]
+    mov rsi,rbx
+    call llm_hal_prefill
+
+    mov dword [q35_hud_metrics+HM_INFERRING],0
+    mov rax,[rsp+0]
+    mov [q35_hud_metrics+HM_TURNS],rax
+    mov rax,[q35_hud_metrics+HM_CTX_POS]
+    mov [compact_after_pos],rax
+    xor edi,edi
+    call tui_hud_refresh
+    mov eax,1
+    jmp .ret
+.fail:
+    xor eax,eax
+.ret:
+    add rsp,24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+k_cmp_latest:       db 'latest',0
 
 ; ----------------------------------------------------------------------------
 ; Read-only strings for compaction prompt, resumption checkpoint, and parser

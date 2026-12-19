@@ -388,6 +388,9 @@ db '- app_save(name): save an app and the doc of that name to the boot drive, so
 db '- app_load(name, open=true): bring back the saved version of an app and its doc.',10
 db '- app_rename(name, new_name): give an app, its doc and their saved files another name.',10
 db '- app_unload(name): take a saved app and its doc out of RAM to make room; the files stay and app_load brings them back.',10
+db '- chat_list(): list saved conversation checkpoints and transcripts on the boot drive (with date and preview).',10
+db '- chat_read(name): read a saved checkpoint into the current chat without resetting context.',10
+db '- chat_save(name): save the current conversation checkpoint to the boot drive.',10
 %endif
 db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
 db '- doc_read(name): read notes back. To continue earlier work: app_list, then doc_read and app_read.',10
@@ -472,6 +475,38 @@ k_ar_unl_none:     db 'nothing in RAM has that name: no app, no doc',0
 %ifdef USB_MSC
 k_tn_app_save:     db 'app_save',0
 k_tn_app_load:     db 'app_load',0
+k_tn_chat_list:    db 'chat_list',0
+k_tn_chat_read:    db 'chat_read',0
+k_tn_chat_save:    db 'chat_save',0
+k_ar_cl_0:         db '{"checkpoints":[',0
+k_ar_cl_kind:      db '","kind":"',0
+k_ar_cl_chk:       db 'checkpoint',0
+k_ar_cl_txt:       db 'transcript',0
+k_ar_cl_date:      db '","date":"',0
+k_ar_cl_bytes:     db '","bytes":',0
+k_ar_cl_prev:      db ',"preview":"',0
+k_ar_cl_end:       db ']}',0
+k_ar_cs_file:      db '","file":"/CHATS/',0
+k_ar_cs_noname:    db 'a checkpoint name is required',0
+k_os_cp_hdr:       db '[Saved checkpoints in /CHATS]',10,0
+k_os_cp_empty:     db '[No saved checkpoints in /CHATS]',10,0
+k_os_cp_sp2:       db '  ',0
+k_os_cp_b:         db 'B  [',0
+k_os_cp_rb:        db ']  ',0
+k_os_cp_auto_on:   db '[Checkpoint auto-save on compaction: ON (rolling "latest")]',10,0
+k_os_cp_auto_off:  db '[Checkpoint auto-save on compaction: OFF]',10,0
+k_os_cp_saved_0:   db '[Saved checkpoint "',0
+k_os_cp_saved_1:   db '" to /CHATS/',0
+k_os_cp_saved_2:   db ']',10,0
+k_os_cp_tr_0:      db '[Saved transcript "',0
+k_os_cp_load_0:    db '[Loaded checkpoint "',0
+k_os_cp_load_1:    db '" (',0
+k_os_cp_load_2:    db ' toks in context)]',10,0
+k_os_cp_del_0:     db '[Deleted saved chat "',0
+k_os_cp_del_1:     db '"]',10,0
+k_os_cp_err:       db '[Checkpoint error: ',0
+k_os_cp_usage:     db 'Usage: /checkpoint [list | save on|off | save <name> | load <name> | delete <name>]',10,0
+k_os_tr_usage:     db 'Usage: /transcript save <name>',10,0
 k_ar_sv_file:      db '","file":"/LLMASM/',0
 k_ar_sv_all:       db '{"ok":true,"saved":',0
 k_ar_sv_not:       db ',"not_saved":',0
@@ -635,6 +670,7 @@ k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(sto
 %ifdef USB_MSC
                    db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
                    db '      /unload name (out of RAM when it is saved; the files stay)  /rename old > new',10
+                   db '      /checkpoint [list|save on|off|save <name>|load <name>|delete <name>]  /transcript save <name>',10
 %endif
                    db 0
 

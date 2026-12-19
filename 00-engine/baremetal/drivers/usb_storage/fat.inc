@@ -1471,6 +1471,35 @@ fat_list:
     ret
 
 ; ----------------------------------------------------------------------------
+; fat_stat(rsi = name) -> eax = FAT_OK|FAT_E_*, edx = size, ecx = (WrtDate<<16)|WrtTime
+; Looks up a regular file in the current directory without reading its clusters.
+; ----------------------------------------------------------------------------
+fat_stat:
+    xor edx,edx
+    xor ecx,ecx
+    call fat_begin
+    jnz .ret
+    call fat_name
+    jnz .ret
+    call fat_dir_find
+    jnz .ret
+    test byte [rsi+11],0x18
+    jnz .type
+    mov edx,[rsi+28]
+    movzx ecx,word [rsi+24]             ; WrtDate
+    shl ecx,16
+    movzx eax,word [rsi+22]             ; WrtTime
+    or ecx,eax
+    xor eax,eax
+.ret:
+    ret
+.type:
+    mov eax,FAT_E_TYPE
+    xor edx,edx
+    xor ecx,ecx
+    ret
+
+; ----------------------------------------------------------------------------
 ; fat_err_text(eax = FAT_E_*) -> rsi = a sentence
 ; ----------------------------------------------------------------------------
 fat_err_text:
