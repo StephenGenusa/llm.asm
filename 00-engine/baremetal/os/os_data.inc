@@ -404,14 +404,18 @@ db 'void clear(int rgb);',10
 db 'void rect(int x,int y,int w,int h,int rgb);',10
 db 'void box(int x,int y,int w,int h,int fill,int border); // paints fill (0 = black, never transparent), then the border: draw a box before what goes inside it',10
 db 'void line(int x0,int y0,int x1,int y1,int rgb);',10
-db 'void circle(int cx,int cy,int r,int rgb);',10
+db 'void circle(int cx,int cy,int r,int rgb); void fill_circle(int cx,int cy,int r,int rgb);',10
+db 'void fill_tri(int x0,int y0,int x1,int y1,int x2,int y2,int rgb); void pixel(int x,int y,int rgb);',10
+db 'int rgb(int r,int g,int b); // clamps 0..255',10
 db 'void text(int x,int y,char *s,int rgb);  // 8x8',10
 db 'void text2(int x,int y,char *s,int rgb); // 16x16',10
 db 'void num(int x,int y,int v,int rgb);     // 8x8 int',10
 db 'void num2(int x,int y,int v,int rgb);    // 16x16 int',10
-db 'int strlen(char *s); char *itoa(int v,char *buf); int abs(int x); int rand(); int strcmp(char *a,char *b); char *strcpy(char *d,char *s);',10
-db 'int sin256(int a); int cos256(int a); // a in 0..255 (full circle) -> -256..256',10
-db 'int win_w(); int win_h(); int time_ms();',10
+db 'int strlen(char *s); char *itoa(int v,char *buf); int strcmp(char *a,char *b); char *strcpy(char *d,char *s); char *strcat(char *d,char *s); char *memcpy(char *d,char *s,int n); void memset(char *d,int v,int n);',10
+db 'int snprintf(char *buf,int cap,char *fmt,...); // %d %i %u %x %X %c %s %% + width/0/- (max 8 args)',10
+db 'int abs(int x); int rand(); int clamp(int v,int lo,int hi); int isqrt(int x);',10
+db 'int sin256(int a); int cos256(int a); int atan2_256(int dy,int dx); // angle 0..255 (full circle), sin/cos -> -256..256',10
+db 'int win_w(); int win_h(); int time_ms(); int rtc_hms(); int rtc_ymd(); // HHMMSS, YYYYMMDD (0 if unset)',10
 db 'int gpu_temp();    // degrees C',10
 db 'int vram_used();   // MiB (not bytes)',10
 db 'int vram_total();  // MiB (not bytes)',10

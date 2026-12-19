@@ -204,6 +204,127 @@ _start:
     cmp dword [canvas_rect_cnt],0
     jne .fail4
 
+    ; 5. app_clip_pixel: in-bounds draws 1, out-of-bounds draws 0, ABI preserved
+    mov dword [canvas_rect_cnt],0
+    mov dword [canvas_oob_cnt],0
+    call load_sentinels
+    mov edi,10
+    mov esi,20
+    mov edx,0x38bdf8
+    call app_clip_pixel
+    call check_sentinels
+    test eax,eax
+    jnz .fail5
+    cmp dword [canvas_oob_cnt],0
+    jne .fail5
+    cmp dword [canvas_rect_cnt],1
+    jne .fail5
+    mov edi,-1
+    mov esi,20
+    mov edx,0xffffff
+    call app_clip_pixel
+    mov edi,APP_CANVAS_W
+    mov esi,20
+    mov edx,0xffffff
+    call app_clip_pixel
+    mov edi,10
+    mov esi,APP_CANVAS_H
+    mov edx,0xffffff
+    call app_clip_pixel
+    cmp dword [canvas_rect_cnt],1
+    jne .fail5
+
+    ; 6. app_clip_fill_circle: normal, clipped edge, huge/negative radius safety + ABI
+    mov dword [canvas_rect_cnt],0
+    mov dword [canvas_oob_cnt],0
+    call load_sentinels
+    mov edi,100
+    mov esi,100
+    mov edx,20
+    mov ecx,0x4ade80
+    call app_clip_fill_circle
+    call check_sentinels
+    test eax,eax
+    jnz .fail6
+    cmp dword [canvas_oob_cnt],0
+    jne .fail6
+    cmp dword [canvas_rect_cnt],0
+    je .fail6
+    ; Partially off-canvas circle must stay strictly in-bounds
+    mov edi,-5
+    mov esi,5
+    mov edx,15
+    mov ecx,0x4ade80
+    call app_clip_fill_circle
+    cmp dword [canvas_oob_cnt],0
+    jne .fail6
+    ; Huge and negative radii rejected cleanly
+    mov dword [canvas_rect_cnt],0
+    mov edi,100
+    mov esi,100
+    mov edx,1000000
+    mov ecx,0xffffff
+    call app_clip_fill_circle
+    mov edi,100
+    mov esi,100
+    mov edx,-5
+    mov ecx,0xffffff
+    call app_clip_fill_circle
+    cmp dword [canvas_rect_cnt],0
+    jne .fail6
+
+    ; 7. app_clip_fill_tri: normal, unsorted verts, flat, off-canvas, huge coords + ABI
+    mov dword [canvas_rect_cnt],0
+    mov dword [canvas_oob_cnt],0
+    call load_sentinels
+    push qword 0xf59e0b
+    mov edi,50
+    mov esi,80
+    mov edx,10
+    mov ecx,20
+    mov r8d,90
+    mov r9d,30
+    call app_clip_fill_tri
+    add rsp,8
+    call check_sentinels
+    test eax,eax
+    jnz .fail7
+    cmp dword [canvas_oob_cnt],0
+    jne .fail7
+    ; Scanlines y=20..80 => 61 horizontal spans
+    cmp dword [canvas_rect_cnt],61
+    jne .fail7
+
+    ; Huge coordinates (+/- 1,000,000) must clip strictly to canvas height (<= APP_CANVAS_H)
+    mov dword [canvas_rect_cnt],0
+    push qword 0x38bdf8
+    mov edi,-1000000
+    mov esi,-1000000
+    mov edx,1000000
+    mov ecx,-1000000
+    mov r8d,0
+    mov r9d,1000000
+    call app_clip_fill_tri
+    add rsp,8
+    cmp dword [canvas_oob_cnt],0
+    jne .fail7
+    cmp dword [canvas_rect_cnt],APP_CANVAS_H
+    jne .fail7
+
+    ; Completely off-canvas triangle draws 0 rects
+    mov dword [canvas_rect_cnt],0
+    push qword 0xffffff
+    mov edi,-100
+    mov esi,-100
+    mov edx,-10
+    mov ecx,-20
+    mov r8d,-50
+    mov r9d,-5
+    call app_clip_fill_tri
+    add rsp,8
+    cmp dword [canvas_rect_cnt],0
+    jne .fail7
+
     xor edi,edi
     jmp .exit
 .fail1:
@@ -217,6 +338,15 @@ _start:
     jmp .exit
 .fail4:
     mov edi,4
+    jmp .exit
+.fail5:
+    mov edi,5
+    jmp .exit
+.fail6:
+    mov edi,6
+    jmp .exit
+.fail7:
+    mov edi,7
 .exit:
     mov eax,60
     syscall

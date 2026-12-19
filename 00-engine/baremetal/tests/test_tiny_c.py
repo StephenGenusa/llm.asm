@@ -713,6 +713,214 @@ void on_draw() {
     print("PASS Trig and draw built-ins (sin256, cos256, line, circle)")
 
 
+def test_high_mileage_math_and_color():
+    code = r"""
+#include <os.h>
+int main() {
+    // rgb() with clamping
+    if (rgb(0x12, 0x34, 0x56) != 0x123456) return 1;
+    if (rgb(-10, 300, 128) != 0x00ff80) return 2;
+    if (rgb(255, 0, -999) != 0xff0000) return 3;
+    if (rgb(999, 999, 999) != 0xffffff) return 4;
+
+    // clamp()
+    if (clamp(5, 0, 10) != 5) return 10;
+    if (clamp(-5, 0, 10) != 0) return 11;
+    if (clamp(25, 0, 10) != 10) return 12;
+    if (clamp(-50, -20, -10) != -20) return 13;
+    if (clamp(0, -20, -10) != -10) return 14;
+    if (clamp(7, 7, 7) != 7) return 15;
+
+    // isqrt()
+    if (isqrt(-100) != 0) return 20;
+    if (isqrt(-1) != 0) return 21;
+    if (isqrt(0) != 0) return 22;
+    if (isqrt(1) != 1) return 23;
+    if (isqrt(2) != 1) return 24;
+    if (isqrt(3) != 1) return 25;
+    if (isqrt(4) != 2) return 26;
+    if (isqrt(8) != 2) return 27;
+    if (isqrt(9) != 3) return 28;
+    if (isqrt(15) != 3) return 29;
+    if (isqrt(16) != 4) return 30;
+    if (isqrt(10000) != 100) return 31;
+    if (isqrt(123456789) != 11111) return 32;
+    int m = 1000000;
+    if (isqrt(m * m) != 1000000) return 33;
+    int h = 1518500249;
+    if (isqrt((h * 2 + 1) * (h * 2 + 1)) != (h * 2 + 1)) return 34;
+
+    // atan2_256() cardinal & diagonal angles + huge coords
+    if (atan2_256(0, 0) != 0) return 40;
+    if (atan2_256(0, 100) != 0) return 41;
+    if (atan2_256(100, 100) != 32) return 42;
+    if (atan2_256(100, 0) != 64) return 43;
+    if (atan2_256(100, -100) != 96) return 44;
+    if (atan2_256(0, -100) != 128) return 45;
+    if (atan2_256(-100, -100) != 160) return 46;
+    if (atan2_256(-100, 0) != 192) return 47;
+    if (atan2_256(-100, 100) != 224) return 48;
+    if (atan2_256(1000000000, 1000000000) != 32) return 49;
+
+    // Full 256-angle roundtrip with sin256/cos256 (within +/- 1 unit mod 256)
+    int a;
+    for (a = 0; a < 256; a++) {
+        int got = atan2_256(sin256(a), cos256(a));
+        int diff = (got - a) & 255;
+        if (diff > 1 && diff < 255) return 100 + a;
+    }
+    return 0;
+}
+"""
+    rc, out, err = run_c(code)
+    assert rc == 0 and main_ret(out) == 0, f"math/color failed: rc={rc} {out} {err}"
+    print("PASS High-mileage math & color (rgb, clamp, isqrt, atan2_256)")
+
+
+def test_high_mileage_strings_and_snprintf():
+    code = r"""
+#include <os.h>
+int main() {
+    char buf[64];
+    strcpy(buf, "hello");
+    char *p = strcat(buf, " world");
+    if (p != buf) return 1;
+    if (strcmp(buf, "hello world") != 0) return 2;
+    strcat(buf, "");
+    if (strcmp(buf, "hello world") != 0) return 3;
+
+    // memcpy non-overlapping and overlapping (both directions)
+    char a[32];
+    strcpy(a, "abcdefghij");
+    char *m = memcpy(buf, a, 11);
+    if (m != buf) return 4;
+    if (strcmp(buf, "abcdefghij") != 0) return 5;
+    memcpy(buf + 2, buf, 5); // overlap dst > src -> "ababcdehij"
+    if (strcmp(buf, "ababcdehij") != 0) return 6;
+    memcpy(buf, buf + 2, 5); // overlap dst < src -> "abcdedehij"
+    if (strcmp(buf, "abcdedehij") != 0) return 7;
+    memcpy(buf, a, 0); // zero-length no-op
+    if (strcmp(buf, "abcdedehij") != 0) return 8;
+
+    // snprintf: plain, %d, %i, %u, %x, %X, %c, %s, %%, widths, zero-pad, left-align
+    int n;
+    n = snprintf(buf, 64, "plain");
+    if (n != 5 || strcmp(buf, "plain") != 0) return 10;
+
+    n = snprintf(buf, 64, "HP:%d/%i %s %c 100%%", 42, -7, "ok", 65);
+    if (strcmp(buf, "HP:42/-7 ok A 100%") != 0 || n != 18) return 11;
+
+    n = snprintf(buf, 64, "%02d:%02d:%02d", 9, 5, 3);
+    if (strcmp(buf, "09:05:03") != 0 || n != 8) return 12;
+
+    n = snprintf(buf, 64, "%04d|%4d|%-4d", -5, 12, 12);
+    if (strcmp(buf, "-005|  12|12  ") != 0 || n != 14) return 13;
+
+    n = snprintf(buf, 64, "0x%06x 0x%X %u", 0x38bdf8, 0xab, 0);
+    if (strcmp(buf, "0x38bdf8 0xAB 0") != 0 || n != 15) return 14;
+
+    // Truncation: NUL-terminated at cap-1, returns full untruncated length
+    buf[5] = 88;
+    n = snprintf(buf, 5, "abcdefg");
+    if (n != 7 || strcmp(buf, "abcd") != 0 || buf[5] != 88) return 15;
+
+    // cap == 1 writes only NUL
+    n = snprintf(buf, 1, "xyz");
+    if (n != 3 || buf[0] != 0) return 16;
+
+    // cap == 0 measures length without touching buffer
+    buf[0] = 77;
+    n = snprintf(buf, 0, "num=%d", 12345);
+    if (n != 9 || buf[0] != 77) return 17;
+
+    return 0;
+}
+"""
+    rc, out, err = run_c(code)
+    assert rc == 0 and main_ret(out) == 0, f"strings/snprintf failed: rc={rc} {out} {err}"
+
+    # Sandbox safety: OOB & step-budget charging for strcat, memcpy, snprintf
+    oob_cases = (
+        "char a[8]; strcat(0, a)",
+        "char a[8]; memcpy(a, 0, 4)",
+        "char a[8]; memcpy(a, a, -1)",
+        "char a[8]; memcpy(a, a, 40000)",
+        "char a[8]; snprintf(a, -1, \"hi\")",
+        "char a[8]; snprintf(a, 40000, \"hi\")",
+        "char a[8]; snprintf(a, 8, \"%s\", 0)",
+    )
+    for expr in oob_cases:
+        rc, out, _ = run_c(f"int main() {{ {expr}; return 0; }}")
+        assert rc == 3 and "VM_FAULT=3:" in out, f"Expected OOB fault for {expr}: rc={rc} {out}"
+
+    dos_cases = (
+        (
+            "strcat",
+            "char a[10000]; char b[8]; int main() { int i; memset(a, 65, 9990); a[9990] = 0; strcpy(b, \"x\"); "
+            "for (i = 0; i < 60; i++) { a[9990] = 0; strcat(a, b); } return a[0]; }",
+        ),
+        (
+            "memcpy",
+            "char a[10000]; char b[10000]; int main() { int i; for (i = 0; i < 60; i++) memcpy(b, a, 10000); return b[0]; }",
+        ),
+        (
+            "snprintf",
+            "char a[10000]; char b[10000]; int main() { int i; memset(a, 65, 9990); a[9990] = 0; "
+            "for (i = 0; i < 60; i++) snprintf(b, 10000, \"%s\", a); return b[0]; }",
+        ),
+    )
+    for name, dcode in dos_cases:
+        rc, out, _ = run_c(dcode)
+        assert rc == 3 and "VM_FAULT=1:" in out, f"Expected step fault for bulk {name}: rc={rc} {out}"
+
+    # Variadic arity checks for snprintf (<3 or >8 args rejected at compile time)
+    rc, out, _ = run_c('int main() { char b[8]; snprintf(b, 8); return 0; }')
+    assert rc == 2 and "COMPILE_ERR:" in out, f"Expected arity err (<3) for snprintf: {out}"
+    rc, out, _ = run_c('int main() { char b[8]; snprintf(b, 8, "%d%d%d%d%d%d", 1, 2, 3, 4, 5, 6); return 0; }')
+    assert rc == 2 and "COMPILE_ERR:" in out, f"Expected arity err (>8) for snprintf: {out}"
+
+    print("PASS High-mileage strings & snprintf (strcat, memcpy, snprintf, sandbox safety)")
+
+
+def test_high_mileage_draw_and_rtc():
+    code = r"""
+#include <os.h>
+int main() {
+    if (rtc_hms() != 123456) return 1;
+    if (rtc_ymd() != 20261219) return 2;
+    return 0;
+}
+void on_draw() {
+    pixel(10, 20, 0x38bdf8);
+    fill_circle(100, 120, 30, 0x4ade80);
+    fill_tri(10, 20, 50, 80, 90, 30, 0xf59e0b);
+}
+"""
+    rc, out, err = run_c(code)
+    assert rc == 0 and main_ret(out) == 0, f"draw/rtc failed: rc={rc} {out} {err}"
+    assert "DRAW pixel(10,20,0x38bdf8)" in out, f"Missing pixel draw: {out}"
+    assert "DRAW fill_circle(100,120,30,0x4ade80)" in out, f"Missing fill_circle draw: {out}"
+    assert "DRAW fill_tri(10,20,50,80,90,30,0xf59e0b)" in out, f"Missing fill_tri draw: {out}"
+
+    # Compile-time arity checks
+    bad_arities = (
+        "pixel(1, 2)",
+        "fill_circle(1, 2, 3)",
+        "fill_tri(1, 2, 3, 4, 5, 6)",
+        "rgb(1, 2)",
+        "clamp(1, 2)",
+        "isqrt(1, 2)",
+        "atan2_256(1)",
+        "rtc_hms(1)",
+        "rtc_ymd(1)",
+    )
+    for call in bad_arities:
+        rc, out, _ = run_c(f"int main() {{ {call}; return 0; }}")
+        assert rc == 2 and "COMPILE_ERR:" in out, f"Expected arity err for {call}: {out}"
+
+    print("PASS High-mileage draw & RTC built-ins (pixel, fill_circle, fill_tri, rtc_hms, rtc_ymd)")
+
+
 if __name__ == "__main__":
     test_arithmetic_and_precedence()
     test_constant_operator_precedence()
@@ -728,4 +936,7 @@ if __name__ == "__main__":
     test_diagnostics()
     test_sandbox_safety()
     test_trig_and_draw_builtins()
+    test_high_mileage_math_and_color()
+    test_high_mileage_strings_and_snprintf()
+    test_high_mileage_draw_and_rtc()
     print("ALL TINY_C TESTS PASS")

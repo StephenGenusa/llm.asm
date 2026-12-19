@@ -199,6 +199,18 @@
 %define SYS_CIRCLE          25
 %define SYS_SIN256          26
 %define SYS_COS256          27
+%define SYS_PIXEL           28
+%define SYS_FILL_CIRCLE     29
+%define SYS_FILL_TRI        30
+%define SYS_RGB             31
+%define SYS_CLAMP           32
+%define SYS_ISQRT           33
+%define SYS_ATAN2_256       34
+%define SYS_STRCAT          35
+%define SYS_MEMCPY          36
+%define SYS_SNPRINTF        37
+%define SYS_RTC_HMS         38
+%define SYS_RTC_YMD         39
 
 ; Runtime fault codes
 %define TC_FAULT_NONE       0
@@ -2205,23 +2217,36 @@ tc_parse_primary:
     test rax,rax
     jz .user_call
     mov ebx,[rax+0]                     ; fn_id
-    mov ecx,[rax+4]                     ; expected nargs
+    mov ecx,[rax+4]                     ; expected nargs (<0 => variadic: min=-ecx, max=8)
+    test ecx,ecx
+    js .sys_vararg
     cmp r13d,ecx
     je .sys_ok
+.sys_nargs_err:
     lea rdi,[k_tc_err_nargs]
     mov rsi,rsp
     call tc_error_ident
+.sys_vararg:
+    neg ecx
+    cmp r13d,ecx
+    jb .sys_nargs_err
+    cmp r13d,8
+    ja .sys_nargs_err
 .sys_ok:
     mov esi,r13d
     shl esi,8
     or esi,ebx                          ; packed = (nargs<<8) | fn_id
     mov edi,OP_SYS
     call tc_emit
-    ; Return type: itoa/strcpy -> char*, others -> int
+    ; Return type: itoa/strcpy/strcat/memcpy -> char*, others -> int
     mov dword [tc_expr_ty],TY_INT
     cmp ebx,SYS_ITOA
     je .ret_cptr
     cmp ebx,SYS_STRCPY
+    je .ret_cptr
+    cmp ebx,SYS_STRCAT
+    je .ret_cptr
+    cmp ebx,SYS_MEMCPY
     jne .sys_done
 .ret_cptr:
     mov dword [tc_expr_ty],TY_CHAR | (1 << TY_PTR_SHIFT)
@@ -5299,6 +5324,20 @@ tiny_c_exec:
     je .bi_sin256
     cmp r8d,SYS_COS256
     je .bi_cos256
+    cmp r8d,SYS_RGB
+    je .bi_rgb
+    cmp r8d,SYS_CLAMP
+    je .bi_clamp
+    cmp r8d,SYS_ISQRT
+    je .bi_isqrt
+    cmp r8d,SYS_ATAN2_256
+    je .bi_atan2_256
+    cmp r8d,SYS_STRCAT
+    je .bi_strcat
+    cmp r8d,SYS_MEMCPY
+    je .bi_memcpy
+    cmp r8d,SYS_SNPRINTF
+    je .bi_snprintf
     ; External host OS call: tc_os_call(edi=fn_id, rsi=args_ptr, edx=nargs, rcx=data_base)
     push r11
     mov edi,r8d
@@ -5497,6 +5536,241 @@ tiny_c_exec:
     inc r8
     dec rcx
     jnz .ms_lp
+    jmp .vm_loop
+
+.bi_rgb:
+    xor r8d,r8d
+    mov r9d,255
+    mov rax,[rsi+0]
+    cmp rax,r8
+    cmovl rax,r8
+    cmp rax,r9
+    cmovg rax,r9
+    shl eax,16
+    mov rcx,[rsi+8]
+    cmp rcx,r8
+    cmovl rcx,r8
+    cmp rcx,r9
+    cmovg rcx,r9
+    shl ecx,8
+    or eax,ecx
+    mov rdx,[rsi+16]
+    cmp rdx,r8
+    cmovl rdx,r8
+    cmp rdx,r9
+    cmovg rdx,r9
+    or eax,edx
+    jmp .vm_loop
+
+.bi_clamp:
+    mov rax,[rsi+0]                     ; v
+    mov rcx,[rsi+8]                     ; lo
+    mov rdx,[rsi+16]                    ; hi
+    cmp rax,rdx
+    cmovg rax,rdx
+    cmp rax,rcx
+    cmovl rax,rcx
+    jmp .vm_loop
+
+.bi_isqrt:
+    ; Exact floor integer sqrt for signed 64-bit x (<=0 -> 0)
+    mov rcx,[rsi+0]                     ; n
+    xor eax,eax                         ; res = 0
+    cmp rcx,0
+    jle .vm_loop
+    mov rdx,1
+    shl rdx,62                          ; bit = 1ULL << 62
+.isq_shift:
+    cmp rdx,rcx
+    jbe .isq_lp
+    shr rdx,2
+    jmp .isq_shift
+.isq_lp:
+    test rdx,rdx
+    jz .vm_loop
+    lea r8,[rax+rdx]                    ; res + bit
+    cmp rcx,r8
+    jb .isq_lt
+    sub rcx,r8
+    shr rax,1
+    add rax,rdx
+    shr rdx,2
+    jmp .isq_lp
+.isq_lt:
+    shr rax,1
+    shr rdx,2
+    jmp .isq_lp
+
+.bi_atan2_256:
+    ; atan2_256(dy=[rsi+0], dx=[rsi+8]) -> 0..255 matching sin256/cos256
+    mov r8,[rsi+0]                      ; dy
+    mov r9,[rsi+8]                      ; dx
+    xor eax,eax
+    mov rcx,r8
+    or rcx,r9
+    jz .vm_loop                         ; (0,0) -> 0
+    ; Unsigned magnitudes ax = |dx|, ay = |dy| (safe for INT64_MIN)
+    mov rax,r9
+    cqo
+    xor rax,rdx
+    sub rax,rdx
+    mov r10,rax                         ; ax (unsigned)
+    mov rax,r8
+    cqo
+    xor rax,rdx
+    sub rax,rdx                         ; rax = ay (unsigned)
+    ; major = max(ax, ay), minor = min(ax, ay)
+    cmp r10,rax
+    jae .at_ax_ge
+    mov rcx,rax                         ; major = ay
+    mov rax,r10                         ; minor = ax
+    jmp .at_scale
+.at_ax_ge:
+    mov rcx,r10                         ; major = ax
+    ; rax already = ay = minor
+.at_scale:
+    ; Ensure minor*64 + major/2 cannot overflow unsigned 64-bit
+    mov rdx,1
+    shl rdx,56
+.at_sh:
+    cmp rcx,rdx
+    jb .at_div
+    shr rcx,1
+    shr rax,1
+    jmp .at_sh
+.at_div:
+    shl rax,6                           ; minor * 64
+    mov rdx,rcx
+    shr rdx,1
+    add rax,rdx                         ; + major / 2 (rounded)
+    xor edx,edx
+    div rcx                             ; idx in 0..64
+    lea rdx,[tc_atan256_oct]
+    movzx eax,byte [rdx+rax]            ; 0..32
+    ; If ax < ay, reflect across 45 deg: oct = 64 - tbl[idx]
+    ; Recompute |dy| in rcx to compare with r10 = |dx|
+    mov rcx,r8
+    sar rcx,63
+    mov rdx,r8
+    xor rdx,rcx
+    sub rdx,rcx                         ; rdx = |dy|
+    cmp r10,rdx
+    jae .at_q1
+    mov ecx,64
+    sub ecx,eax
+    mov eax,ecx
+.at_q1:
+    test r9,r9
+    jns .at_q2
+    mov ecx,128
+    sub ecx,eax
+    mov eax,ecx
+.at_q2:
+    test r8,r8
+    jns .vm_loop
+    mov ecx,256
+    sub ecx,eax
+    and ecx,255
+    mov eax,ecx
+    jmp .vm_loop
+
+.bi_strcat:
+    mov r8,[rsi+0]                      ; dst
+    mov r9,[rsi+8]                      ; src
+    mov r10,r8                          ; orig dst
+.scat_find:
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    dec r11d
+    js .fault_steps
+    cmp byte [r13+r8],0
+    je .scat_cp
+    inc r8
+    jmp .scat_find
+.scat_cp:
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    cmp r9,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r9,TC_DATA_TOTAL
+    jae .fault_oob
+    dec r11d
+    js .fault_steps
+    mov al,[r13+r9]
+    mov [r13+r8],al
+    inc r8
+    inc r9
+    test al,al
+    jnz .scat_cp
+    mov rax,r10
+    jmp .vm_loop
+
+.bi_memcpy:
+    mov r8,[rsi+0]                      ; dst
+    mov r9,[rsi+8]                      ; src
+    mov rcx,[rsi+16]                    ; n
+    mov rax,r8
+    cmp rcx,0
+    jl .fault_oob
+    je .vm_loop
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    mov r10,TC_DATA_TOTAL
+    sub r10,r8
+    cmp rcx,r10
+    ja .fault_oob
+    cmp r9,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r9,TC_DATA_TOTAL
+    jae .fault_oob
+    mov r10,TC_DATA_TOTAL
+    sub r10,r9
+    cmp rcx,r10
+    ja .fault_oob
+    cmp rcx,r11
+    ja .fault_steps
+    sub r11d,ecx
+    ; Overlap-safe copy (backward if dst > src && dst < src + n)
+    cmp r8,r9
+    jbe .mc_fwd
+    lea r10,[r9+rcx]
+    cmp r8,r10
+    jae .mc_fwd
+    add r8,rcx
+    add r9,rcx
+.mc_bwd:
+    dec r8
+    dec r9
+    mov dl,[r13+r9]
+    mov [r13+r8],dl
+    dec rcx
+    jnz .mc_bwd
+    jmp .vm_loop
+.mc_fwd:
+    mov dl,[r13+r9]
+    mov [r13+r8],dl
+    inc r8
+    inc r9
+    dec rcx
+    jnz .mc_fwd
+    jmp .vm_loop
+
+.bi_snprintf:
+    mov rdi,r13
+    mov edx,r9d
+    mov ecx,r11d
+    call tc_vm_snprintf
+    mov r11d,ecx
+    cmp edx,TC_FAULT_STEPS
+    je .fault_steps
+    cmp edx,TC_FAULT_OOB
+    je .fault_oob
     jmp .vm_loop
 
 ; Binary ALU ops (pop LHS into rcx, RHS in rax)
@@ -5718,6 +5992,432 @@ tiny_c_exec:
     pop rbx
     ret
 
+; tc_vm_snprintf(rdi=data_base, rsi=tc_sys_args, edx=nargs, ecx=steps)
+;   -> rax=total_len, ecx=new_steps, edx=TC_FAULT_* (0=OK, 1=STEPS, 3=OOB)
+tc_vm_snprintf:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,96
+    mov r14,rsp
+    mov r13,rdi                         ; data_base
+    mov r12,rsi                         ; args
+    mov r15d,ecx                        ; steps
+    mov [r14+28],edx                    ; nargs
+    mov dword [r14+24],3                ; arg_idx = 3
+    mov qword [r14+16],0                ; out_total = 0
+
+    mov rbp,[r12+0]                     ; buf
+    mov rax,[r12+8]                     ; cap
+    mov rbx,[r12+16]                    ; fmt
+    cmp rax,0
+    jl .f_oob
+    je .cap_zero
+    cmp rbp,TC_DATA_GUARD
+    jb .f_oob
+    cmp rbp,TC_DATA_TOTAL
+    jae .f_oob
+    mov rcx,TC_DATA_TOTAL
+    sub rcx,rbp
+    cmp rax,rcx
+    ja .f_oob
+    lea rcx,[rbp+rax-1]
+    mov [r14+0],rcx                     ; write_lim = buf + cap - 1
+    mov qword [r14+8],1                 ; has_cap = 1
+    jmp .fmt_lp
+.cap_zero:
+    mov qword [r14+0],0
+    mov qword [r14+8],0
+
+.fmt_lp:
+    cmp rbx,TC_DATA_GUARD
+    jb .f_oob
+    cmp rbx,TC_DATA_TOTAL
+    jae .f_oob
+    dec r15d
+    js .f_steps
+    movzx eax,byte [r13+rbx]
+    inc rbx
+    test al,al
+    jz .done
+    cmp al,'%'
+    je .parse_spec
+    call .emit_ch
+    jc .f_steps
+    jmp .fmt_lp
+
+.parse_spec:
+    mov dword [r14+32],0                ; flags (1=left, 2=zero)
+    mov dword [r14+36],0                ; width
+.flg_lp:
+    cmp rbx,TC_DATA_GUARD
+    jb .f_oob
+    cmp rbx,TC_DATA_TOTAL
+    jae .f_oob
+    movzx eax,byte [r13+rbx]
+    cmp al,'-'
+    je .flg_left
+    cmp al,'0'
+    je .flg_zero
+    jmp .wid_lp
+.flg_left:
+    or dword [r14+32],1
+    inc rbx
+    jmp .flg_lp
+.flg_zero:
+    or dword [r14+32],2
+    inc rbx
+    jmp .flg_lp
+.wid_lp:
+    cmp rbx,TC_DATA_GUARD
+    jb .f_oob
+    cmp rbx,TC_DATA_TOTAL
+    jae .f_oob
+    movzx eax,byte [r13+rbx]
+    cmp al,'0'
+    jb .spec_ch
+    cmp al,'9'
+    ja .spec_ch
+    sub eax,'0'
+    mov ecx,[r14+36]
+    imul ecx,ecx,10
+    add ecx,eax
+    cmp ecx,256
+    jbe .wid_ok
+    mov ecx,256
+.wid_ok:
+    mov [r14+36],ecx
+    inc rbx
+    jmp .wid_lp
+
+.spec_ch:
+    cmp rbx,TC_DATA_GUARD
+    jb .f_oob
+    cmp rbx,TC_DATA_TOTAL
+    jae .f_oob
+    movzx eax,byte [r13+rbx]
+    inc rbx
+    test al,al
+    jz .done
+    cmp al,'%'
+    je .do_pct
+    cmp al,'c'
+    je .do_char
+    cmp al,'s'
+    je .do_str
+    cmp al,'d'
+    je .do_signed
+    cmp al,'i'
+    je .do_signed
+    cmp al,'u'
+    je .do_unsigned
+    cmp al,'x'
+    je .do_hex_lo
+    cmp al,'X'
+    je .do_hex_hi
+    ; Unknown specifier: emit '%' and char literally
+    push rax
+    mov al,'%'
+    call .emit_ch
+    pop rax
+    jc .f_steps
+    call .emit_ch
+    jc .f_steps
+    jmp .fmt_lp
+
+.do_pct:
+    mov al,'%'
+    call .emit_ch
+    jc .f_steps
+    jmp .fmt_lp
+
+.do_char:
+    call .next_arg
+    mov r8d,eax                         ; char
+    mov ecx,[r14+36]
+    sub ecx,1
+    jge .dc_p0
+    xor ecx,ecx
+.dc_p0:
+    mov [r14+44],ecx
+    test dword [r14+32],1
+    jnz .dc_left
+.dc_rp:
+    cmp dword [r14+44],0
+    jle .dc_emit
+    mov al,' '
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .dc_rp
+.dc_emit:
+    mov eax,r8d
+    call .emit_ch
+    jc .f_steps
+    jmp .fmt_lp
+.dc_left:
+    mov eax,r8d
+    call .emit_ch
+    jc .f_steps
+.dc_lp:
+    cmp dword [r14+44],0
+    jle .fmt_lp
+    mov al,' '
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .dc_lp
+
+.do_str:
+    call .next_arg
+    mov r8,rax                          ; str_off
+    ; Measure string length within sandbox (charging steps)
+    mov r9,r8
+    xor r10d,r10d                       ; slen
+.ds_len:
+    cmp r9,TC_DATA_GUARD
+    jb .f_oob
+    cmp r9,TC_DATA_TOTAL
+    jae .f_oob
+    dec r15d
+    js .f_steps
+    cmp byte [r13+r9],0
+    je .ds_len_done
+    inc r9
+    inc r10d
+    jmp .ds_len
+.ds_len_done:
+    mov ecx,[r14+36]
+    sub ecx,r10d
+    jge .ds_p0
+    xor ecx,ecx
+.ds_p0:
+    mov [r14+44],ecx
+    test dword [r14+32],1
+    jnz .ds_emit_chars
+.ds_rp:
+    cmp dword [r14+44],0
+    jle .ds_emit_chars
+    mov al,' '
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .ds_rp
+.ds_emit_chars:
+    test r10d,r10d
+    jz .ds_tail
+    mov al,[r13+r8]
+    inc r8
+    dec r10d
+    call .emit_ch
+    jc .f_steps
+    jmp .ds_emit_chars
+.ds_tail:
+    test dword [r14+32],1
+    jz .fmt_lp
+.ds_lp:
+    cmp dword [r14+44],0
+    jle .fmt_lp
+    mov al,' '
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .ds_lp
+
+.do_signed:
+    call .next_arg
+    mov dword [r14+40],0
+    test rax,rax
+    jns .fmt_dec_u
+    mov dword [r14+40],1
+    neg rax                             ; safe even for INT64_MIN in u64
+    jmp .fmt_dec_u
+
+.do_unsigned:
+    call .next_arg
+    mov dword [r14+40],0
+.fmt_dec_u:
+    lea r8,[r14+87]                     ; end of num_buf
+    xor r9d,r9d                         ; ndigits
+    test rax,rax
+    jnz .fd_lp
+    dec r8
+    mov byte [r8],'0'
+    mov r9d,1
+    jmp .emit_num
+.fd_lp:
+    test rax,rax
+    jz .emit_num
+    xor edx,edx
+    mov rcx,10
+    div rcx
+    add dl,'0'
+    dec r8
+    mov [r8],dl
+    inc r9d
+    jmp .fd_lp
+
+.do_hex_lo:
+    call .next_arg
+    mov r10d,'a' - 10
+    jmp .fmt_hex
+.do_hex_hi:
+    call .next_arg
+    mov r10d,'A' - 10
+.fmt_hex:
+    mov dword [r14+40],0
+    lea r8,[r14+87]
+    xor r9d,r9d
+    test rax,rax
+    jnz .fh_lp
+    dec r8
+    mov byte [r8],'0'
+    mov r9d,1
+    jmp .emit_num
+.fh_lp:
+    test rax,rax
+    jz .emit_num
+    mov edx,eax
+    and edx,15
+    cmp edx,10
+    jb .fh_d
+    add edx,r10d
+    jmp .fh_s
+.fh_d:
+    add edx,'0'
+.fh_s:
+    dec r8
+    mov [r8],dl
+    inc r9d
+    shr rax,4
+    jmp .fh_lp
+
+.emit_num:
+    ; r8 = ptr to digits, r9d = ndigits, [r14+40] = is_neg
+    mov eax,r9d
+    add eax,[r14+40]                    ; total_len = ndigits + is_neg
+    mov ecx,[r14+36]
+    sub ecx,eax
+    jge .en_p0
+    xor ecx,ecx
+.en_p0:
+    mov [r14+44],ecx                    ; pad_cnt
+    test dword [r14+32],1
+    jnz .en_left                        ; '-' left-align ignores '0' pad
+    test dword [r14+32],2
+    jnz .en_zpad
+    ; Right-align space padding: spaces, sign, digits
+.en_sp:
+    cmp dword [r14+44],0
+    jle .en_sign_dig
+    mov al,' '
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .en_sp
+.en_zpad:
+    ; Zero padding: sign, zeros, digits
+    cmp dword [r14+40],0
+    je .en_zp
+    mov al,'-'
+    call .emit_ch
+    jc .f_steps
+    mov dword [r14+40],0
+.en_zp:
+    cmp dword [r14+44],0
+    jle .en_sign_dig
+    mov al,'0'
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .en_zp
+.en_left:
+.en_sign_dig:
+    cmp dword [r14+40],0
+    je .en_digs
+    mov al,'-'
+    call .emit_ch
+    jc .f_steps
+.en_digs:
+    test r9d,r9d
+    jz .en_after
+    mov al,[r8]
+    inc r8
+    dec r9d
+    call .emit_ch
+    jc .f_steps
+    jmp .en_digs
+.en_after:
+    test dword [r14+32],1
+    jz .fmt_lp
+.en_lp:
+    cmp dword [r14+44],0
+    jle .fmt_lp
+    mov al,' '
+    call .emit_ch
+    jc .f_steps
+    dec dword [r14+44]
+    jmp .en_lp
+
+.next_arg:
+    xor eax,eax
+    mov ecx,[r14+24]
+    cmp ecx,[r14+28]
+    jae .na_ret
+    mov rax,[r12+rcx*8]
+    inc dword [r14+24]
+.na_ret:
+    ret
+
+.emit_ch:
+    ; al = char; returns CF=1 on step fault, CF=0 ok
+    dec r15d
+    js .ec_step
+    inc qword [r14+16]
+    cmp qword [r14+8],0
+    je .ec_ok
+    cmp rbp,[r14+0]
+    jae .ec_ok
+    mov [r13+rbp],al
+    inc rbp
+.ec_ok:
+    clc
+    ret
+.ec_step:
+    stc
+    ret
+
+.done:
+    cmp qword [r14+8],0
+    je .ret_ok
+    mov byte [r13+rbp],0
+.ret_ok:
+    mov rax,[r14+16]
+    mov ecx,r15d
+    xor edx,edx
+    jmp .epilogue
+.f_steps:
+    xor eax,eax
+    mov ecx,r15d
+    mov edx,TC_FAULT_STEPS
+    jmp .epilogue
+.f_oob:
+    xor eax,eax
+    mov ecx,r15d
+    mov edx,TC_FAULT_OOB
+.epilogue:
+    add rsp,96
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; ============================================================================
 ; Section 9: 100% PIC-Safe Read-Only Tables & Diagnostic Strings
 ; ============================================================================
@@ -5842,6 +6542,18 @@ tc_builtin_table:
     dd SYS_CIRCLE,     4, k_bi_circle     - tc_builtin_table
     dd SYS_SIN256,     1, k_bi_sin256     - tc_builtin_table
     dd SYS_COS256,     1, k_bi_cos256     - tc_builtin_table
+    dd SYS_PIXEL,      3, k_bi_pixel      - tc_builtin_table
+    dd SYS_FILL_CIRCLE,4, k_bi_fill_circle - tc_builtin_table
+    dd SYS_FILL_TRI,   7, k_bi_fill_tri   - tc_builtin_table
+    dd SYS_RGB,        3, k_bi_rgb        - tc_builtin_table
+    dd SYS_CLAMP,      3, k_bi_clamp      - tc_builtin_table
+    dd SYS_ISQRT,      1, k_bi_isqrt      - tc_builtin_table
+    dd SYS_ATAN2_256,  2, k_bi_atan2_256  - tc_builtin_table
+    dd SYS_STRCAT,     2, k_bi_strcat     - tc_builtin_table
+    dd SYS_MEMCPY,     3, k_bi_memcpy     - tc_builtin_table
+    dd SYS_SNPRINTF,  -3, k_bi_snprintf   - tc_builtin_table
+    dd SYS_RTC_HMS,    0, k_bi_rtc_hms    - tc_builtin_table
+    dd SYS_RTC_YMD,    0, k_bi_rtc_ymd    - tc_builtin_table
     dd -1, 0, 0
 k_bi_clear:      db 'clear',0
 k_bi_rect:       db 'rect',0
@@ -5871,6 +6583,25 @@ k_bi_line:       db 'line',0
 k_bi_circle:     db 'circle',0
 k_bi_sin256:     db 'sin256',0
 k_bi_cos256:     db 'cos256',0
+k_bi_pixel:      db 'pixel',0
+k_bi_fill_circle:db 'fill_circle',0
+k_bi_fill_tri:   db 'fill_tri',0
+k_bi_rgb:        db 'rgb',0
+k_bi_clamp:      db 'clamp',0
+k_bi_isqrt:      db 'isqrt',0
+k_bi_atan2_256:  db 'atan2_256',0
+k_bi_strcat:     db 'strcat',0
+k_bi_memcpy:     db 'memcpy',0
+k_bi_snprintf:   db 'snprintf',0
+k_bi_rtc_hms:    db 'rtc_hms',0
+k_bi_rtc_ymd:    db 'rtc_ymd',0
+
+tc_atan256_oct:
+    db 0,1,1,2,3,3,4,4,5,6,6,7,8,8,9,9
+    db 10,11,11,12,12,13,13,14,15,15,16,16,17,17,18,18
+    db 19,19,20,20,21,21,22,22,23,23,24,24,25,25,25,26
+    db 26,27,27,27,28,28,29,29,29,30,30,30,31,31,31,32
+    db 32
 
 align 2, db 0
 tc_sin256_q:

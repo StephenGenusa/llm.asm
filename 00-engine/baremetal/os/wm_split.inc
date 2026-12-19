@@ -2864,6 +2864,298 @@ app_clip_circle:
     pop rbx
     ret
 
+; app_clip_pixel(edi=rx, esi=ry, edx=rgb) - strictly clipped 1x1 pixel
+app_clip_pixel:
+    cmp edi,0
+    jl .done
+    cmp edi,APP_CANVAS_W
+    jge .done
+    cmp esi,0
+    jl .done
+    cmp esi,APP_CANVAS_H
+    jge .done
+    mov r8d,edx
+    mov edx,1
+    mov ecx,1
+    jmp app_clip_rect
+.done:
+    ret
+
+; app_clip_fill_circle(edi=cx, esi=cy, edx=r, ecx=rgb) - clipped midpoint scanlines
+app_clip_fill_circle:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    test edx,edx
+    js .done
+    cmp edx,1024                        ; DoS bound (> full 464x664 diagonal)
+    jg .done
+    mov r12d,edi                        ; cx
+    mov r13d,esi                        ; cy
+    mov r14d,edx                        ; x = r
+    xor r15d,r15d                       ; y = 0
+    mov ebx,ecx                         ; rgb
+    mov ebp,1
+    sub ebp,edx                         ; err = 1 - r
+.fc_lp:
+    cmp r14d,r15d
+    jl .done
+    ; Horizontal span at cy + y: [cx - x .. cx + x]
+    mov edi,r12d
+    sub edi,r14d
+    lea esi,[r13d+r15d]
+    lea edx,[r14d*2+1]
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    ; Horizontal span at cy - y (skip duplicate when y == 0)
+    test r15d,r15d
+    jz .fc_oct2
+    mov edi,r12d
+    sub edi,r14d
+    mov esi,r13d
+    sub esi,r15d
+    lea edx,[r14d*2+1]
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+.fc_oct2:
+    ; Horizontal spans at cy +/- x (skip duplicate when x == y)
+    cmp r14d,r15d
+    je .fc_step
+    mov edi,r12d
+    sub edi,r15d
+    lea esi,[r13d+r14d]
+    lea edx,[r15d*2+1]
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    mov edi,r12d
+    sub edi,r15d
+    mov esi,r13d
+    sub esi,r14d
+    lea edx,[r15d*2+1]
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+.fc_step:
+    inc r15d                            ; y++
+    test ebp,ebp
+    jns .fc_dec_x
+    lea eax,[r15d*2+1]
+    add ebp,eax
+    jmp .fc_lp
+.fc_dec_x:
+    dec r14d                            ; x--
+    mov eax,r15d
+    sub eax,r14d
+    lea eax,[eax*2+1]
+    add ebp,eax
+    jmp .fc_lp
+.done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; app_clip_fill_tri(edi=x0, esi=y0, edx=x1, ecx=y1, r8d=x2, r9d=y2, [rsp+8]=rgb)
+; Overflow-free 64/128-bit clipped scanline rasterizer (at most APP_CANVAS_H spans).
+app_clip_fill_tri:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov eax,[rsp+56]                    ; 7th arg = rgb (past 6 pushes + ret addr)
+    sub rsp,64
+    mov r14,rsp
+    mov [r14+48],eax                    ; rgb
+    movsxd rax,edi
+    mov [r14+0],rax                     ; x0
+    movsxd rax,esi
+    mov [r14+8],rax                     ; y0
+    movsxd rax,edx
+    mov [r14+16],rax                    ; x1
+    movsxd rax,ecx
+    mov [r14+24],rax                    ; y1
+    movsxd rax,r8d
+    mov [r14+32],rax                    ; x2
+    movsxd rax,r9d
+    mov [r14+40],rax                    ; y2
+
+    ; 3-element sorting network by y ascending (y0 <= y1 <= y2)
+    mov rax,[r14+8]
+    cmp rax,[r14+24]
+    jle .ft_s1
+    mov rcx,[r14+24]
+    mov [r14+8],rcx
+    mov [r14+24],rax
+    mov rax,[r14+0]
+    mov rcx,[r14+16]
+    mov [r14+0],rcx
+    mov [r14+16],rax
+.ft_s1:
+    mov rax,[r14+24]
+    cmp rax,[r14+40]
+    jle .ft_s2
+    mov rcx,[r14+40]
+    mov [r14+24],rcx
+    mov [r14+40],rax
+    mov rax,[r14+16]
+    mov rcx,[r14+32]
+    mov [r14+16],rcx
+    mov [r14+32],rax
+.ft_s2:
+    mov rax,[r14+8]
+    cmp rax,[r14+24]
+    jle .ft_sorted
+    mov rcx,[r14+24]
+    mov [r14+8],rcx
+    mov [r14+24],rax
+    mov rax,[r14+0]
+    mov rcx,[r14+16]
+    mov [r14+0],rcx
+    mov [r14+16],rax
+.ft_sorted:
+    ; Clamp scanline range to [0, APP_CANVAS_H - 1]
+    mov r12,[r14+8]                     ; y_start = max(0, y0)
+    xor eax,eax
+    cmp r12,rax
+    cmovl r12,rax
+    mov r13,[r14+40]                    ; y_end = min(APP_CANVAS_H - 1, y2)
+    mov eax,APP_CANVAS_H - 1
+    cmp r13,rax
+    cmovg r13,rax
+    cmp r12,r13
+    jg .ft_done
+
+    ; Degenerate flat horizontal triangle (y0 == y2)
+    mov rax,[r14+40]
+    sub rax,[r14+8]                     ; dy_long = y2 - y0
+    jnz .ft_scan_lp
+    mov rbx,[r14+0]                     ; x_lo
+    mov rbp,[r14+0]                     ; x_hi
+    mov rax,[r14+16]
+    cmp rax,rbx
+    cmovl rbx,rax
+    cmp rax,rbp
+    cmovg rbp,rax
+    mov rax,[r14+32]
+    cmp rax,rbx
+    cmovl rbx,rax
+    cmp rax,rbp
+    cmovg rbp,rax
+    jmp .ft_draw_flat
+
+.ft_scan_lp:
+    cmp r12,r13
+    jg .ft_done
+    ; xa = x0 + ((y - y0) * (x2 - x0)) / (y2 - y0)  (128-bit mul/div)
+    mov rax,r12
+    sub rax,[r14+8]
+    mov rcx,[r14+32]
+    sub rcx,[r14+0]
+    imul rcx
+    mov rcx,[r14+40]
+    sub rcx,[r14+8]
+    idiv rcx
+    add rax,[r14+0]
+    mov rbx,rax                         ; xa
+
+    ; xb on top edge (y < y1) or bottom edge (y >= y1)
+    cmp r12,[r14+24]
+    jge .ft_bot_edge
+    mov rax,r12
+    sub rax,[r14+8]
+    mov rcx,[r14+16]
+    sub rcx,[r14+0]
+    imul rcx
+    mov rcx,[r14+24]
+    sub rcx,[r14+8]
+    idiv rcx
+    add rax,[r14+0]
+    mov rbp,rax                         ; xb
+    jmp .ft_span
+.ft_bot_edge:
+    mov rcx,[r14+40]
+    sub rcx,[r14+24]                    ; y2 - y1
+    jz .ft_bot_flat
+    mov rax,r12
+    sub rax,[r14+24]
+    mov r15,[r14+32]
+    sub r15,[r14+16]
+    imul r15
+    idiv rcx
+    add rax,[r14+16]
+    mov rbp,rax
+    jmp .ft_span
+.ft_bot_flat:
+    mov rbp,[r14+16]                    ; x1 (xa is already x2)
+
+.ft_span:
+    cmp rbx,rbp
+    jle .ft_ordered
+    xchg rbx,rbp
+.ft_ordered:
+    cmp rbp,0
+    jl .ft_next
+    cmp rbx,APP_CANVAS_W
+    jge .ft_next
+    xor eax,eax
+    cmp rbx,rax
+    cmovl rbx,rax
+    mov eax,APP_CANVAS_W - 1
+    cmp rbp,rax
+    cmovg rbp,rax
+    mov edi,ebx
+    mov esi,r12d
+    mov edx,ebp
+    sub edx,ebx
+    inc edx
+    mov ecx,1
+    mov r8d,[r14+48]
+    call app_clip_rect
+.ft_next:
+    inc r12
+    jmp .ft_scan_lp
+
+.ft_draw_flat:
+    cmp rbp,0
+    jl .ft_done
+    cmp rbx,APP_CANVAS_W
+    jge .ft_done
+    xor eax,eax
+    cmp rbx,rax
+    cmovl rbx,rax
+    mov eax,APP_CANVAS_W - 1
+    cmp rbp,rax
+    cmovg rbp,rax
+    mov edi,ebx
+    mov esi,r12d
+    mov edx,ebp
+    sub edx,ebx
+    inc edx
+    mov ecx,1
+    mov r8d,[r14+48]
+    call app_clip_rect
+
+.ft_done:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; app_clip_text1x(edi=rx, esi=ry, rdx=zstr, ecx=rgb, r9=max_end_ptr)
 app_clip_text1x:
     push rbx
@@ -2972,6 +3264,16 @@ tc_os_call:
     je .do_line
     cmp ebx,SYS_CIRCLE
     je .do_circle
+    cmp ebx,SYS_PIXEL
+    je .do_pixel
+    cmp ebx,SYS_FILL_CIRCLE
+    je .do_fill_circle
+    cmp ebx,SYS_FILL_TRI
+    je .do_fill_tri
+    cmp ebx,SYS_RTC_HMS
+    je .do_rtc_hms
+    cmp ebx,SYS_RTC_YMD
+    je .do_rtc_ymd
     cmp ebx,SYS_TEXT
     je .do_text
     cmp ebx,SYS_TEXT2
@@ -3070,6 +3372,53 @@ tc_os_call:
     mov ecx,[r12+24]
     call app_clip_circle
     xor eax,eax
+    jmp .ret
+
+.do_pixel:
+    mov edi,[r12+0]
+    mov esi,[r12+8]
+    mov edx,[r12+16]
+    call app_clip_pixel
+    xor eax,eax
+    jmp .ret
+
+.do_fill_circle:
+    mov edi,[r12+0]
+    mov esi,[r12+8]
+    mov edx,[r12+16]
+    mov ecx,[r12+24]
+    call app_clip_fill_circle
+    xor eax,eax
+    jmp .ret
+
+.do_fill_tri:
+    mov eax,[r12+48]
+    push rax
+    mov edi,[r12+0]
+    mov esi,[r12+8]
+    mov edx,[r12+16]
+    mov ecx,[r12+24]
+    mov r8d,[r12+32]
+    mov r9d,[r12+40]
+    call app_clip_fill_tri
+    add rsp,8
+    xor eax,eax
+    jmp .ret
+
+.do_rtc_hms:
+%ifdef RTC_CLOCK
+    call rtc_now_hms
+%else
+    xor eax,eax
+%endif
+    jmp .ret
+
+.do_rtc_ymd:
+%ifdef RTC_CLOCK
+    call rtc_now_ymd
+%else
+    xor eax,eax
+%endif
     jmp .ret
 
 .do_text:

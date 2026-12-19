@@ -27,6 +27,12 @@ LIB.t_get_boot_sec.restype = ctypes.c_uint64
 LIB.t_set_tsc_state.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
 LIB.t_guard_ptr.argtypes = [ctypes.c_int]
 LIB.t_guard_ptr.restype = ctypes.c_void_p
+LIB.t_sec_to_ymd.argtypes = [ctypes.c_uint64]
+LIB.t_sec_to_ymd.restype = ctypes.c_uint32
+LIB.t_sec_to_hms.argtypes = [ctypes.c_uint64]
+LIB.t_sec_to_hms.restype = ctypes.c_uint32
+LIB.t_now_ymd.restype = ctypes.c_uint32
+LIB.t_now_hms.restype = ctypes.c_uint32
 
 EPOCH_1980 = datetime.datetime(1980, 1, 1, 0, 0, 0)
 
@@ -163,6 +169,33 @@ class RtcTests(unittest.TestCase):
                 want = int((datetime.datetime(y, mo, 1, 12, 30, 44) - EPOCH_1980).total_seconds())
                 self.assertEqual(sec, want, (y, mo))
                 self.assertEqual(decode_dos(LIB.t_sec_to_dos(sec)), (y, mo, 1, 12, 30, 44))
+
+    def test_ymd_and_hms_exact_one_second_resolution(self):
+        # Invalid RTC returns 0 for both rtc_now_ymd and rtc_now_hms
+        self.assertEqual(LIB.t_now_ymd(), 0)
+        self.assertEqual(LIB.t_now_hms(), 0)
+
+        cases = [
+            (1980, 1, 1, 0, 0, 0),
+            (2026, 12, 19, 12, 53, 41),  # odd second preserved!
+            (2028, 2, 29, 23, 59, 59),
+            (2100, 3, 1, 0, 0, 1),
+            (2107, 12, 31, 23, 59, 59),
+        ]
+        for y, mo, d, h, mi, s in cases:
+            sec = LIB.t_efi_to_sec(make_efi_time(y, mo, d, h, mi, s))
+            self.assertEqual(LIB.t_sec_to_ymd(sec), y * 10000 + mo * 100 + d)
+            self.assertEqual(LIB.t_sec_to_hms(sec), h * 10000 + mi * 100 + s)
+
+        # Clamp past 2107-12-31 23:59:59
+        self.assertEqual(LIB.t_sec_to_ymd(1 << 60), 21071231)
+        self.assertEqual(LIB.t_sec_to_hms(1 << 60), 235959)
+
+        # Backward TSC clamps elapsed_sec to 0, returning exact boot time
+        self.assertEqual(LIB.t_init_from_efi(make_efi_time(2026, 12, 19, 9, 5, 7)), 1)
+        LIB.t_set_tsc_state((1 << 64) - 1, 2500000)
+        self.assertEqual(LIB.t_now_ymd(), 20261219)
+        self.assertEqual(LIB.t_now_hms(), 90507)
 
 
 if __name__ == "__main__":

@@ -274,6 +274,10 @@ tc_os_call:
     je .vram_t
     cmp ebx,SYS_LAST_TPS
     je .tps
+    cmp ebx,SYS_RTC_HMS
+    je .rtc_hms
+    cmp ebx,SYS_RTC_YMD
+    je .rtc_ymd
 
     cmp ebx,SYS_CLEAR
     je .d_clear
@@ -285,6 +289,12 @@ tc_os_call:
     je .d_line
     cmp ebx,SYS_CIRCLE
     je .d_circle
+    cmp ebx,SYS_PIXEL
+    je .d_pixel
+    cmp ebx,SYS_FILL_CIRCLE
+    je .d_fill_circle
+    cmp ebx,SYS_FILL_TRI
+    je .d_fill_tri
     cmp ebx,SYS_TEXT
     je .d_text
     cmp ebx,SYS_TEXT2
@@ -311,6 +321,10 @@ tc_os_call:
 .vram_t: mov eax,24576
     jmp .ret
 .tps: mov eax,215
+    jmp .ret
+.rtc_hms: mov eax,123456
+    jmp .ret
+.rtc_ymd: mov eax,20261219
     jmp .ret
 
 .d_clear:
@@ -401,6 +415,66 @@ tc_os_call:
     call out_s64
     call out_comma
     mov rax,[r12+24]
+    call out_hex6
+    call out_rp_nl
+    xor eax,eax
+    jmp .ret
+
+.d_pixel:
+    lea rdi,[k_d_pixel]
+    call out_z
+    mov rax,[r12+0]
+    call out_s64
+    call out_comma
+    mov rax,[r12+8]
+    call out_s64
+    call out_comma
+    mov rax,[r12+16]
+    call out_hex6
+    call out_rp_nl
+    xor eax,eax
+    jmp .ret
+
+.d_fill_circle:
+    lea rdi,[k_d_fcirc]
+    call out_z
+    mov rax,[r12+0]
+    call out_s64
+    call out_comma
+    mov rax,[r12+8]
+    call out_s64
+    call out_comma
+    mov rax,[r12+16]
+    call out_s64
+    call out_comma
+    mov rax,[r12+24]
+    call out_hex6
+    call out_rp_nl
+    xor eax,eax
+    jmp .ret
+
+.d_fill_tri:
+    lea rdi,[k_d_ftri]
+    call out_z
+    mov rax,[r12+0]
+    call out_s64
+    call out_comma
+    mov rax,[r12+8]
+    call out_s64
+    call out_comma
+    mov rax,[r12+16]
+    call out_s64
+    call out_comma
+    mov rax,[r12+24]
+    call out_s64
+    call out_comma
+    mov rax,[r12+32]
+    call out_s64
+    call out_comma
+    mov rax,[r12+40]
+    call out_s64
+    call out_comma
+    mov rax,[r12+48]
     call out_hex6
     call out_rp_nl
     xor eax,eax
@@ -608,6 +682,9 @@ k_d_rect:   db 'DRAW rect(',0
 k_d_box:    db 'DRAW box(',0
 k_d_line:   db 'DRAW line(',0
 k_d_circle: db 'DRAW circle(',0
+k_d_pixel:  db 'DRAW pixel(',0
+k_d_fcirc:  db 'DRAW fill_circle(',0
+k_d_ftri:   db 'DRAW fill_tri(',0
 k_d_text:   db 'DRAW text(',0
 k_d_text2:  db 'DRAW text2(',0
 k_d_num:    db 'DRAW num(',0

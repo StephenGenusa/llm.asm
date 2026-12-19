@@ -10,6 +10,7 @@ global t_reset, t_is_leap, t_days_in_month, t_efi_to_sec, t_efi_valid
 global t_sec_to_dos, t_init_from_efi, t_stamp_at, t_sync_fat_stamp
 global t_get_fat_stamp, t_set_fat_stamp, t_get_valid, t_get_boot_sec
 global t_set_tsc_state, t_sync_preserves_regs, t_guard_ptr
+global t_sec_to_ymd, t_sec_to_hms, t_now_ymd, t_now_hms
 
 %include "drivers/usb_storage/rtc.inc"
 
@@ -40,6 +41,16 @@ t_sec_to_dos:           jmp rtc_sec_to_dos
 t_init_from_efi:        jmp rtc_init_from_efi
 t_stamp_at:             jmp rtc_stamp_at
 t_sync_fat_stamp:       jmp rtc_sync_fat_stamp
+
+t_sec_to_ymd:
+    call rtc_sec_to_ymd_hms
+    ret
+t_sec_to_hms:
+    call rtc_sec_to_ymd_hms
+    mov eax,edx
+    ret
+t_now_ymd:              jmp rtc_now_ymd
+t_now_hms:              jmp rtc_now_hms
 
 t_get_fat_stamp:        mov eax,[fat_stamp]
                         ret

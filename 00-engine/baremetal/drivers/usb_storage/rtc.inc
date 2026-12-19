@@ -308,4 +308,134 @@ rtc_sync_fat_stamp:
 .fast_ret:
     ret
 
+; rtc_sec_to_ymd_hms(rdi = sec_since_1980) -> eax = YYYYMMDD, edx = HHMMSS (1-sec res)
+rtc_sec_to_ymd_hms:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rax,RTC_MAX_SEC
+    cmp rdi,rax
+    cmova rdi,rax
+
+    ; Split into days (r12) and seconds-of-day (r13)
+    mov rax,rdi
+    xor edx,edx
+    mov rcx,86400
+    div rcx
+    mov r12,rax                         ; days
+    mov r13,rdx                         ; sec_of_day (0..86399)
+
+    ; HH*10000 + MM*100 + SS -> r14d
+    mov rax,r13
+    xor edx,edx
+    mov ecx,3600
+    div ecx                             ; eax = hour, edx = rem
+    imul r14d,eax,10000
+    mov eax,edx
+    xor edx,edx
+    mov ecx,60
+    div ecx                             ; eax = minute, edx = second
+    imul eax,eax,100
+    add r14d,eax
+    add r14d,edx                        ; r14d = HHMMSS
+
+    ; Find year starting from 1980
+    mov ebx,1980
+.y_lp:
+    mov edi,ebx
+    call rtc_is_leap
+    add eax,365
+    cmp r12,rax
+    jb .m_init
+    sub r12,rax
+    inc ebx
+    jmp .y_lp
+
+.m_init:
+    mov r13d,1                          ; month = 1..12
+.m_lp:
+    mov edi,ebx
+    mov esi,r13d
+    call rtc_days_in_month
+    cmp r12,rax
+    jb .pack
+    sub r12,rax
+    inc r13d
+    jmp .m_lp
+
+.pack:
+    ; YYYY*10000 + MM*100 + DD -> eax, HHMMSS -> edx
+    imul eax,ebx,10000
+    imul ecx,r13d,100
+    add eax,ecx
+    lea eax,[eax+r12d+1]
+    mov edx,r14d
+
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rtc_now_sec() -> rax = current sec since 1980 (clamped), edx = 1 valid / 0 invalid
+rtc_now_sec:
+    xor eax,eax
+    xor edx,edx
+    cmp byte [rtc_valid],0
+    je .ret
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov rcx,[rtc_boot_tsc]
+    xor edi,edi                         ; elapsed_sec = 0 if TSC moved backward
+    cmp rax,rcx
+    jbe .add
+    sub rax,rcx
+    mov rcx,[net_tsc_per_ms]
+    test rcx,rcx
+    jnz .have_hz
+    mov rcx,2500000
+.have_hz:
+    imul rcx,rcx,1000
+    xor edx,edx
+    div rcx
+    mov rdi,rax
+.add:
+    mov rax,[rtc_boot_sec]
+    add rax,rdi
+    jnc .ok
+    mov rax,RTC_MAX_SEC
+.ok:
+    mov rcx,RTC_MAX_SEC
+    cmp rax,rcx
+    cmova rax,rcx
+    mov edx,1
+.ret:
+    ret
+
+; rtc_now_ymd() -> eax = YYYYMMDD (0 if rtc_valid == 0)
+rtc_now_ymd:
+    call rtc_now_sec
+    test edx,edx
+    jz .zero
+    mov rdi,rax
+    jmp rtc_sec_to_ymd_hms
+.zero:
+    xor eax,eax
+    ret
+
+; rtc_now_hms() -> eax = HHMMSS (0 if rtc_valid == 0)
+rtc_now_hms:
+    call rtc_now_sec
+    test edx,edx
+    jz .zero
+    mov rdi,rax
+    call rtc_sec_to_ymd_hms
+    mov eax,edx
+    ret
+.zero:
+    xor eax,eax
+    ret
+
 k_rtc_mdays:        db 31,28,31,30,31,30,31,31,30,31,30,31

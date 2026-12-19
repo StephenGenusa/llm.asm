@@ -45,7 +45,7 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 <td width="50%" valign="top">
 
 ### Self-Evolving Ring-0 OS & Agent Harness
-- **Built-In Tiny C Compiler & RAM-FS:** Compiles a Standard-C subset (`<os.h>` canvas API with clipped `line`/`circle` and fixed-point `sin256`/`cos256`) in `<1 ms` directly in Ring-0 RAM into bounds-checked 8-byte bytecode inside a `32 KiB` code / `32 KiB` data sandbox (`500,000`-step guard, [`tiny_c.inc`](00-engine/baremetal/os/tiny_c.inc)).
+- **Built-In Tiny C Compiler & RAM-FS:** Compiles a Standard-C subset (`<os.h>` canvas API with clipped `pixel`/`line`/`circle`/`fill_circle`/`fill_tri`, `rgb`, fixed-point `sin256`/`cos256`/`atan2_256`/`isqrt`/`clamp`, `snprintf`/`strcat`/`memcpy`, and `rtc_hms`/`rtc_ymd`) in `<1 ms` directly in Ring-0 RAM into bounds-checked 8-byte bytecode inside a `32 KiB` code / `32 KiB` data sandbox (`500,000`-step guard, [`tiny_c.inc`](00-engine/baremetal/os/tiny_c.inc)).
 - **Atomic In-Place Hot-Reload:** The model calls `app_write`, `app_patch`, `app_read`, `app_list`, and `app_run` across 16 RAM-FS slots ([`app_fs.inc`](00-engine/baremetal/os/app_fs.inc)). Compile errors never crash or overwrite a running app, while valid builds hot-reload live into the right pane.
 - **Non-Blocking Split-Pane UI (~22 Hz Live Loop):** Left pane holds persistent chat; right pane hosts the `nvtop` GPU HUD (`F1`), RAM-FS App Launcher (`F2`), or running C/Web apps (`F3`, `464x664`). [`wm_bg_pump`](00-engine/baremetal/os/wm_split.inc) ticks active apps at **~22 Hz** and dispatches keys **while Qwen4 generates tokens**.
 - **Live Themes, Reasoning & Ring-0 `:8080` API:** `set_theme` repaints `1280x800` in `<2 ms`; `/effort off|low|high|xhigh` switches visible `[THINK]` reasoning with per-effort thinking-token budgets (`2048`/`4096`/`8192`) **without wiping KV cache**; the pure-NASM TCP/IPv4 stack serves an OpenAI HTTP/SSE API + editable Web UI on `:8080`.
@@ -131,7 +131,7 @@ flowchart LR
 #### Built-In Agent Tools (`agent_harness.inc`)
 - `inspect_os()` — Live theme, GPU telemetry, IP address, active pane/app, and installed apps
 - `set_theme({...})` — Instant RAM palette update (`default`, `matrix`, `doom`, `cyberpunk`, `amber`, `solar`, or custom colors)
-- `app_write(name, code, lang="c"|"web", open=true)` · `app_patch(name, find, replace, open=true)` · `app_read(name)` · `app_list()` · `app_run(name)` — Atomic Ring-0 C compile, in-place patch & hot-reload (`<os.h>` canvas `464x664`, including `line`, `circle`, `sin256`, `cos256`) or HTML/JS served at `GET /apps/<name>`
+- `app_write(name, code, lang="c"|"web", open=true)` · `app_patch(name, find, replace, open=true)` · `app_read(name)` · `app_list()` · `app_run(name)` — Atomic Ring-0 C compile, in-place patch & hot-reload (`<os.h>` canvas `464x664`, including `pixel`, `line`, `circle`, `fill_circle`, `fill_tri`, `rgb`, `sin256`/`cos256`/`atan2_256`/`isqrt`/`clamp`, `snprintf`/`strcat`/`memcpy`, `rtc_hms`/`rtc_ymd`) or HTML/JS served at `GET /apps/<name>`
 - `app_delete(name)` — Remove an app, the doc of its name and their saved files; the chat command `/delete name` does the same
 - `app_rename(name, new_name)` — Rename an app, its doc and their saved files together (`/rename old > new`)
 - `app_unload(name)` — Take a saved app and its doc out of RAM and keep the files (`/unload name`); `app_list()` shows what is saved, changed, or on the drive only

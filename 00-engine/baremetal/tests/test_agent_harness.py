@@ -217,6 +217,12 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertIn("circle(", out)
         self.assertIn("sin256(", out)
         self.assertIn("cos256(", out)
+        for fn in (
+            "pixel(", "fill_circle(", "fill_tri(", "rgb(", "clamp(",
+            "isqrt(", "atan2_256(", "strcat(", "memcpy(", "snprintf(",
+            "rtc_hms()", "rtc_ymd()",
+        ):
+            self.assertIn(fn, out)
         self.assertIn("NEVER write full C code", out)
 
 
