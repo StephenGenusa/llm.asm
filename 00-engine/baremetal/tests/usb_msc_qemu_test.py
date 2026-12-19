@@ -14,12 +14,22 @@ unrelated stick ahead of it; on another controller than the keyboard, and on a c
 with no USB keyboard at all (not supported: must boot and say so); plugged in after boot. Commands are typed on the USB keyboard where the
 case says so: its reports share the event ring with the drive's transfers.
 """
-import os, shutil, socket, subprocess, sys, time
+import os, shutil, socket, subprocess, sys, tempfile, time
 
 img, efi = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 work = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else "build/usbmsc/qemu")
-OVMF_CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
-OVMF_VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
+OVMF_CODE = os.environ.get("OVMF_CODE") or next(
+    (p for p in ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd") if os.path.exists(p)),
+    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+)
+OVMF_VARS = os.environ.get("OVMF_VARS") or next(
+    (p for p in ("/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd") if os.path.exists(p)),
+    "/usr/share/OVMF/OVMF_VARS_4M.fd",
+)
+ACCEL_MODE = os.environ.get("USB_MSC_ACCEL", "auto")
+USE_KVM = (ACCEL_MODE == "kvm") or (ACCEL_MODE == "auto" and os.access("/dev/kvm", os.R_OK | os.W_OK))
+QEMU_ACCEL = ["-machine", "q35,accel=kvm", "-cpu", "host"] if USE_KVM else ["-machine", "q35,accel=tcg", "-cpu", "max"]
+QEMU_RAM = "2G" if os.path.getsize(img) < (512 << 20) else "4G"
 PATTERN = bytes((i * 7 + 3) & 0xff for i in range(20 * 512))
 TEST_LBA = 1000
 XHCI = "-device qemu-xhci,id=xhci"
@@ -42,10 +52,12 @@ def on_disk():
 
 def run(name, devs, cmds):
     out = f"{work}/{name}"; os.makedirs(out); shutil.copy(OVMF_VARS, out + "/vars.fd")
-    q = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "4G", "-smp", "2",
+    sock_tmp = tempfile.mkdtemp(prefix="llm_q_", dir="/tmp") if len(os.fsencode(out + "/serial.sock")) >= 100 else None
+    sock_dir = sock_tmp or out
+    q = subprocess.Popen(["qemu-system-x86_64", *QEMU_ACCEL, "-m", QEMU_RAM, "-smp", "2",
         "-display", "none", "-vga", "std", "-no-reboot",
-        "-chardev", f"socket,id=ser0,path={out}/serial.sock,server=on,wait=off,logfile={out}/serial.log", "-serial", "chardev:ser0",
-        "-monitor", f"unix:{out}/mon.sock,server,nowait",
+        "-chardev", f"socket,id=ser0,path={sock_dir}/serial.sock,server=on,wait=off,logfile={out}/serial.log", "-serial", "chardev:ser0",
+        "-monitor", f"unix:{sock_dir}/mon.sock,server,nowait",
         "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={OVMF_CODE}",
         "-drive", f"if=pflash,unit=1,format=raw,file={out}/vars.fd",
         "-drive", f"if=none,id=stick,format=raw,file={disk},file.locking=off",
@@ -60,7 +72,7 @@ def run(name, devs, cmds):
             except OSError: time.sleep(0.2)
         raise SystemExit(f"{name}: QEMU did not start: " + open(out + "/qemu.err").read())
     try:
-        ser, mon = conn(out + "/serial.sock"), conn(out + "/mon.sock"); log = b""
+        ser, mon = conn(sock_dir + "/serial.sock"), conn(sock_dir + "/mon.sock"); log = b""
         def pump(sec, prompts=0):                       # always read: an unread socket stalls the guest
             nonlocal log
             t = time.time()
@@ -68,6 +80,7 @@ def run(name, devs, cmds):
                 try: log += ser.recv(65536)
                 except socket.timeout: pass
                 if prompts and log.count(b"m0> ") >= prompts: return True
+                if prompts and b"M0 ERROR" in log: return False
             return False
         def hmp(cmd, wait=0.12):
             mon.sendall(cmd.encode() + b"\n"); t = time.time()
@@ -89,6 +102,7 @@ def run(name, devs, cmds):
         mon.sendall(b"quit\n"); q.wait(timeout=10)
     finally:
         if q.poll() is None: q.kill()
+        if sock_tmp: shutil.rmtree(sock_tmp, ignore_errors=True)
     return log.decode(errors="replace").replace("\r", "")
 
 def check(name, cond, text):
