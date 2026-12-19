@@ -485,6 +485,29 @@ _start:
     add eax,[rst_count]
     require jnz
 
+    ; 103 Early Hints followed by 200 OK in one segment and split
+    serve r_early, 1400, SRV_NORMAL
+    fetch u_lan
+    cmp eax,HF_OK
+    require je
+    cmp dword [hf_status],200
+    require je
+    cmp byte [hf_location],0            ; interim 103 Location must not leak into 200
+    require je
+    body_is x_hello
+    serve r_early, 7, SRV_NORMAL
+    fetch u_lan
+    cmp eax,HF_OK
+    require je
+    cmp dword [hf_status],200
+    require je
+    body_is x_hello
+    ; 101 Switching Protocols is rejected
+    serve r_upgrade, 1400, SRV_NORMAL
+    fetch u_lan
+    cmp eax,HF_E_HEADER
+    require je
+
     ; a redirect is reported, not followed
     serve r_redirect, 1400, SRV_NORMAL
     fetch u_lan
@@ -608,10 +631,26 @@ _start:
     add rbx,16
     jmp .bad_addr
 .bad_addr_done:
-    ; and a name that resolves to one of them
+    ; and a name that resolves to one of them (loopback, 0.0.0.0/8, subnet broadcast)
     lea rax,[d_loop]
     mov [dns_tmpl],rax
     mov dword [dns_tmpl_len],d_loop_len
+    fetch u_page
+    cmp eax,HF_E_ADDR
+    require je
+    cmp dword [syn_count],0
+    require je
+    lea rax,[d_zero2]
+    mov [dns_tmpl],rax
+    mov dword [dns_tmpl_len],d_zero2_len
+    fetch u_page
+    cmp eax,HF_E_ADDR
+    require je
+    cmp dword [syn_count],0
+    require je
+    lea rax,[d_sbcast]
+    mov [dns_tmpl],rax
+    mov dword [dns_tmpl_len],d_sbcast_len
     fetch u_page
     cmp eax,HF_E_ADDR
     require je
@@ -1129,16 +1168,20 @@ str a_self,    "http://192.168.68.114:8080/"
 str a_loop,    "http://127.0.0.1/"
 str a_loop2,   "http://127.9.9.9:8080/"
 str a_zero,    "http://0.0.0.0/"
+str a_zero2,   "http://0.1.2.3/"
 str a_multi,   "http://224.0.0.1/"
 str a_bcast,   "http://255.255.255.255/"
+str a_sbcast,  "http://192.168.68.255/"
 align 8
 bad_addrs:
-    dq a_self,  a_self_len
-    dq a_loop,  a_loop_len
-    dq a_loop2, a_loop2_len
-    dq a_zero,  a_zero_len
-    dq a_multi, a_multi_len
-    dq a_bcast, a_bcast_len
+    dq a_self,   a_self_len
+    dq a_loop,   a_loop_len
+    dq a_loop2,  a_loop2_len
+    dq a_zero,   a_zero_len
+    dq a_zero2,  a_zero2_len
+    dq a_multi,  a_multi_len
+    dq a_bcast,  a_bcast_len
+    dq a_sbcast, a_sbcast_len
     dq 0
 
 ; ---- responses ---------------------------------------------------------
@@ -1164,6 +1207,8 @@ str r_chunk_x, "HTTP/1.1 200 OK",13,10,"TRANSFER-ENCODING: gzip, Chunked",13,10,
 str r_chunk_bad,"HTTP/1.1 200 OK",13,10,"Transfer-Encoding: chunked",13,10,13,10,"5",13,10,"Hello",13,10,"zz",13,10,"junk"
 str r_chunk_cut,"HTTP/1.1 200 OK",13,10,"Transfer-Encoding: chunked",13,10,13,10,"d",13,10,"Hello"
 str r_redirect,"HTTP/1.1 301 Moved Permanently",13,10,"Location: https://example.com/",13,10,"Content-Length: 0",13,10,13,10
+str r_early,   "HTTP/1.1 103 Early Hints",13,10,"Link: </a.css>; rel=preload",13,10,"Content-Type: text/ignored",13,10,"Location: http://ignored/",13,10,13,10,"HTTP/1.1 200 OK",13,10,"Content-Type: text/plain",13,10,"Content-Length: 13",13,10,13,10,"Hello, world!"
+str r_upgrade, "HTTP/1.1 101 Switching Protocols",13,10,"Upgrade: websocket",13,10,13,10
 str r_ssh,     "SSH-2.0-OpenSSH_9.6",13,10,13,10
 str r_badver,  "HTTP/2.0 200 OK",13,10,13,10
 str r_badcode, "HTTP/1.1 2x0 OK",13,10,13,10
@@ -1194,6 +1239,8 @@ cases:
     case r_chunk_bad, HF_P_DONE, 200, 1, x_hello5, x_hello5_len
     case r_chunk_cut, HF_P_DONE, 200, 1, x_hello5, x_hello5_len
     case r_redirect,  HF_P_DONE, 301, 0, x_empty,  0
+    case r_early,     HF_P_DONE, 200, 0, x_hello,  x_hello_len
+    case r_upgrade,   HF_P_FAIL, 0,   0, x_empty,  0
     case r_ssh,       HF_P_FAIL, 0,   0, x_empty,  0
     case r_badver,    HF_P_FAIL, 0,   0, x_empty,  0
     case r_badcode,   HF_P_FAIL, 0,   0, x_empty,  0
@@ -1249,6 +1296,16 @@ d_loop:
     QUESTION
     db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 127,0,0,1
 d_loop_len equ $-d_loop
+d_zero2:
+    db 0,0, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    QUESTION
+    db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 0,1,2,3
+d_zero2_len equ $-d_zero2
+d_sbcast:
+    db 0,0, 0x81,0x80, 0,1, 0,1, 0,0, 0,0
+    QUESTION
+    db 0xc0,0x0c, 0,1, 0,1, 0,0,1,0x2c, 0,4, 192,168,68,255
+d_sbcast_len equ $-d_sbcast
 
 section .bss
 alignb 8

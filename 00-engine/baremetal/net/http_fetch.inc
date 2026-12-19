@@ -259,12 +259,24 @@ hf_consume:
     test eax,eax
     jz .hdr_fail
     mov eax,[hf_status]
+    cmp eax,101                         ; unsupported protocol upgrade
+    je .hdr_fail
+    cmp eax,200
+    jae .final_hdr
+    ; Interim 1xx (e.g. 100 Continue, 103 Early Hints): discard headers and
+    ; keep reading for the final response under the existing fetch timeout.
+    mov dword [hf_hdr_len],0
+    mov dword [hf_status],0
+    mov byte [hf_ctype],0
+    mov byte [hf_location],0
+    mov byte [hf_chunked],0
+    mov qword [hf_clen],-1
+    jmp .next
+.final_hdr:
     cmp eax,204                         ; these have no body
     je .done
     cmp eax,304
     je .done
-    cmp eax,200
-    jb .done
     cmp byte [hf_chunked],0
     je .plain
     mov byte [hf_phase],HF_P_CH_SIZE
@@ -865,16 +877,28 @@ hf_fetch:
     mov eax,HF_E_DNS
     jmp .ret
 .resolved:
-    mov ebx,edx                         ; the server
+    mov ebx,edx                         ; the server (NBO: bl = first octet)
     mov eax,HF_E_ADDR
-    test ebx,ebx
+    test bl,bl                          ; 0.0.0.0/8 ("this network")
     jz .ret
     cmp ebx,[net_ip]
     je .ret
-    cmp bl,127
+    cmp bl,127                          ; 127.0.0.0/8 (loopback)
     je .ret
-    cmp bl,224
+    cmp bl,224                          ; 224.0.0.0/4 (multicast) + 240.0.0.0/4 + 255.255.255.255
     jae .ret
+    mov ecx,[net_mask]
+    test ecx,ecx
+    jz .addr_ok
+    mov edx,ecx
+    bswap edx
+    cmp edx,0xfffffffe                  ; /31 and /32 have no subnet broadcast
+    jae .addr_ok
+    not ecx
+    or ecx,[net_ip]                     ; subnet-directed broadcast (net_ip | ~net_mask)
+    cmp ebx,ecx
+    je .ret
+.addr_ok:
     ; GET <path> HTTP/1.1, Host: <host>[:port], Connection: close. With the
     ; URL at most HF_URL_MAX bytes this is under 1460 bytes: one segment.
     lea rdi,[hf_req]
