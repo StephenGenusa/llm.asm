@@ -29,6 +29,7 @@ alignb 64
 net_up:          resb 1
 alignb 8
 net_ip:          resd 1
+net_mask:        resd 1
 tcpc_place:      resq 1
 tcpc_skip:       resq 1
 hf_host:         resq 1
