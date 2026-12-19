@@ -30,7 +30,7 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 
 | Option | Behavior |
 | --- | --- |
-| `--kv-fp16`, `--kv-fp32` | Select the precision of the attention cache. FP16 is the default. |
+| `--kv-fp16`, `--kv-q8`, `--kv-fp32` | Select the precision of the attention cache (`FP16` is the default; `--kv-q8` packs 32-element `int8` blocks with FP32 scales at `9/8` bytes/element, saving 43.75% KV VRAM vs FP16). |
 | `--max-seq N` | Allocate up to 65,536 positions. The default is 4,096. If the attention cache does not fit, the error names the largest `--max-seq` that fits in the free VRAM. |
 | `--prefill-chunk N` | Set the maximum prompt chunk from 1 to 512 tokens. |
 | `--prefill-imma`, `--prefill-hmma` | Select the default packed Q8 path or the original floating-point projection path. |

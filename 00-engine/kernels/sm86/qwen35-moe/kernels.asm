@@ -890,6 +890,7 @@ KERNEL %1
 ARGMAX k_argmax_tiles,0
 ARGMAX k_argmax_token,1
 %define F32_127 0x42fe0000
+%define F32_INV127 0x3c010204
 %define F32_INV_127 0x3c010204
 %include "kernels_decode.asm"
 %include "kernels_prefill.asm"

@@ -2499,7 +2499,49 @@ KERNEL %1
     S_ISUB_R            R23, R23, R1, CTRL_ALU(6)             ; delta (0..3)
     S_IADD3_R           R9,  R12, R23, RZ, CTRL_ALU(1)        ; t_end = q_max0 + delta
 
-    ; Setup k_ptr (R4:R5), v_ptr (R6:R7), kv_tok_bytes (R10 = nkv * 1024), t (R8 = 0)
+    ; Setup k_ptr (R4:R5), v_ptr (R6:R7), kv_tok_bytes (R10), t (R8 = 0)
+%if %2 == 1
+    S_IMAD_I            R10, R10, 288, RZ, CTRL_ALU(6)        ; nkv * 288
+    S_MOV_C0            R4, 0x168, CTRL_WAIT(32, 1)           ; k_cache_va (wait Q rd bar 5)
+    S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x170, CTRL_ALU(1)                ; v_cache_va
+    S_MOV_C0            R7, 0x174, CTRL_ALU(1)
+    S_IMAD_I            R22, R22, 288, RZ, CTRL_ALU(6)        ; kh * 288
+    S_IADD3_R           R20, R22, R18, RZ, CTRL_ALU(1)        ; kh*288 + lane*4
+    S_SHF_R_U32_I       R21, R0, 3, CTRL_ALU(6)               ; lane >> 3 (0..3)
+    S_SHL_I             R21, R21, 2, CTRL_ALU(6)              ; (lane >> 3) * 4
+    S_IADD3_I           R21, R21, 256, RZ, CTRL_ALU(6)        ; 256 + (lane>>3)*4
+    S_IADD3_R           R21, R22, R21, RZ, CTRL_ALU(6)        ; kh*288 + 256 + (lane>>3)*4
+    S_IMAD_WIDE_U32_I   R120, R21, 1, R4, CTRL_ALU(1)         ; k_sc_ptr
+    S_IMAD_WIDE_U32_I   R122, R21, 1, R6, CTRL_ALU(1)         ; v_sc_ptr
+    S_IMAD_WIDE_U32_I   R4,   R20, 1, R4, CTRL_ALU(1)         ; k_ptr
+    S_IMAD_WIDE_U32_I   R6,   R20, 1, R6, CTRL_ALU(1)         ; v_ptr
+    S_MOV_I             R8, 0, CTRL_ALU(6)                    ; t = 0
+    S_NOP               CTRL_WAIT(16, 1)                      ; wait Q0..Q3 load (bar 4)
+
+.apf_lp:
+    ; Load K[t] (bar 1) and V[t] (bar 2) ONCE for all 4 queries!
+    ; Use R108..R111 for transient Q8 scales (dead until SHFL_BFLY) so max reg <= R123 (< 126 limit for k_regs=128).
+    S_LDG_E             R16,  R4,   0,   CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R108, R120, 0,   CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R20,  R4,   128, CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R109, R120, 16,  CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R24,  R6,   0,   CTRL_WR_RD_WAIT(2, 0, 0, 1)
+    S_LDG_E             R110, R122, 0,   CTRL_WR_RD_WAIT(2, 0, 0, 1)
+    S_LDG_E             R28,  R6,   128, CTRL_WR_RD_WAIT(2, 0, 0, 1)
+    S_LDG_E             R111, R122, 16,  CTRL_WR_RD_WAIT(2, 0, 0, 4)
+
+    S_IMAD_WIDE_U32_R   R4,   R15, R10, R4,   CTRL_WAIT(1, 1) ; k_ptr += kv_tok_bytes (wait rd bar 0)
+    S_IMAD_WIDE_U32_R   R6,   R15, R10, R6,   CTRL_ALU(1)     ; v_ptr += kv_tok_bytes
+    S_IMAD_WIDE_U32_R   R120, R15, R10, R120, CTRL_ALU(1)     ; k_sc_ptr += kv_tok_bytes
+    S_IMAD_WIDE_U32_R   R122, R15, R10, R122, CTRL_ALU(1)     ; v_sc_ptr += kv_tok_bytes
+    S_ISETP_U32_R       CMP_LE, P2, R8, R12, CTRL_ALU(1)      ; P2 = (t <= q_max0) (warp-uniform!)
+
+    KV_EXPAND4_Q8       R16, R108, 2
+    KV_EXPAND4_Q8       R20, R109, 0
+    KV_EXPAND4_Q8       R24, R110, 4
+    KV_EXPAND4_Q8       R28, R111, 0
+%else
     S_SHL_I             R10, R10, (8 + %2 / 2), CTRL_ALU(1)             ; nkv * 256 * 4
     S_MOV_C0            R4, 0x168, CTRL_WAIT(32, 1)           ; k_cache_va (wait Q rd bar 5)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
@@ -2527,6 +2569,7 @@ KERNEL %1
     KV_EXPAND4 R20, 0
     KV_EXPAND4 R24, 4
     KV_EXPAND4 R28, 0
+%endif
 %endif
     ; 4-way interleaved s0..s3 = dot(Q0..Q3, K[t]) (wait bar 1 = mask 2, ZERO pipeline bubbles!)
     S_FMUL_R            R104, R32, R16, CTRL_WAIT(2, 1)
@@ -2654,6 +2697,7 @@ KERNEL %1
 %endmacro
 ATTN_GATE_PREFILL k_attn_gate_256_prefill, 4
 ATTN_GATE_PREFILL k_attn_gate_256_prefill_half, 2
+ATTN_GATE_PREFILL k_attn_gate_256_prefill_q8, 1
 
 ; Convert a GGUF Q8_0 matrix to byte and scale planes within each row.
 KERNEL k_q8_planar

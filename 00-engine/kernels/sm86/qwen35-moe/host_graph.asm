@@ -408,9 +408,16 @@ graph_init:
     imul rax,[nkv]
     mov [kvwidth],rax
     imul rax,[max_seq]
+    cmp byte [kv_half],2
+    je .kv_q8_sz
     shl rax,2
     mov cl,[kv_half]
     shr rax,cl
+    jmp .kv_sz_ok
+.kv_q8_sz:
+    shr rax,3
+    imul rax,rax,9
+.kv_sz_ok:
     mov [kv_bytes],rax
     mov rax,[hkey]
     lea rcx,[rax-1]
@@ -4856,8 +4863,8 @@ emit_one_layer:
     jne .fa_qk_std
     cmp byte [use_imma],0
     je .fa_qk_std
-    cmp byte [kv_half],0
-    je .fa_qk_std
+    cmp byte [kv_half],1
+    jne .fa_qk_std
     cmp qword [hdim],256
     jne .fa_qk_std
     cmp qword [position],512
@@ -4901,8 +4908,11 @@ emit_one_layer:
     add rsi,[nhead]
     mov edi,k_qk_norm_rope_kv
     mov eax,k_qk_norm_rope_kv_half
-    cmp byte [kv_half],0
-    cmovne edi,eax
+    cmp byte [kv_half],1
+    cmove edi,eax
+    mov eax,k_qk_norm_rope_kv_q8
+    cmp byte [kv_half],2
+    cmove edi,eax
     OP_EX edi,rsi,128,40,1024
 %ifdef SASS_SM120
 .fa_qk_done:
@@ -4939,8 +4949,8 @@ emit_one_layer:
     mov dword [k_smem_cfg],9
     mov dword [k_prefetch],12288
     mov rsi,[nhead]
-    cmp byte [kv_half],0
-    je .fa_simt
+    cmp byte [kv_half],1
+    jne .fa_simt
     mov eax,[position]
     or eax,[batch]
     test eax,15
@@ -4974,8 +4984,11 @@ emit_one_layer:
 .fa_simt:
     mov edi,k_attn_gate_256_prefill
     mov eax,k_attn_gate_256_prefill_half
-    cmp byte [kv_half],0
-    cmovne edi,eax
+    cmp byte [kv_half],1
+    cmove edi,eax
+    mov eax,k_attn_gate_256_prefill_q8
+    cmp byte [kv_half],2
+    cmove edi,eax
     call launch_ex
     jmp .fa_wo
 
@@ -4992,6 +5005,8 @@ emit_one_layer:
     ; For batch=1..4: 4 * 16 * 32 * 1056 = 2.16 MiB <= sv (8 MiB at CHUNK=512).
     ARG64_AT 0x40,[sv]
 %ifdef SASS_SM120
+    cmp byte [kv_half],1
+    jne .fa_stripes
     cmp qword [gqa_shift],3
     jne .fa_stripes
     ; The eight heads of a KV group share their cache reads.
@@ -5015,7 +5030,12 @@ emit_one_layer:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],8
+    cmp byte [kv_half],2
+    je .fa_stripes_q8
     OP_EX k_attn_gate_256_stripes,[nhead],128,56,1024
+    jmp .fa_merge
+.fa_stripes_q8:
+    OP_EX k_attn_gate_256_stripes_q8,[nhead],128,64,1024
 .fa_merge:
     mov eax,[batch]
     mov [grid_y],eax
@@ -5045,8 +5065,8 @@ emit_one_layer:
     jne .fa_vec_std
     cmp qword [hdim],256
     jne .fa_vec_std
-    cmp byte [kv_half],0
-    je .fa_vec_std
+    cmp byte [kv_half],1
+    jne .fa_vec_std
     cmp byte [use_imma],0
     je .fa_vec_std
     ARG64_AT 0x40,[imma_q]
@@ -5100,13 +5120,17 @@ emit_one_layer:
     mov dword [grid_z],1
     mov edi,k_attn_gate_128
     mov eax,k_attn_gate_128_half
+    mov ecx,k_attn_gate_128_q8
     cmp qword [hdim],128
     je .fa_launch_attn
     mov edi,k_attn_gate_256
     mov eax,k_attn_gate_256_half
+    mov ecx,k_attn_gate_256_q8
 .fa_launch_attn:
-    cmp byte [kv_half],0
-    cmovne edi,eax
+    cmp byte [kv_half],1
+    cmove edi,eax
+    cmp byte [kv_half],2
+    cmove edi,ecx
     mov dword [k_block_x],128
     mov dword [k_regs],64
     mov dword [k_shmem],0x1400

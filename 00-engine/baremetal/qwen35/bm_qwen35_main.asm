@@ -45,6 +45,7 @@ extern k_shared_gu_q8_dp4a
 extern k_router_rank256,k_router_gemv2048
 extern k_gemv_q8_dp4a,k_norm_quant256
 extern k_qk_norm_rope_kv_half,k_attn_gate_128_half,k_attn_gate_256_half,k_attn_gate_256_prefill_half
+extern k_qk_norm_rope_kv_q8,k_attn_gate_128_q8,k_attn_gate_256_q8,k_attn_gate_256_stripes_q8,k_attn_gate_256_prefill_q8
 extern k_qk_norm_rope_kv,k_attn_gate_128,k_attn_gate_256
 extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
@@ -205,6 +206,9 @@ bm_qwen35_entry:
     call bm_extract_gguf_meta
 
     ; Auto-size max_seq (64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
+    ; Prefer FP16 KV when it fits 64K; when VRAM is tight (e.g. 35B MoE on 24 GB)
+    ; and Q8_0 KV (9/8 bytes/elem, 43.75% smaller) fits a larger power-of-2
+    ; context window (or saves headroom at the 2K floor), switch to Q8_0 KV.
     mov rax,[bm_env_ptr]
     mov rbx,[rax+ENV_VRAM_FREE]
     mov rcx,[data_bytes]
@@ -221,35 +225,73 @@ bm_qwen35_entry:
     mov rdx,1460*1024*1024              ; ~1.43 GiB IMMA Q8 planar views on 35B MoE
 .imma_est:
     add rcx,rdx
-    xor r8d,r8d                         ; r8 = free bytes available for FP16 KV
+    xor r8d,r8d                         ; r8 = free bytes available for KV
     cmp rbx,rcx
-    jbe .ctx_floor
+    jbe .ctx_floor_q8
     mov r8,rbx
     sub r8,rcx
-    ; bytes_per_token = (nlayer - nlinear + mtp_ready) * 2 (K+V) * kvwidth * 2 (FP16)
-    mov rax,[nlayer]
-    sub rax,[nlinear]
+    ; full_layers = nlayer - nlinear + mtp_ready
+    mov r9,[nlayer]
+    sub r9,[nlinear]
     movzx edx,byte [mtp_ready]
-    add rax,rdx
+    add r9,rdx
+    ; FP16 bytes_per_token = full_layers * 2 (K+V) * kvwidth * 2
+    mov rax,r9
     shl rax,2
-    imul rax,[kvwidth]                  ; rax = bytes_per_tok (20-22 KiB on 35B!)
+    imul rax,[kvwidth]                  ; rax = bytes_per_tok_fp16
     mov rcx,65536
-.ctx_try:
+.ctx_try_fp16:
     mov rdx,rax
     imul rdx,rcx
     cmp rdx,r8
-    jbe .ctx_pick
+    jbe .ctx_got_fp16
     shr rcx,1
     cmp rcx,2048
-    jae .ctx_try
-.ctx_floor:
+    jae .ctx_try_fp16
     mov ecx,2048
-.ctx_pick:
+.ctx_got_fp16:
+    mov r10,rcx                         ; r10 = best FP16 max_seq
+    cmp r10,65536
+    je .ctx_pick_fp16                   ; 64K already fits in FP16 -> keep exact FP16
+    ; Tight VRAM: check Q8_0 KV bytes_per_token = full_layers * 2 * ((kvwidth * 9) >> 3)
+    mov rax,[kvwidth]
+    shr rax,3
+    imul rax,rax,9
+    imul rax,r9
+    shl rax,1                           ; rax = bytes_per_tok_q8
+    mov rcx,65536
+.ctx_try_q8:
+    mov rdx,rax
+    imul rdx,rcx
+    cmp rdx,r8
+    jbe .ctx_got_q8
+    shr rcx,1
+    cmp rcx,2048
+    jae .ctx_try_q8
+    mov ecx,2048
+.ctx_got_q8:
+    cmp rcx,r10
+    ja .ctx_pick_q8                     ; Q8_0 strictly enlarges max_seq -> use Q8_0
+    jmp .ctx_pick_fp16
+.ctx_floor_q8:
+    mov ecx,2048
+.ctx_pick_q8:
+    mov byte [kv_half],2
     mov [max_seq],rcx
     mov rax,[kvwidth]
     imul rax,rcx
+    shr rax,3
+    imul rax,rax,9                      ; Q8_0 KV bytes per K or V buffer
+    mov [kv_bytes],rax
+    jmp .ctx_done
+.ctx_pick_fp16:
+    mov byte [kv_half],1
+    mov [max_seq],r10
+    mov rax,[kvwidth]
+    imul rax,r10
     shl rax,1                           ; FP16 KV bytes per K or V buffer
     mov [kv_bytes],rax
+.ctx_done:
 
     call tokenizer_init
     ; Optional non-fatal lookup of native <tool_response> / </tool_response> special IDs

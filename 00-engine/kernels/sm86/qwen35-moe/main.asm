@@ -33,6 +33,7 @@ extern k_shared_gu_q8_dp4a
 extern k_router_rank256,k_router_gemv2048
 extern k_gemv_q8_dp4a,k_norm_quant256
 extern k_qk_norm_rope_kv_half,k_attn_gate_128_half,k_attn_gate_256_half,k_attn_gate_256_prefill_half
+extern k_qk_norm_rope_kv_q8,k_attn_gate_128_q8,k_attn_gate_256_q8,k_attn_gate_256_stripes_q8,k_attn_gate_256_prefill_q8
 extern k_qk_norm_rope_kv,k_attn_gate_128,k_attn_gate_256
 extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
@@ -144,7 +145,7 @@ extern k_moe_down_q5k_q8_shared_2w_ef
 %endif
 section .rodata
 usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
-    db '  [--raw] [--no-think] [--tokens] [--max-seq N] [--kv-fp16 | --kv-fp32]',10
+    db '  [--raw] [--no-think] [--tokens] [--max-seq N] [--kv-fp16 | --kv-q8 | --kv-fp32]',10
     db '  [--prefill-chunk N] [--prefill-imma | --prefill-hmma] [--no-kq-gemm]',10
     db '  [--temp T] [--top-k K] [--top-p P] [--seed N] [--repeat-penalty R]',10
     db '  [--inspect | --upload | --tokenize | --detokenize | --dump-logits | --bench]',10,0
@@ -157,6 +158,7 @@ topp_opt: db '--top-p',0
 seed_opt: db '--seed',0
 repeat_opt: db '--repeat-penalty',0
 half_opt: db '--kv-fp16',0
+q8_opt: db '--kv-q8',0
 single_opt: db '--kv-fp32',0
 m_opt: db '-m',0
 model_opt: db '--model',0
@@ -228,6 +230,7 @@ _start:
     OPTION seed_opt,.seed
     OPTION repeat_opt,.penalty
     OPTION half_opt,.half
+    OPTION q8_opt,.q8
     OPTION single_opt,.single
     OPTION m_opt,.model
     OPTION model_opt,.model
@@ -292,6 +295,9 @@ _start:
     jmp .options
 .half:
     mov byte [kv_half],1
+    jmp .options
+.q8:
+    mov byte [kv_half],2
     jmp .options
 .single:
     mov byte [kv_half],0

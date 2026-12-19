@@ -4,9 +4,16 @@ kv_cover:
     cmp qword [kv_span],0
     je .done
     imul rdi,[kvwidth]
+    cmp byte [kv_half],2
+    je .q8_bytes
     shl rdi,2
     mov cl,[kv_half]
     shr rdi,cl
+    jmp .bytes_ok
+.q8_bytes:
+    shr rdi,3
+    imul rdi,rdi,9
+.bytes_ok:
     cmp rdi,[kv_backed]
     jbe .done
     push r12

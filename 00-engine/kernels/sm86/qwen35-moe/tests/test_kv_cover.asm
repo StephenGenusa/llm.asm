@@ -67,6 +67,31 @@ _start:
 .done:
     cmp qword [kv_backed],1048576
     jne failed
+
+    ; Q8_0 KV mode (kv_half == 2): 9/8 bytes/elem => kvwidth=1024 -> 1152 B/tok.
+    ; 910 * 1152 = 1,048,320 <= 1 MiB (1 stripe = 4 handles);
+    ; 911 * 1152 = 1,049,472 >  1 MiB (2 stripes = 8 handles).
+    call kv_release
+    mov byte [partial],0
+    mov byte [kv_half],2
+    mov qword [kv_backed],0
+    mov qword [size_sum],0
+    mov edi,910
+    call kv_cover
+    cmp qword [count],4
+    jne failed
+    cmp qword [kv_backed],1048576
+    jne failed
+    mov edi,911
+    call kv_cover
+    cmp qword [count],8
+    jne failed
+    cmp qword [kv_backed],2097152
+    jne failed
+    call kv_release
+    cmp qword [count],0
+    jne failed
+
     xor edi,edi
     jmp exit
 fail_gpu:
