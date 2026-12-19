@@ -14,6 +14,8 @@
 %define AGENT_RESP_CAP          16384   ; 16 KiB tool JSON response
 %define AGENT_CODE_CAP          16384   ; 16 KiB decoded code/html argument
 %define AGENT_FIND_CAP          4096    ; 4 KiB decoded find argument
+%define AGENT_TOOL_ARG_CAP      2048    ; 2 KiB tool_run(name, arg) argument
+%define AGENT_TOOL_OUT_CAP      4096    ; 4 KiB tool_run captured tool_out() buffer
 %define AGENT_MAX_KV_PAIRS      16
 %ifndef COMPACT_BUILD_CAP
 %define COMPACT_BUILD_CAP       12288
@@ -123,7 +125,7 @@ ag_store_arg:
     lea rdx,[k_aj_open]
     call http_slice_eq
     test eax,eax
-    jz .chk_code
+    jz .chk_api_only
     mov dword [ag_arg_open],1
     test r15d,r15d
     jz .done
@@ -136,6 +138,27 @@ ag_store_arg:
     jne .done
 .op_0:
     mov dword [ag_arg_open],0
+    jmp .done
+
+.chk_api_only:
+    mov rdi,r12
+    mov esi,r13d
+    lea rdx,[k_aj_api_only]
+    call http_slice_eq
+    test eax,eax
+    jz .chk_code
+    mov byte [ag_arg_api_only],0
+    test r15d,r15d
+    jz .done
+    mov al,[r14]
+    cmp al,'t'
+    je .ao_1
+    cmp al,'T'
+    je .ao_1
+    cmp al,'1'
+    jne .done
+.ao_1:
+    mov byte [ag_arg_api_only],1
     jmp .done
 
 .chk_code:
@@ -202,7 +225,7 @@ ag_store_arg:
     lea rdx,[k_aj_url]
     call http_slice_eq
     test eax,eax
-    jz .store_kv
+    jz .chk_arg
     mov ecx,r15d
     cmp ecx,1279
     jbe .url_l
@@ -211,6 +234,25 @@ ag_store_arg:
     lea rdi,[ag_arg_url]
     mov rsi,r14
     mov [ag_arg_url_len],ecx
+    rep movsb
+    mov byte [rdi],0
+    jmp .done
+
+.chk_arg:
+    mov rdi,r12
+    mov esi,r13d
+    lea rdx,[k_aj_arg]
+    call http_slice_eq
+    test eax,eax
+    jz .store_kv
+    mov ecx,r15d
+    cmp ecx,AGENT_TOOL_ARG_CAP - 1
+    jbe .arg_l
+    mov ecx,AGENT_TOOL_ARG_CAP - 1
+.arg_l:
+    lea rdi,[ag_arg_arg]
+    mov rsi,r14
+    mov [ag_arg_arg_len],ecx
     rep movsb
     mov byte [rdi],0
     jmp .done
@@ -361,9 +403,12 @@ agent_parse_tool_call:
     mov word [ag_arg_lang],'c'          ; default lang = "c"
     mov dword [ag_arg_lang_len],1
     mov dword [ag_arg_open],1           ; default open = true
+    mov byte [ag_arg_api_only],0        ; default api_only = false
     mov byte [ag_arg_code],0
     mov dword [ag_arg_code_len],0
     mov dword [ag_arg_url_len],0
+    mov byte [ag_arg_arg],0
+    mov dword [ag_arg_arg_len],0
     mov byte [ag_arg_find],0
     mov dword [ag_arg_find_len],0
     mov dword [ag_kv_cnt],0
@@ -689,6 +734,15 @@ ag_append_apps_array:
     lea rsi,[k_ar_true]
 .p_ac:
     call http_buf_puts
+    cmp dword [r13+AM_LANG],APP_LANG_C
+    jne .no_tool_flag
+    cmp dword [r13+AM_HAS_CODE],1
+    jne .no_tool_flag
+    cmp dword [r13+AM_TC_META+TC_META_PC_TOOL],0
+    jl .no_tool_flag
+    lea rsi,[k_ar_al_tool]
+    call http_buf_puts
+.no_tool_flag:
 %ifdef USB_MSC
     cmp byte [ag_list_saved],0          ; app_list, with the drive looked at: ,"saved":"yes"
     je .no_saved
@@ -734,14 +788,18 @@ ag_append_saved:
 ag_append_not_loaded:
     push rbx
     push r12
+    push r13
     xor ebx,ebx
+    xor r13d,r13d                       ; emitted count
 .lp:
     cmp ebx,[app_store_only_n]
     jae .done
     imul eax,ebx,APP_STORE_ONLY_SZ
     lea r12,[app_store_only]
     add r12,rax
-    test ebx,ebx
+    cmp byte [r12],APP_STORE_LIB        ; libraries are listed by lib_list()
+    je .nxt
+    test r13d,r13d
     jz .name
     cmp rdi,r14
     jae .done
@@ -765,13 +823,259 @@ ag_append_not_loaded:
     call http_buf_puts
     lea rsi,[k_ar_close_q]
     call http_buf_puts
+    inc r13d
+.nxt:
     inc ebx
     jmp .lp
 .done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Helper: saved .H library names not in RAM, as "name1","name2",...
+ag_append_libs_not_loaded:
+    push rbx
+    push r12
+    push r13
+    xor ebx,ebx
+    xor r13d,r13d
+.lp:
+    cmp ebx,[app_store_only_n]
+    jae .done
+    imul eax,ebx,APP_STORE_ONLY_SZ
+    lea r12,[app_store_only]
+    add r12,rax
+    cmp byte [r12],APP_STORE_LIB
+    jne .nxt
+    test r13d,r13d
+    jz .name
+    cmp rdi,r14
+    jae .done
+    mov byte [rdi],','
+    inc rdi
+.name:
+    lea rsi,[k_ar_quote]
+    call http_buf_puts
+    lea rsi,[r12+2]
+    movzx edx,byte [r12+1]
+    call json_escape_append
+    lea rsi,[k_ar_quote]
+    call http_buf_puts
+    inc r13d
+.nxt:
+    inc ebx
+    jmp .lp
+.done:
+    pop r13
     pop r12
     pop rbx
     ret
 %endif
+
+; Helper: libraries in RAM as {"name":"...","desc":"...","bytes":N[,"saved":"..."]},...
+ag_append_libs_array:
+    push rbx
+    push r12
+    push r13
+    xor ebx,ebx
+    xor r12d,r12d
+.lp:
+    cmp ebx,LIB_MAX_SLOTS
+    jae .done
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    mov r13,rax
+    pop rdi
+    cmp byte [r13+LM_NAME],0
+    je .nxt
+    test r12d,r12d
+    jz .no_comma
+    cmp rdi,r14
+    jae .done
+    mov byte [rdi],','
+    inc rdi
+.no_comma:
+    lea rsi,[k_ar_al_nm]
+    call http_buf_puts
+    lea rsi,[r13+LM_NAME]
+    call http_buf_json_puts
+    lea rsi,[k_ar_lib_desc]
+    call http_buf_puts
+    lea rsi,[r13+LM_DESC]
+    call http_buf_json_puts
+    lea rsi,[k_ar_lib_bytes]
+    call http_buf_puts
+    mov eax,[r13+LM_LEN]
+    call http_buf_u64
+%ifdef USB_MSC
+    cmp byte [ag_list_saved],0
+    je .no_saved
+    lea rax,[app_store_st_lib]
+    movzx eax,byte [rax+rbx]
+    call ag_append_saved
+.no_saved:
+%endif
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    inc r12d
+.nxt:
+    inc ebx
+    jmp .lp
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Helper: verify (compile + optional lib_selftest) and commit a library atomically.
+; rdi=name_ptr, esi=name_len, rdx=code_ptr, ecx=code_len
+; -> eax = slot (0..15), edx = selftest_ran (0|1), ecx = compiled_ops
+;    OR eax = -1, rsi = error_zstr (existing library untouched)
+ag_lib_verify_and_commit:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; name_ptr
+    mov r14,rdx                         ; code_ptr
+    mov r15d,ecx                        ; code_len
+
+    call lib_fs_canon_len
+    lea rsi,[k_lib_e_name]
+    test eax,eax
+    jz .fail
+    mov r13d,eax                        ; canon_len
+
+    lea rsi,[k_lib_e_empty]
+    test r15d,r15d
+    jz .fail
+    lea rsi,[k_lib_e_big]
+    cmp r15d,LIB_SRC_CAP - 1
+    ja .fail
+
+    ; If updating an existing slot, block self-include of its stale previous version;
+    ; if creating a new slot, verify a free slot exists before compiling.
+    mov rdi,r12
+    mov esi,r13d
+    call lib_fs_find
+    cmp eax,0
+    jl .chk_free
+    mov ecx,eax
+    and ecx,31
+    mov edx,1
+    shl edx,cl
+    mov [tc_inc_deny_mask],edx
+    jmp .do_compile
+.chk_free:
+    xor ebx,ebx
+.free_lp:
+    cmp ebx,LIB_MAX_SLOTS
+    jae .full
+    mov edi,ebx
+    call lib_meta_ptr
+    cmp byte [rax+LM_NAME],0
+    je .has_free
+    inc ebx
+    jmp .free_lp
+.full:
+    lea rsi,[k_lib_e_full]
+    jmp .fail
+.has_free:
+    mov dword [tc_inc_deny_mask],0
+
+.do_compile:
+    mov byte [app_last_err],0
+    mov rdi,r14
+    mov esi,r15d
+    lea rdx,[app_tmp_code]
+    lea rcx,[app_tmp_data]
+    lea r8,[app_tmp_meta]
+    lea r9,[app_last_err]
+    call tiny_c_compile
+    test eax,eax
+    jnz .comp_ok
+    lea rsi,[app_last_err]
+    jmp .fail
+
+.comp_ok:
+    xor ebp,ebp                         ; selftest_ran = 0
+    mov ecx,[app_tmp_meta+TC_META_PC_SELFTEST]
+    cmp ecx,0
+    jl .commit
+    mov ebp,1
+    lea rdi,[app_tmp_code]
+    lea rsi,[app_tmp_data]
+    lea rdx,[app_tmp_meta]
+    xor r8d,r8d
+    xor r9d,r9d
+    call tiny_c_exec
+    test edx,edx
+    jnz .st_fault
+    test rax,rax
+    jz .commit
+
+    ; Non-zero lib_selftest return
+    push rax
+    lea rdi,[app_last_err]
+    lea r14,[rdi+APP_ERR_CAP-2]
+    lea rsi,[k_ar_lib_st_ret0]
+    call http_buf_puts
+    pop rax
+    test rax,rax
+    jns .st_pos
+    cmp rdi,r14
+    jae .st_fin
+    mov byte [rdi],'-'
+    inc rdi
+    neg rax
+.st_pos:
+    call http_buf_u64
+.st_fin:
+    lea rsi,[k_ar_lib_st_end]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[app_last_err]
+    jmp .fail
+
+.st_fault:
+    lea rdi,[app_last_err]
+    lea r14,[rdi+APP_ERR_CAP-2]
+    lea rsi,[k_ar_lib_st_flt0]
+    call http_buf_puts
+    lea rsi,[tc_vm_err]
+    call http_buf_puts
+    lea rsi,[k_ar_lib_st_end]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[app_last_err]
+    jmp .fail
+
+.commit:
+    mov rdi,r12
+    mov esi,r13d
+    mov rdx,r14
+    mov ecx,r15d
+    call lib_fs_write
+    cmp eax,0
+    jl .fail
+    mov edx,ebp
+    mov ecx,[app_tmp_meta+TC_META_CODE_LEN]
+    jmp .out
+
+.fail:
+    mov eax,-1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
 
 ; Helper: the docs, as {"name":"a"},... and with "saved" where app_list looked at the
 ; drive (rdi = cursor, r14 = end -> rdi)
@@ -1007,6 +1311,16 @@ agent_exec_tool:
     test eax,eax
     jnz .t_app_run
 
+    ; 6b. tool_run(name, arg="")
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_tool_run]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_tool_run
+
     ; 7. read_web_ui
     push rdi
     lea rdi,[ag_tool_name]
@@ -1054,6 +1368,47 @@ agent_exec_tool:
     pop rdi
     test eax,eax
     jnz .t_doc_read
+    ; Library tools (os/lib_fs.inc)
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_list]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_list
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_read]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_read
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_write]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_write
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_patch]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_patch
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_delete]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_delete
     push rdi
     lea rdi,[ag_tool_name]
     mov esi,[ag_tool_name_len]
@@ -1063,6 +1418,30 @@ agent_exec_tool:
     test eax,eax
     jnz .t_app_delete
 %ifdef USB_MSC
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_save]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_save
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_load]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_load
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_lib_unload]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_lib_unload
     push rdi
     lea rdi,[ag_tool_name]
     mov esi,[ag_tool_name_len]
@@ -1272,6 +1651,9 @@ agent_exec_tool:
     lea rsi,[k_io_port]
     call http_buf_puts
     call ag_append_apps_array
+    lea rsi,[k_io_libs]
+    call http_buf_puts
+    call ag_append_libs_array
     lea rsi,[k_ar_al_end]
     call http_buf_puts
 
@@ -1698,6 +2080,424 @@ agent_exec_tool:
     pop rdi
     jmp .finish
 
+; --- Tool: lib_list() ---
+.t_lib_list:
+%ifdef USB_MSC
+    mov byte [ag_list_saved],0
+    cmp byte [fat_ok],0
+    je .ll_go
+    push rdi
+    call app_store_scan
+    pop rdi
+    test eax,eax
+    jnz .ll_go
+    mov byte [ag_list_saved],1
+.ll_go:
+%endif
+    lea rsi,[k_ar_lib_list0]
+    call http_buf_puts
+    call ag_append_libs_array
+%ifdef USB_MSC
+    cmp byte [ag_list_saved],0
+    je .ll_end
+    lea rsi,[k_ar_al_only]
+    call http_buf_puts
+    call ag_append_libs_not_loaded
+    mov byte [ag_list_saved],0
+.ll_end:
+%endif
+    lea rsi,[k_ar_al_end]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool: lib_read(name, api_only=false) ---
+.t_lib_read:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call lib_fs_find
+    pop rdi
+    lea r12,[k_ar_lib_none]
+    cmp eax,0
+    jl .doc_fail
+    mov ebx,eax
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    mov r12,rax
+    mov edi,ebx
+    call lib_src_ptr
+    mov r13,rax
+    pop rdi
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[r12+LM_NAME]
+    call http_buf_json_puts
+    lea rsi,[k_ar_lib_code]
+    call http_buf_puts
+    cmp byte [ag_arg_api_only],0
+    je .lr_full
+    push rdi
+    mov rdi,r13
+    mov esi,[r12+LM_LEN]
+    lea rdx,[http_resp_buf]
+    mov ecx,LIB_SRC_CAP
+    call lib_fs_extract_api
+    mov edx,eax
+    pop rdi
+    lea rsi,[http_resp_buf]
+    call ag_append_budgeted_text
+    jmp .lr_done
+.lr_full:
+    mov rsi,r13
+    mov edx,[r12+LM_LEN]
+    call ag_append_budgeted_text
+.lr_done:
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool: lib_write(name, code) ---
+.t_lib_write:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    lea rdx,[ag_arg_code]
+    mov ecx,[ag_arg_code_len]
+    call ag_lib_verify_and_commit
+    pop rdi
+.lw_after:
+    cmp eax,0
+    jge .lw_ok
+    mov r12,rsi
+    jmp .doc_fail
+.lw_ok:
+    mov ebx,eax                         ; slot
+    mov r13d,edx                        ; selftest_ran
+    mov r15d,ecx                        ; compiled_ops
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    mov r12,rax
+    pop rdi
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[r12+LM_NAME]
+    call http_buf_json_puts
+    lea rsi,[k_ar_dw_bytes]
+    call http_buf_puts
+    mov eax,[r12+LM_LEN]
+    call http_buf_u64
+    lea rsi,[k_ar_lib_ops]
+    call http_buf_puts
+    mov eax,r15d
+    call http_buf_u64
+    lea rsi,[k_ar_lib_st]
+    call http_buf_puts
+    lea rsi,[k_ar_false]
+    test r13d,r13d
+    jz .lw_st
+    lea rsi,[k_ar_true]
+.lw_st:
+    call http_buf_puts
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool: lib_patch(name, find, replace) ---
+.t_lib_patch:
+    push rdi
+    cmp dword [ag_arg_find_len],0
+    je .lp_bad_args
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call lib_fs_find
+    cmp eax,0
+    jl .lp_no_lib
+    mov ebx,eax
+    mov edi,ebx
+    call lib_meta_ptr
+    mov ebp,[rax+LM_LEN]
+    mov edi,ebx
+    call lib_src_ptr
+    mov r15,rax                         ; src_ptr
+
+    mov r10d,[ag_arg_find_len]
+    cmp r10d,ebp
+    ja .lp_find_nf
+    mov r9d,ebp
+    sub r9d,r10d
+    xor r8d,r8d
+.lp_scan:
+    cmp r8d,r9d
+    ja .lp_find_nf
+    lea rdi,[r15+r8]
+    lea rsi,[ag_arg_find]
+    mov ecx,r10d
+    repe cmpsb
+    je .lp_hit
+    inc r8d
+    jmp .lp_scan
+
+.lp_hit:
+    mov eax,ebp
+    sub eax,r10d
+    mov ecx,[ag_arg_code_len]
+    add rax,rcx
+    cmp rax,LIB_SRC_CAP - 1
+    ja .lp_too_big
+    push rax                            ; new_len
+    lea rdi,[http_resp_buf]
+    mov rsi,r15
+    mov ecx,r8d
+    rep movsb
+    lea rsi,[ag_arg_code]
+    mov ecx,[ag_arg_code_len]
+    rep movsb
+    lea rsi,[r15+r8]
+    add rsi,r10
+    mov ecx,ebp
+    sub ecx,r8d
+    sub ecx,r10d
+    rep movsb
+    mov byte [rdi],0
+    pop rcx                             ; ecx = new_len
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    lea rdx,[http_resp_buf]
+    call ag_lib_verify_and_commit
+    pop rdi
+    jmp .lw_after
+
+.lp_bad_args:
+    pop rdi
+    lea r12,[k_ar_lib_lp_args]
+    jmp .doc_fail
+.lp_no_lib:
+    pop rdi
+    lea r12,[k_ar_lib_none]
+    jmp .doc_fail
+.lp_find_nf:
+    pop rdi
+    lea r12,[k_ar_lib_lp_nf]
+    jmp .doc_fail
+.lp_too_big:
+    pop rdi
+    lea r12,[k_lib_e_big]
+    jmp .doc_fail
+
+; --- Tool: lib_delete(name) ---
+.t_lib_delete:
+    lea r12,[k_ar_lib_noname]
+    cmp dword [ag_arg_name_len],0
+    je .doc_fail
+    xor r13d,r13d                       ; file_removed = 0
+%ifdef USB_MSC
+    cmp byte [fat_ok],0
+    je .ld_ram
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    call app_store_delete_lib
+    pop rdi
+    mov r13d,edx
+    test eax,eax
+    jz .ld_ram
+    push rdi
+    call app_store_err_text
+    pop rdi
+    mov r12,rsi
+    jmp .doc_fail
+.ld_ram:
+%endif
+    xor ebx,ebx                         ; ram_removed = 0
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call lib_fs_find
+    pop rdi
+    cmp eax,0
+    jl .ld_chk
+    push rdi
+    mov edi,eax
+    call lib_fs_delete
+    pop rdi
+    mov ebx,1
+.ld_chk:
+    mov eax,ebx
+    or eax,r13d
+    lea r12,[k_ar_lib_none]
+    jz .doc_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_lib_del_ram]
+    call http_buf_puts
+    lea rsi,[k_ar_false]
+    test ebx,ebx
+    jz .ld_p_ram
+    lea rsi,[k_ar_true]
+.ld_p_ram:
+    call http_buf_puts
+    lea rsi,[k_ar_lib_del_file]
+    call http_buf_puts
+    lea rsi,[k_ar_false]
+    test r13d,r13d
+    jz .ld_p_file
+    lea rsi,[k_ar_true]
+.ld_p_file:
+    call http_buf_puts
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+%ifdef USB_MSC
+; --- Tool: lib_save(name) (no name = save all libs) ---
+.t_lib_save:
+    mov eax,FAT_E_NOTMOUNTED
+    cmp byte [fat_ok],0
+    je .as_fail
+    cmp dword [ag_arg_name_len],0
+    jne .ls_one
+    xor ebx,ebx
+    xor r12d,r12d                       ; saved
+    xor r13d,r13d                       ; failed
+.ls_all_lp:
+    cmp ebx,LIB_MAX_SLOTS
+    jae .ls_all_done
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    pop rdi
+    cmp byte [rax+LM_NAME],0
+    je .ls_all_nxt
+    push rdi
+    mov edi,ebx
+    call app_store_save_lib
+    pop rdi
+    test eax,eax
+    jz .ls_all_ok
+    inc r13d
+    jmp .ls_all_nxt
+.ls_all_ok:
+    inc r12d
+.ls_all_nxt:
+    inc ebx
+    jmp .ls_all_lp
+.ls_all_done:
+    lea rsi,[k_ar_sv_all]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ar_sv_not]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+    jmp .as_logged
+.ls_one:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call lib_fs_find
+    pop rdi
+    lea r12,[k_ar_lib_none]
+    cmp eax,0
+    jl .doc_fail
+    mov ebx,eax
+    push rdi
+    mov edi,ebx
+    call app_store_save_lib
+    pop rdi
+    test eax,eax
+    jnz .as_fail
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    mov r12,rax
+    pop rdi
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[r12+LM_NAME]
+    call http_buf_json_puts
+    lea rsi,[k_ar_sv_file]
+    call http_buf_puts
+    lea rsi,[app_store_fname]
+    call http_buf_json_puts
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    jmp .as_logged
+
+; --- Tool: lib_load(name) ---
+.t_lib_load:
+    mov eax,FAT_E_NOTMOUNTED
+    cmp byte [fat_ok],0
+    je .as_fail
+    lea r12,[k_ar_lib_noname]
+    cmp dword [ag_arg_name_len],0
+    je .doc_fail
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    call app_store_load_lib
+    pop rdi
+    test eax,eax
+    jnz .as_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    jmp .as_logged
+
+; --- Tool: lib_unload(name) ---
+.t_lib_unload:
+    mov eax,FAT_E_NOTMOUNTED
+    cmp byte [fat_ok],0
+    je .as_fail
+    lea r12,[k_ar_lib_noname]
+    cmp dword [ag_arg_name_len],0
+    je .doc_fail
+    push rdi
+    lea rsi,[ag_arg_name]
+    mov ecx,[ag_arg_name_len]
+    call app_store_unload_lib
+    pop rdi
+    test eax,eax
+    jnz .as_fail
+    lea rsi,[k_ar_rd_0]
+    call http_buf_puts
+    lea rsi,[ag_arg_name]
+    mov edx,[ag_arg_name_len]
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    jmp .as_logged
+%endif
+
 ; --- Tool 4: app_read ---
 .t_app_read:
     push rdi
@@ -2021,6 +2821,114 @@ agent_exec_tool:
     call http_buf_puts
     jmp .finish
 
+; --- Tool 6b: tool_run(name, arg="") ---
+; Headlessly runs int on_tool(char *arg) in the app's live sandbox without
+; touching wm_right_mode, wm_active_app, or AM_STATUS on transient faults.
+.t_tool_run:
+    push rdi
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call app_fs_find
+    pop rdi
+    cmp eax,0
+    jge .tr_found
+    lea rsi,[k_ar_not_found]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    lea rsi,[k_ar_not_found]
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+.tr_found:
+    mov ebx,eax                         ; slot_idx
+    push rdi
+    mov edi,ebx
+    call app_meta_ptr
+    mov r12,rax                         ; meta_ptr
+    pop rdi
+    lea r13,[k_ar_tr_notc]
+    cmp dword [r12+AM_LANG],APP_LANG_C
+    jne .tr_err_r13
+    cmp dword [r12+AM_STATUS],APP_ST_READY
+    jne .tr_err_r13
+    cmp dword [r12+AM_HAS_CODE],1
+    jne .tr_err_r13
+    lea r13,[k_ar_tr_noent]
+    cmp dword [r12+AM_TC_META+TC_META_PC_TOOL],0
+    jl .tr_err_r13
+
+    push rdi
+    mov edi,ebx
+    call app_code_ptr
+    mov r15,rax
+    mov edi,ebx
+    call app_data_ptr
+    mov rsi,rax                         ; data_buf
+    mov rdi,r15                         ; code_buf
+    lea rdx,[r12+AM_TC_META]            ; meta64
+    lea rcx,[ag_arg_arg]                ; arg_ptr
+    mov r8d,[ag_arg_arg_len]            ; arg_len
+    lea r9,[tc_tool_out_buf]            ; out_buf
+    mov r10d,AGENT_TOOL_OUT_CAP         ; out_cap
+    call tiny_c_exec_tool               ; -> rax=ret, rdx=fault, rcx=out_len
+    pop rdi
+    mov r12,rax                         ; ret_val
+    mov r13d,edx                        ; fault_code
+    mov r15d,ecx                        ; out_len
+    test r13d,r13d
+    jnz .tr_fault
+
+    lea rsi,[k_ar_tr_ok]
+    call http_buf_puts
+    mov rax,r12
+    test rax,rax
+    jns .tr_pos
+    cmp rdi,r14
+    jae .tr_after_ret
+    mov byte [rdi],'-'
+    inc rdi
+    neg rax
+.tr_pos:
+    call http_buf_u64
+.tr_after_ret:
+    lea rsi,[k_ar_tr_out]
+    call http_buf_puts
+    lea rsi,[tc_tool_out_buf]
+    mov edx,r15d
+    call ag_append_budgeted_text
+    push rdi
+    mov edi,1
+    xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+.tr_fault:
+    lea rsi,[k_ar_tr_flt0]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_ar_tr_flte]
+    call http_buf_puts
+    lea rsi,[tc_vm_err]
+    call http_buf_json_puts
+    lea rsi,[k_ar_tr_flto]
+    call http_buf_puts
+    lea rsi,[tc_tool_out_buf]
+    mov edx,r15d
+    call ag_append_budgeted_text
+    push rdi
+    xor edi,edi
+    lea rsi,[tc_vm_err]
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+.tr_err_r13:
+    mov r12,r13
+    jmp .doc_fail
+
 %ifdef USB_MSC
 ; --- Tool 9: app_save ---
 .t_app_save:
@@ -2042,6 +2950,10 @@ agent_exec_tool:
     lea rsi,[k_ar_sv_docs]
     call http_buf_puts
     mov eax,ebx
+    call http_buf_u64
+    lea rsi,[k_ar_sv_libs]
+    call http_buf_puts
+    mov eax,[app_store_nlibs]
     call http_buf_u64
     lea rsi,[k_ar_sv_not]
     call http_buf_puts
@@ -3643,6 +4555,81 @@ agent_run_tui_turn:
     sub r15,rax
     shl rax,2
     add rbx,rax
+    ; Post-prefix dynamic library catalog (after static system prompt so bm_prefix stays valid!)
+    test r14d,r14d
+    jz .emit_user
+    push rbx
+    push r15
+    lea rdi,[agent_tool_resp]
+    lea r14,[rdi+AGENT_RESP_CAP-64]
+    xor ebx,ebx
+    xor r15d,r15d
+.lib_cat_lp:
+    cmp ebx,LIB_MAX_SLOTS
+    jae .lib_cat_done
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    pop rdi
+    cmp byte [rax+LM_NAME],0
+    je .lib_cat_nxt
+    push rax
+    test r15d,r15d
+    jnz .lib_cat_sep
+    lea rsi,[k_ag_libs_pre]
+    call http_buf_puts
+    jmp .lib_cat_nm
+.lib_cat_sep:
+    lea rsi,[k_ag_libs_sep]
+    call http_buf_puts
+.lib_cat_nm:
+    pop rax
+    push rax
+    lea rsi,[rax+LM_NAME]
+    call http_buf_puts
+    pop rax
+    cmp byte [rax+LM_DESC],0
+    je .lib_cat_inc
+    push rax
+    lea rsi,[k_ag_libs_lp]
+    call http_buf_puts
+    pop rax
+    lea rsi,[rax+LM_DESC]
+    call http_buf_puts
+    lea rsi,[k_ag_libs_rp]
+    call http_buf_puts
+.lib_cat_inc:
+    inc r15d
+.lib_cat_nxt:
+    inc ebx
+    jmp .lib_cat_lp
+.lib_cat_done:
+    test r15d,r15d
+    jz .lib_cat_none
+    lea rsi,[k_ag_libs_end]
+    call http_buf_puts
+    mov rsi,r12
+    call http_buf_puts
+    mov byte [rdi],0
+    mov rcx,rdi
+    lea rdx,[agent_tool_resp]
+    sub rcx,rdx
+    pop r15
+    pop rbx
+    mov r14d,1                          ; restore tools_en = 1
+    mov rdi,[agent_fam_ptr]
+    mov esi,CHAT_ROLE_USER
+    mov r8,rbx
+    mov r9,r15
+    call chat_fam_emit_turn
+    sub r15,rax
+    shl rax,2
+    add rbx,rax
+    jmp .after_user
+.lib_cat_none:
+    pop r15
+    pop rbx
+    mov r14d,1
     jmp .emit_user
 
 .cont_kv:
@@ -3673,6 +4660,7 @@ agent_run_tui_turn:
     shl rax,2
     add rbx,rax
 
+.after_user:
     ; Open assistant turn
     mov rdi,[agent_fam_ptr]
     movzx esi,byte [agent_no_think]
@@ -5076,6 +6064,10 @@ os_main_run:
     lea rdi,[k_os_save_apps]
     call wm_chat_puts
     pop rdi
+    call wm_chat_print_u64
+    lea rdi,[k_os_save_docs]
+    call wm_chat_puts
+    mov edi,[app_store_nlibs]
     call wm_chat_print_u64
     lea rdi,[k_os_save_1]
     call wm_chat_puts

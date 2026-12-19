@@ -674,6 +674,7 @@ check_model:
 %include "os/chat_families.inc"
 %include "os/tiny_c.inc"
 %include "os/doc_fs.inc"
+%include "os/lib_fs.inc"
 %include "os/app_fs.inc"
 %ifdef USB_MSC
 %include "os/app_store.inc"

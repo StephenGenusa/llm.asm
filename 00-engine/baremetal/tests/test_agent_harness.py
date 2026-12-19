@@ -225,9 +225,141 @@ class AgentHarnessJsonTests(unittest.TestCase):
             self.assertIn(fn, out)
         self.assertIn("NEVER write full C code", out)
 
+    def test_parse_api_only_flag(self):
+        data = self.run_tool("parse_api_only")
+        self.assertEqual(data["t"], 1)
+        self.assertEqual(data["f"], 0)
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_lib_write_list_read_api_only_and_inspect_os(self):
+        data = self.run_tool("lib_write_ok")
+        self.assertTrue(data["w1"]["ok"])
+        self.assertEqual(data["w1"]["name"], "base")
+        self.assertTrue(data["w2"]["ok"])
+        self.assertEqual(data["w2"]["name"], "geo")
+        self.assertTrue(data["w2"]["selftest"])
+
+        libs = data["list"]["libs"]
+        self.assertEqual(len(libs), 2)
+        self.assertEqual(libs[0]["name"], "base")
+        self.assertEqual(libs[0]["desc"], 'base "math" \\ helpers')
+        self.assertEqual(libs[0]["saved"], "yes")
+        self.assertEqual(libs[1]["name"], "geo")
+        self.assertEqual(libs[1]["desc"], "geometry helpers")
+        self.assertEqual(data["list"]["not_loaded"], ["ext_h1"])
+
+        self.assertTrue(data["read"]["ok"])
+        self.assertIn("hidden_g", data["read"]["code"])
+        self.assertTrue(data["api"]["ok"])
+        self.assertIn("// @desc: geometry helpers", data["api"]["code"])
+        self.assertIn("#define GEO_TWO 2", data["api"]["code"])
+        self.assertIn("int geo_calc(int x)", data["api"]["code"])
+        self.assertNotIn("hidden_g", data["api"]["code"])
+
+        self.assertEqual(len(data["inspect"]["libs"]), 2)
+        self.assertEqual(data["inspect"]["libs"][1]["name"], "geo")
+
+    def test_lib_write_failures_are_atomic(self):
+        data = self.run_tool("lib_write_fail")
+        self.assertFalse(data["syn"]["ok"])
+        self.assertIn("Line 1:", data["syn"]["error"])
+        self.assertFalse(data["self"]["ok"])
+        self.assertIn("Self-include", data["self"]["error"])
+        self.assertFalse(data["ret"]["ok"])
+        self.assertIn("lib_selftest failed", data["ret"]["error"])
+        self.assertFalse(data["div0"]["ok"])
+        self.assertIn("lib_selftest failed", data["div0"]["error"])
+        self.assertTrue(data["kept"]["ok"])
+        self.assertIn("return 10;", data["kept"]["code"])
+
+    def test_lib_patch_and_atomic_rejection(self):
+        data = self.run_tool("lib_patch")
+        self.assertTrue(data["ok"]["ok"])
+        self.assertFalse(data["nf"]["ok"])
+        self.assertIn("not found", data["nf"]["error"].lower())
+        self.assertFalse(data["bad"]["ok"])
+        self.assertIn("lib_selftest failed", data["bad"]["error"])
+        self.assertTrue(data["kept"]["ok"])
+        self.assertIn("return 20;", data["kept"]["code"])
+
+    def test_lib_read_respects_budget(self):
+        data = self.run_tool("lib_read_budget")
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["shown_bytes"], 768)
+        self.assertEqual(data["total_bytes"], 4000)
+        self.assertEqual(len(data["code"]), 768)
+
+    def test_lib_usb_tools_and_app_save_libs_count(self):
+        data = self.run_tool("lib_usb")
+        self.assertFalse(data["ul_unsaved"]["ok"])
+        self.assertTrue(data["save"]["ok"])
+        self.assertEqual(data["save"]["file"], "/LLMASM/VEC3.H")
+        self.assertTrue(data["ul_ok"]["ok"])
+        self.assertTrue(data["load"]["ok"])
+        self.assertTrue(data["app_save"]["ok"])
+        self.assertEqual(data["app_save"]["libs"], 3)
+        self.assertTrue(data["del"]["ok"])
+        self.assertTrue(data["del"]["ram"])
+        self.assertTrue(data["del"]["file"])
+
+    def test_sys_prompt_documents_lib_tools(self):
+        out = subprocess.run(
+            [str(BIN), "sys_prompt"], stdout=subprocess.PIPE, check=True, timeout=5
+        ).stdout.decode("utf-8")
+        for token in (
+            "lib_list()", "lib_read(name, api_only=false)", "lib_write(name, code)",
+            "lib_patch(name, find, replace)", "lib_delete(name)",
+            "lib_save(name)", "lib_load(name)", "lib_unload(name)",
+            '#include "name.h"', "#include <os.h> is optional",
+        ):
+            self.assertIn(token, out)
+
+    def test_parse_arg_field(self):
+        data = self.run_tool("parse_arg")
+        self.assertEqual(data["norm"], 3)
+        self.assertEqual(data["empty"], 0)
+        self.assertEqual(data["clamp"], 2047)
+
+    def test_tool_run_e2e_with_library_stateful_globals_and_ui_untouched(self):
+        data = self.run_tool("tool_run_e2e")
+        self.assertTrue(data["lib"]["ok"])
+        self.assertTrue(data["app"]["ok"])
+        solver_entries = [a for a in data["list"]["apps"] if a["name"] == "solver"]
+        self.assertEqual(len(solver_entries), 1)
+        self.assertTrue(solver_entries[0].get("tool"))
+        self.assertEqual(data["run1"], {"ok": True, "ret": 0, "output": "42"})
+        self.assertEqual(data["run2"], {"ok": True, "ret": 1, "output": "42#2"})
+        # UI state untouched (still HUD mode=0, active_app=0)
+        self.assertEqual(data["wm_mode"], 0)
+        self.assertEqual(data["wm_app"], 0)
+
+    def test_tool_run_errors_and_fault_isolation(self):
+        data = self.run_tool("tool_run_errs")
+        self.assertFalse(data["plain"]["ok"])
+        self.assertIn("on_tool", data["plain"]["error"])
+        self.assertFalse(data["fault"]["ok"])
+        self.assertEqual(data["fault"]["fault"], 2)
+        self.assertIn("Division by zero", data["fault"]["error"])
+        self.assertEqual(data["fault"]["output"], 'bad"\\n\x01')
+        # Subsequent call still succeeds because AM_STATUS stayed READY!
+        self.assertEqual(data["recover"], {"ok": True, "ret": 0, "output": "alive"})
+        self.assertFalse(data["missing"]["ok"])
+
+    def test_tool_run_respects_budget_and_escapes_control_chars(self):
+        data = self.run_tool("tool_run_budget")
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["shown_bytes"], 768)
+        self.assertEqual(data["total_bytes"], 2008)
+        self.assertTrue(data["output"].startswith('q"\\s\n\r\t\x010123456789'))
+
+    def test_sys_prompt_documents_tool_run(self):
+        out = subprocess.run(
+            [str(BIN), "sys_prompt"], stdout=subprocess.PIPE, check=True, timeout=5
+        ).stdout.decode("utf-8")
+        self.assertIn('tool_run(name, arg="")', out)
+        self.assertIn("on_tool(char *arg)", out)
+        self.assertIn("tool_out(char *s)", out)
 
 
 if __name__ == "__main__":

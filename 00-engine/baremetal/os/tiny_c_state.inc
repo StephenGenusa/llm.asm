@@ -37,14 +37,22 @@ tc_pad0:        resd 1
 tc_ident:       resb 36
 tc_saved_id:    resb 36
 
+; Include stack state (TC_MAX_INC_DEPTH = 4)
+tc_inc_sp:      resd 1
+tc_inc_seen:    resd 1
+tc_inc_deny_mask: resd 1
+tc_inc_pad:     resd 1
+; Include stack frame (32 bytes): src_ptr(dq), src_cur(dq), src_end(dq), line(dd), pad(dd)
+tc_inc_stk:     resb 4 * 32
+
 ; Symbol tables (compiler scratch)
 ; #define entry (40 bytes): name[32], val(dq)
-tc_defs:        resb 64 * 40
+tc_defs:        resb 128 * 40
 ; Global/Local entry (48 bytes): name[32], off(dd), ty(dd), size(dd), dim2(dd)
 tc_globs:       resb 128 * 48
 tc_locs:        resb 64 * 48
 ; Function entry (56 bytes): name[32], pc(dd), nparams(dd), ret_ty(dd), patch_head(dd), first_line(dd), flags(dd)
-tc_funcs:       resb 64 * 56
+tc_funcs:       resb 128 * 56
 ; Loop/switch stack entry (24 bytes): is_sw(dd), brk_head(dd), cont_head(dd), cont_pc(dd), sw_off(dd), pad(dd)
 tc_loops:       resb 16 * 24
 ; Switch case table (128 entries * 16 bytes: val(dq), pc(dd), sw_depth(dd))
@@ -60,4 +68,7 @@ tc_vm_data_end: resd 1
 tc_vm_code_len: resd 1
 tc_vm_fault:    resd 1
 tc_vm_pad:      resd 1
+tc_tool_out_ptr: resq 1
+tc_tool_out_cap: resd 1
+tc_tool_out_len: resd 1
 tc_vm_err:      resb 128

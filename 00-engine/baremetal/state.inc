@@ -445,6 +445,7 @@ agent_http_tools:   resb 1
 os_cmd_unload:      resb 1                ; the chat command being run is /unload, not /delete
 agent_http_sampled: resb 1                ; this API request changed the sampler; restore after
 ag_tc_passthru:     resb 1                ; this API request's tool calls go back to the caller
+ag_arg_api_only:    resb 1                ; lib_read(name, api_only=true)
 wm_str_buf:         resb 128
 agent_fam_ptr:      resq 1
 agent_temp_milli:   resd 1                ; sampling temperature x1000 (/temp)
@@ -469,6 +470,7 @@ ag_arg_open:        resd 1
 ag_arg_code_len:    resd 1
 ag_arg_find_len:    resd 1
 ag_arg_url_len:     resd 1
+ag_arg_arg_len:     resd 1
 ag_kv_cnt:          resd 1
 web_ui_ram_len:     resd 1
 ag_tag_buf:         resb 32
@@ -499,16 +501,19 @@ web_ui_ram_buf:     resb 65536
 reserve_align 4096
 app_meta:           resb 16 * 256
 doc_meta:           resb 16 * 64            ; os/doc_fs.inc
+lib_meta:           resb 16 * 128           ; os/lib_fs.inc
 reserve_align 4096
 doc_pool:           resb 16 * 8192
 reserve_align 4096
-app_tmp_code:       resb 32768
+lib_src_pool:       resb 16 * 8192          ; os/lib_fs.inc
+reserve_align 4096
+app_tmp_code:       resb 65536
 reserve_align 4096
 app_tmp_data:       resb 32768
 reserve_align 4096
 app_src_pool:       resb 16 * 16384
 reserve_align 4096
-app_code_pool:      resb 16 * 32768
+app_code_pool:      resb 16 * 65536
 reserve_align 4096
 app_data_pool:      resb 16 * 32768
 reserve_align 4096
@@ -521,6 +526,9 @@ reserve_align 4096
 ag_arg_code:        resb 16384
 reserve_align 4096
 ag_arg_find:        resb 4096
+reserve_align 4096
+ag_arg_arg:         resb 2048
+tc_tool_out_buf:    resb 4096
 reserve_align 4096
 ag_tmp_val:         resb 16384
 reserve_align 64

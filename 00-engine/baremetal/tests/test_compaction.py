@@ -59,8 +59,10 @@ LIB.t_set_user_settings.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64]
 LIB.t_get_turns.restype = ctypes.c_uint64
 
 LIB.t_set_app.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+LIB.t_set_app_tool.argtypes = [ctypes.c_int, ctypes.c_int]
 LIB.t_set_active_app.argtypes = [ctypes.c_int]
 LIB.t_doc_write.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint]
+LIB.t_lib_write.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint]
 
 LIB.t_mock_set_reply.argtypes = [ctypes.c_char_p, ctypes.c_uint]
 LIB.t_mock_set_esc_at.argtypes = [ctypes.c_int]
@@ -186,6 +188,34 @@ class CompactionTests(unittest.TestCase):
         n = LIB.t_build_anchor(tiny, 20)
         self.assertLessEqual(n, 19)
         self.assertEqual(tiny.raw[n], 0)
+
+    def test_build_anchor_includes_libs_when_present(self):
+        LIB.t_lib_write(b"vec3.h", 6, b"// @desc: 3D vectors\nint v3() { return 3; }\n", 44)
+        LIB.t_lib_write(b"raw", 3, b"int r() { return 1; }\n", 22)
+        buf = ctypes.create_string_buffer(512)
+        n = LIB.t_build_anchor(buf, 512)
+        self.assertEqual(n, len(buf.value))
+        self.assertIn(b"Libs in RAM: vec3 (3D vectors), raw\n", buf.value)
+
+        # Stays bounded under tight buffer cap
+        tiny = ctypes.create_string_buffer(52)
+        n2 = LIB.t_build_anchor(tiny, 52)
+        self.assertLessEqual(n2, 51)
+        self.assertEqual(tiny.raw[n2], 0)
+
+    def test_build_anchor_tags_tool_apps(self):
+        LIB.t_set_app(0, b"sysmon", 1)
+        LIB.t_set_app_tool(0, 0)
+        LIB.t_set_app(1, b"calc", 1)
+        LIB.t_set_app_tool(1, 1)
+        LIB.t_set_active_app(0)
+        buf = ctypes.create_string_buffer(512)
+        n = LIB.t_build_anchor(buf, 512)
+        self.assertEqual(n, len(buf.value))
+        self.assertEqual(
+            buf.value,
+            b"Apps in RAM: sysmon, calc [tool] (active: sysmon)\nDocs in RAM: none\n",
+        )
 
     def test_build_req_and_checkpoint_structure(self):
         buf = ctypes.create_string_buffer(4096)

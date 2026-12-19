@@ -9,12 +9,27 @@ from pathlib import Path
 BIN = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("build/test_tiny_c")
 
 
-def run_c(code: str, keys: str = "", ticks: int = 0):
+def run_c(code: str, keys: str = "", ticks: int = 0, libs: dict = None, tool_args: list = None, tool_cap: int = None):
+    tmp_paths = []
+    cmd = [str(BIN)]
+    if libs:
+        for name, src in libs.items():
+            with tempfile.NamedTemporaryFile("w", suffix=".h", delete=False) as lfp:
+                lfp.write(src)
+                lpath = lfp.name
+            tmp_paths.append(lpath)
+            cmd.extend(["-L", name, lpath])
+    if tool_cap is not None:
+        cmd.extend(["-C", str(tool_cap)])
+    if tool_args:
+        for a in tool_args:
+            cmd.extend(["-T", a])
     with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as fp:
         fp.write(code)
         path = fp.name
+    tmp_paths.append(path)
     try:
-        cmd = [str(BIN), path]
+        cmd.append(path)
         if keys or ticks:
             cmd.append(keys)
         if ticks:
@@ -22,7 +37,16 @@ def run_c(code: str, keys: str = "", ticks: int = 0):
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         return p.returncode, p.stdout, p.stderr
     finally:
-        os.unlink(path)
+        for tp in tmp_paths:
+            if os.path.exists(tp):
+                os.unlink(tp)
+
+
+def selftest_ret(out: str) -> int:
+    for ln in out.splitlines():
+        if ln.startswith("SELFTEST_RET="):
+            return int(ln.split("=", 1)[1])
+    raise AssertionError(f"No SELFTEST_RET in output:\n{out}")
 
 
 def main_ret(out: str) -> int:
@@ -921,6 +945,192 @@ void on_draw() {
     print("PASS High-mileage draw & RTC built-ins (pixel, fill_circle, fill_tri, rtc_hms, rtc_ymd)")
 
 
+def test_includes_selftest_and_capacity():
+    # 1. #include "math_ext.h" resolves helper functions, #defines, and calls <os.h> built-ins directly
+    math_ext = r"""
+    // @desc: fixed-point math helpers
+    #define SCALE 256
+    int hypot256(int a, int b) {
+        return isqrt(a * a + b * b);
+    }
+    int rot_x(int x, int a) {
+        return (x * cos256(a)) / SCALE;
+    }
+    int fmt_pair(char *buf, int a, int b) {
+        return snprintf(buf, 32, "%d,%d", a, b);
+    }
+    """
+    code1 = r"""
+    #include <os.h>
+    #include "math_ext.h"
+    int main() {
+        char buf[32];
+        int h = hypot256(3, 4);        // 5
+        int rx = rot_x(100, 0);        // 100
+        int n = fmt_pair(buf, h, rx);  // "5,100" (len 5)
+        if (strcmp(buf, "5,100") != 0) return -1;
+        return h + rx + n + SCALE;     // 5 + 100 + 5 + 256 = 366
+    }
+    """
+    rc, out, err = run_c(code1, libs={"math_ext.h": math_ext})
+    assert rc == 0 and main_ret(out) == 366, f"include math_ext failed: rc={rc}\n{out}\n{err}"
+
+    # 2. Nested includes: app -> ui.h -> math_ext.h
+    ui_h = r"""
+    #include "math_ext.h"
+    int ui_dist(int x, int y) { return hypot256(x, y) + 1; }
+    """
+    code2 = r"""
+    #include "ui.h"
+    int main() { return ui_dist(6, 8); }
+    """
+    rc, out, err = run_c(code2, libs={"math_ext.h": math_ext, "ui.h": ui_h})
+    assert rc == 0 and main_ret(out) == 11, f"nested include failed: rc={rc}\n{out}\n{err}"
+
+    # 3. Standalone library compile + lib_selftest() that #includes another library
+    lib_with_st = r"""
+    #include "math_ext.h"
+    int sq_hypot(int a, int b) { int h = hypot256(a, b); return h * h; }
+    int lib_selftest() {
+        if (sq_hypot(3, 4) != 25) return 1;
+        if (rot_x(10, 0) != 10) return 2;
+        return 0;
+    }
+    """
+    rc, out, err = run_c(lib_with_st, libs={"math_ext.h": math_ext})
+    assert rc == 0 and selftest_ret(out) == 0, f"lib_selftest pass failed: rc={rc}\n{out}\n{err}"
+
+    # Failing lib_selftest (non-zero return)
+    rc, out, err = run_c("int lib_selftest() { return 7; }")
+    assert rc == 0 and selftest_ret(out) == 7, f"lib_selftest non-zero failed: rc={rc}\n{out}\n{err}"
+
+    # Faulting lib_selftest (div0 sandbox isolation)
+    rc, out, err = run_c("int lib_selftest() { int z = 0; return 10 / z; }")
+    assert rc == 3 and "VM_FAULT=2:" in out, f"lib_selftest div0 fault failed: rc={rc}\n{out}\n{err}"
+
+    # 4. Double include & circular include (a.h -> b.h -> a.h) succeed idempotently
+    a_h = '#include "b.h"\nint fa() { return 10; }\n'
+    b_h = '#include "a.h"\nint fb() { return 20; }\n'
+    code_circ = '#include "a.h"\n#include "a.h"\n#include "b.h"\nint main() { return fa() + fb(); }\n'
+    rc, out, err = run_c(code_circ, libs={"a.h": a_h, "b.h": b_h})
+    assert rc == 0 and main_ret(out) == 30, f"circular/double include failed: rc={rc}\n{out}\n{err}"
+
+    # 5. Missing include -> exact Line N error
+    code_miss = '#include <os.h>\n#include "nope.h"\nint main() { return 0; }\n'
+    rc, out, _ = run_c(code_miss)
+    assert rc == 2 and "Line 2: Unknown include 'nope.h'" in out, f"missing include diag wrong: rc={rc}\n{out}"
+
+    # 6. Depth > 4 nested chain -> Include depth exceeded
+    depth_libs = {
+        "l1.h": '#include "l2.h"\nint f1() { return f2() + 1; }\n',
+        "l2.h": '#include "l3.h"\nint f2() { return f3() + 1; }\n',
+        "l3.h": '#include "l4.h"\nint f3() { return f4() + 1; }\n',
+        "l4.h": '#include "l5.h"\nint f4() { return f5() + 1; }\n',
+        "l5.h": "int f5() { return 1; }\n",
+    }
+    rc, out, _ = run_c('#include "l1.h"\nint main() { return f1(); }\n', libs=depth_libs)
+    assert rc == 2 and "Include depth exceeded" in out, f"depth error wrong: rc={rc}\n{out}"
+
+    # Depth == 4 succeeds cleanly!
+    depth4_libs = dict(depth_libs)
+    depth4_libs["l4.h"] = "int f4() { return 1; }\n"
+    rc, out, err = run_c('#include "l1.h"\nint main() { return f1(); }\n', libs=depth4_libs)
+    assert rc == 0 and main_ret(out) == 4, f"depth 4 failed: rc={rc}\n{out}\n{err}"
+
+    # 7. Capacity bump: > 64 functions, > 64 #defines, and > 4096 bytecode ops compile & run!
+    defs = "\n".join(f"#define D{i} {i}" for i in range(80))
+    fns = "\n".join(f"int fn{i}(int x) {{ return x + D{i}; }}" for i in range(75))
+    body_stmts = "\n".join(f"    s += fn{i % 75}(1);" for i in range(600))
+    big_code = f"{defs}\n{fns}\nint main() {{\n    int s = 0;\n{body_stmts}\n    return s;\n}}\n"
+    rc, out, err = run_c(big_code)
+    assert rc == 0, f"capacity test failed: rc={rc}\n{out}\n{err}"
+    ops = int(out.splitlines()[0].split("ops=")[1])
+    assert ops > 4096, f"Expected > 4096 ops to exercise 64KiB buffer, got {ops}"
+    expected = sum((i % 75) + 1 for i in range(600))
+    assert main_ret(out) == expected, f"capacity result mismatch: got {main_ret(out)}, expected {expected}"
+    print(f"PASS Phase 1.2 (#include, nested/circular/missing/depth, lib_selftest, capacity ops={ops})")
+
+
+def test_on_tool_and_tool_out():
+    # 1. Basic on_tool(char *arg) + multiple tool_out calls + return value
+    code = r"""
+    #include <os.h>
+    int count = 0;
+    void on_init() { count = 10; }
+    int on_tool(char *arg) {
+        char buf[64];
+        count += 1;
+        int n1 = tool_out("ARG=");
+        int n2 = tool_out(arg);
+        snprintf(buf, 64, " CNT=%d", count);
+        int n3 = tool_out(buf);
+        return n1 + n2 + n3;
+    }
+    """
+    rc, out, err = run_c(code, tool_args=["hello", "world"])
+    assert rc == 0, f"on_tool failed: rc={rc}\n{out}\n{err}"
+    lines = [ln for ln in out.splitlines() if ln.startswith("TOOL_OK")]
+    assert len(lines) == 2, f"Expected 2 TOOL_OK lines:\n{out}"
+    assert lines[0] == "TOOL_OK ret=16 len=16 out=ARG=hello CNT=11", lines[0]
+    assert lines[1] == "TOOL_OK ret=16 len=16 out=ARG=world CNT=12", lines[1]
+
+    # 2. Truncation at small capture cap (cap=12 -> 11 chars + NUL)
+    rc, out, err = run_c(code, tool_args=["abcdefghij"], tool_cap=12)
+    assert rc == 0, f"on_tool trunc failed: rc={rc}\n{out}\n{err}"
+    assert "TOOL_OK ret=11 len=11 out=ARG=abcdefg" in out, out
+
+    # 3. Large globals boundary: globals filling TC_DATA_STATIC_MAX - 16 -> 32-byte arg fails with TC_FAULT_OOB without corrupting globals
+    big_glob = r"""
+    char pad[24540];
+    int canary = 0x123456;
+    int on_tool(char *arg) {
+        char b[32];
+        snprintf(b, 32, "%d", canary);
+        tool_out(b);
+        return 0;
+    }
+    """
+    rc, out, err = run_c(big_glob, tool_args=["X" * 32, "ok"])
+    assert rc == 0, f"big_glob test failed: rc={rc}\n{out}\n{err}"
+    assert "TOOL_FAULT=3 err=Tool arg does not fit" in out, out
+    # Second call with short arg still sees untouched canary!
+    assert "TOOL_OK ret=0 len=7 out=1193046" in out, out
+
+    # 4. Calling tool_out from main() when capture is inactive is a safe no-op returning 0
+    rc, out, err = run_c('int main() { return tool_out("ignored"); }')
+    assert rc == 0 and main_ret(out) == 0, f"inactive tool_out failed: rc={rc}\n{out}\n{err}"
+
+    # 5. Sandbox safety: tool_out(0) -> VM_FAULT=3 (OOB)
+    rc, out, _ = run_c("int main() { return tool_out(0); }")
+    assert rc == 3 and "VM_FAULT=3:" in out, f"tool_out(0) OOB failed: rc={rc}\n{out}"
+
+    # 6. Sandbox safety: bulk tool_out step budget -> VM_FAULT=1
+    bulk_to = (
+        "char big[10000]; int on_tool(char *arg) { int i; memset(big, 65, 9999); big[9999] = 0; "
+        "for (i = 0; i < 60; i++) tool_out(big); return 0; }"
+    )
+    rc, out, _ = run_c(bulk_to, tool_args=[""])
+    assert rc == 0 and "TOOL_FAULT=1 " in out, f"bulk tool_out step budget failed: rc={rc}\n{out}"
+
+    # 7. Faulting on_tool preserves partial output and cleans up tc_tool_out_ptr
+    flt_to = r"""
+    int on_tool(char *arg) {
+        tool_out("PARTIAL:");
+        int z = 0;
+        return 1 / z;
+    }
+    """
+    rc, out, _ = run_c(flt_to, tool_args=["x"])
+    assert rc == 0 and "TOOL_FAULT=2 " in out and "len=8 out=PARTIAL:" in out, out
+
+    # 8. Compile-time arity checks for tool_out() and tool_out(a, b)
+    for bad in ('int main() { tool_out(); return 0; }', 'int main() { tool_out("a", "b"); return 0; }'):
+        rc, out, _ = run_c(bad)
+        assert rc == 2 and "COMPILE_ERR:" in out, f"Expected arity err for {bad}: {out}"
+
+    print("PASS Phase 2.1 (on_tool, tool_out, stateful globals, arg OOB guard, truncation, sandbox safety)")
+
+
 if __name__ == "__main__":
     test_arithmetic_and_precedence()
     test_constant_operator_precedence()
@@ -939,4 +1149,6 @@ if __name__ == "__main__":
     test_high_mileage_math_and_color()
     test_high_mileage_strings_and_snprintf()
     test_high_mileage_draw_and_rtc()
+    test_includes_selftest_and_capacity()
+    test_on_tool_and_tool_out()
     print("ALL TINY_C TESTS PASS")

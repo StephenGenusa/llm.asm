@@ -27,6 +27,8 @@ global _start
 %define APP_STORE_CAP       16512
 %define APP_STORE_PAGE      64
 %define APP_E_COMPILE       22
+%define APP_E_UNSAVED       23
+%define APP_STORE_LIB       5
 %define CHAT_ENT_SZ         128
 %define CHAT_LIST_MAX       24
 %define CHAT_CHK_CAP        12416
@@ -91,7 +93,6 @@ global _start
 %define HSTAT_TPS10         16
 %define HSTAT_FINISH        24
 %define WEB_UI_RAM_CAP      65536
-%define TC_META_CODE_LEN    0
 
 %include "build/app_fs_defs.inc"
 %include "net/tcp_layout.inc"
@@ -101,8 +102,14 @@ section .text
 %include "hal/llm_ops.inc"
 %include "os/theme.inc"
 %include "os/chat_families.inc"
+%include "os/tiny_c.inc"
 %include "os/doc_fs.inc"
+%include "os/lib_fs.inc"
 %include "os/agent_harness.inc"
+
+tc_os_call:
+    xor eax,eax
+    ret
 
 ; Minimal helpers normally in http_openai.inc / tiny_c.inc
 http_slice_eq:
@@ -139,10 +146,6 @@ http_slice_eq:
     ret
 
 http_istarts:
-    xor eax,eax
-    ret
-
-tc_streq:
     xor eax,eax
     ret
 
@@ -190,30 +193,62 @@ app_src_ptr:
     lea rax,[large_text_buf]
     ret
 
+app_code_ptr:
+    mov eax,edi
+    shl rax,16
+    lea rcx,[app_code_pool]
+    add rax,rcx
+    ret
+
+app_data_ptr:
+    mov eax,edi
+    shl rax,15
+    lea rcx,[app_data_pool]
+    add rax,rcx
+    ret
+
 app_fs_find:
-    ; Return slot 0 if ag_arg_name matches app_meta[0]
-    lea rcx,[app_meta]
-    xor eax,eax
-.lp:
-    cmp eax,esi
-    jae .end
-    mov dl,[rdi+rax]
-    cmp dl,[rcx+rax]
-    jne .no
-    inc eax
-    jmp .lp
-.end:
-    cmp byte [rcx+rax],0
-    jne .no
-    xor eax,eax
+    ; Scan all 16 app_meta slots
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13d,esi
+    xor ebx,ebx
+.slp:
+    cmp ebx,APP_MAX_SLOTS
+    jae .no
+    mov edi,ebx
+    call app_meta_ptr
+    cmp dword [rax+AM_LANG],APP_LANG_NONE
+    je .nxt
+    mov rdi,r12
+    mov esi,r13d
+    mov rdx,rax
+    call http_slice_eq
+    test eax,eax
+    jnz .hit
+.nxt:
+    inc ebx
+    jmp .slp
+.hit:
+    mov eax,ebx
+    pop r13
+    pop r12
+    pop rbx
     ret
 .no:
     mov eax,-1
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 app_fs_write:
-    ; Copy name (rdi, esi) into app_meta[0], save code (rdx, ecx) into written_code_buf,
-    ; set lang=r8d, status=READY, code_len=42
+    ; When use_real_c_app != 0, allocate/find slot and compile via real tiny_c_compile!
+    ; Otherwise preserve the legacy slot-0 mock behavior for existing M5/app_patch tests.
+    cmp dword [use_real_c_app],0
+    jne .real_c
     push rbx
     push r12
     push r13
@@ -256,10 +291,89 @@ app_fs_write:
 .wc_done:
     mov [rbx+AM_LANG],r8d
     mov dword [rbx+AM_STATUS],APP_ST_READY
+    mov dword [rbx+AM_HAS_CODE],0
     mov dword [rbx+AM_TC_META+TC_META_CODE_LEN],42
     xor eax,eax
     pop r13
     pop r12
+    pop rbx
+    ret
+
+.real_c:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; name
+    mov r13d,esi                        ; name_len
+    mov r14,rdx                         ; code
+    mov r15d,ecx                        ; code_len
+    call app_fs_find
+    cmp eax,0
+    jge .rc_slot
+    xor ebx,ebx
+.rc_free:
+    cmp ebx,APP_MAX_SLOTS
+    jae .rc_fail
+    mov edi,ebx
+    call app_meta_ptr
+    cmp dword [rax+AM_LANG],APP_LANG_NONE
+    je .rc_got
+    inc ebx
+    jmp .rc_free
+.rc_got:
+    mov eax,ebx
+.rc_slot:
+    mov ebx,eax
+    mov rdi,r14
+    mov esi,r15d
+    lea rdx,[app_tmp_code]
+    lea rcx,[app_tmp_data]
+    lea r8,[app_tmp_meta]
+    lea r9,[app_last_err]
+    call tiny_c_compile
+    test eax,eax
+    jz .rc_fail
+    mov edi,ebx
+    call app_meta_ptr
+    mov rbp,rax
+    mov rdi,rbp
+    mov rsi,r12
+    mov ecx,r13d
+    rep movsb
+    mov byte [rdi],0
+    mov dword [rbp+AM_LANG],APP_LANG_C
+    mov dword [rbp+AM_STATUS],APP_ST_READY
+    mov dword [rbp+AM_HAS_CODE],1
+    mov [rbp+AM_SRC_LEN],r15d
+    mov edi,ebx
+    call app_code_ptr
+    mov rdi,rax
+    lea rsi,[app_tmp_code]
+    mov ecx,[app_tmp_meta+TC_META_CODE_LEN]
+    rep movsq
+    mov edi,ebx
+    call app_data_ptr
+    mov rdi,rax
+    lea rsi,[app_tmp_data]
+    mov ecx,APP_DATA_CAP / 8
+    rep movsq
+    lea rdi,[rbp+AM_TC_META]
+    lea rsi,[app_tmp_meta]
+    mov ecx,8
+    rep movsq
+    mov eax,ebx
+    jmp .rc_out
+.rc_fail:
+    mov eax,-1
+.rc_out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
     pop rbx
     ret
 
@@ -274,19 +388,94 @@ app_fs_init:
 
 ; Stubs for UI / OS / net / compaction / app_store / chat_store hooks
 app_store_err_text:
+    lea rsi,[k_stub_unsaved]
+    cmp eax,APP_E_UNSAVED
+    je .ret
     lea rsi,[k_stub_err]
+.ret:
     ret
 app_store_load:
 app_store_load_doc:
 app_store_rename:
 app_store_save:
-app_store_save_all:
 app_store_save_doc:
-app_store_scan:
 app_store_unload:
     xor eax,eax
     xor edx,edx
     xor ecx,ecx
+    ret
+
+app_store_save_all:
+    mov eax,1                           ; 1 app saved
+    mov ecx,2                           ; 2 docs saved
+    mov dword [app_store_nlibs],3       ; 3 libs saved
+    xor edx,edx
+    ret
+
+app_store_scan:
+    ; Set app_store_st_lib[0] = SAVED when mock_lib_saved != 0, and optionally add 1 not_loaded lib
+    lea rdi,[app_store_st_app]
+    xor eax,eax
+    mov ecx,16+16+16+4
+    rep stosb
+    mov al,[mock_lib_saved]
+    mov [app_store_st_lib],al
+    cmp byte [mock_lib_not_loaded],0
+    je .sc_done
+    mov dword [app_store_only_n],1
+    mov byte [app_store_only+0],APP_STORE_LIB
+    mov byte [app_store_only+1],6
+    mov dword [app_store_only+2],'ext_'
+    mov word [app_store_only+6],'h1'
+.sc_done:
+    xor eax,eax
+    ret
+
+app_store_save_lib:
+    lea rdi,[app_store_fname]
+    lea rsi,[k_mock_lib_file]
+    call copy_zstr
+    mov byte [mock_lib_saved],APP_ST_SAVED
+    xor eax,eax
+    ret
+
+app_store_load_lib:
+    ; Restore mock library into lib_fs
+    lea rdi,[k_ml_name]
+    mov esi,4
+    lea rdx,[k_ml_code]
+    mov ecx,K_ML_CODE_LEN
+    call lib_fs_write
+    xor eax,eax
+    ret
+
+app_store_unload_lib:
+    cmp byte [mock_lib_saved],APP_ST_SAVED
+    jne .ul_unsaved
+    mov rdi,rsi
+    mov esi,ecx
+    call lib_fs_find
+    cmp eax,0
+    jl .ul_nf
+    mov edi,eax
+    call lib_fs_delete
+    xor eax,eax
+    ret
+.ul_nf:
+    mov eax,FAT_E_NOTFOUND
+    ret
+.ul_unsaved:
+    mov eax,APP_E_UNSAVED
+    ret
+
+app_store_delete_lib:
+    xor eax,eax
+    movzx edx,byte [mock_lib_saved]
+    test edx,edx
+    jz .dl_done
+    mov byte [mock_lib_saved],0
+    mov edx,1
+.dl_done:
     ret
 
 ; Mock chat_store backend for testing agent_harness tool JSON serialization
@@ -684,6 +873,66 @@ _start:
     call cstr_eq
     test eax,eax
     jnz run_app_patch_big
+
+    mov rdi,r12
+    lea rsi,[k_cmd_parse_api_only]
+    call cstr_eq
+    test eax,eax
+    jnz run_parse_api_only
+
+    mov rdi,r12
+    lea rsi,[k_cmd_lib_write_ok]
+    call cstr_eq
+    test eax,eax
+    jnz run_lib_write_ok
+
+    mov rdi,r12
+    lea rsi,[k_cmd_lib_write_fail]
+    call cstr_eq
+    test eax,eax
+    jnz run_lib_write_fail
+
+    mov rdi,r12
+    lea rsi,[k_cmd_lib_patch]
+    call cstr_eq
+    test eax,eax
+    jnz run_lib_patch
+
+    mov rdi,r12
+    lea rsi,[k_cmd_lib_read_budget]
+    call cstr_eq
+    test eax,eax
+    jnz run_lib_read_budget
+
+    mov rdi,r12
+    lea rsi,[k_cmd_lib_usb]
+    call cstr_eq
+    test eax,eax
+    jnz run_lib_usb
+
+    mov rdi,r12
+    lea rsi,[k_cmd_parse_arg]
+    call cstr_eq
+    test eax,eax
+    jnz run_parse_arg
+
+    mov rdi,r12
+    lea rsi,[k_cmd_tool_run_e2e]
+    call cstr_eq
+    test eax,eax
+    jnz run_tool_run_e2e
+
+    mov rdi,r12
+    lea rsi,[k_cmd_tool_run_errs]
+    call cstr_eq
+    test eax,eax
+    jnz run_tool_run_errs
+
+    mov rdi,r12
+    lea rsi,[k_cmd_tool_run_budget]
+    call cstr_eq
+    test eax,eax
+    jnz run_tool_run_budget
 
     jmp fail
 
@@ -1520,6 +1769,638 @@ run_app_patch_big:
     mov eax,60
     syscall
 
+; ---- Phase 1.4 Library Agent Tool Harness Drivers ----
+; Helper: print zstr in rdi to stdout
+out_zstr:
+    push rdi
+    call ag_zlen
+    mov rdx,rax
+    pop rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    ret
+
+; Helper: run agent_exec_tool and print agent_tool_resp to stdout
+exec_and_print:
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    ret
+
+run_parse_api_only:
+    mov byte [ag_arg_api_only],0
+    lea rdi,[k_s_api_only]
+    mov esi,8
+    lea rdx,[k_s_true]
+    mov ecx,4
+    call ag_store_arg
+    movzx r12d,byte [ag_arg_api_only]
+    lea rdi,[k_s_api_only]
+    mov esi,8
+    lea rdx,[k_s_false]
+    mov ecx,5
+    call ag_store_arg
+    movzx r13d,byte [ag_arg_api_only]
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+256]
+    lea rsi,[k_po_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_po_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_lib_write_ok:
+    call lib_fs_init
+    mov byte [fat_ok],1
+    mov byte [mock_lib_saved],APP_ST_SAVED
+    mov byte [mock_lib_not_loaded],1
+    lea rdi,[k_lw_j0]
+    call out_zstr
+    ; 1. lib_write("base.h", k_lib_base_src)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_write]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_base_h]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_base_src]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lw_j1]
+    call out_zstr
+    ; 2. lib_write("geo", k_lib_geo_src) (includes base.h + passes lib_selftest)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_write]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_geo]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_geo_src]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lw_j2]
+    call out_zstr
+    ; 3. lib_list()
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_list]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    mov dword [ag_arg_name_len],0
+    call exec_and_print
+
+    lea rdi,[k_lw_j3]
+    call out_zstr
+    ; 4. lib_read("geo.h", api_only=false)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_geo_h]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    mov byte [ag_arg_api_only],0
+    call exec_and_print
+
+    lea rdi,[k_lw_j4]
+    call out_zstr
+    ; 5. lib_read("geo", api_only=true)
+    mov byte [ag_arg_api_only],1
+    call exec_and_print
+
+    lea rdi,[k_lw_j5]
+    call out_zstr
+    ; 6. inspect_os()
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_inspect]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_poll_j1]
+    call out_zstr
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_lib_write_fail:
+    call lib_fs_init
+    ; Seed working library "good"
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_write]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_good]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_good_src]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call agent_exec_tool
+
+    lea rdi,[k_lf_j0]
+    call out_zstr
+    ; 1. Syntax error
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_bad_syn]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lf_j1]
+    call out_zstr
+    ; 2. Self-include of stale version
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_bad_self]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lf_j2]
+    call out_zstr
+    ; 3. Non-zero lib_selftest
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_bad_ret]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lf_j3]
+    call out_zstr
+    ; 4. Div0 fault inside lib_selftest
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_bad_div0]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lf_j4]
+    call out_zstr
+    ; 5. Verify previous working "good" library is completely untouched!
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    mov byte [ag_arg_api_only],0
+    call exec_and_print
+
+    lea rdi,[k_poll_j1]
+    call out_zstr
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_lib_patch:
+    call lib_fs_init
+    ; Seed library "good"
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_write]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_good]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_good_src]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call agent_exec_tool
+
+    lea rdi,[k_lp_j0]
+    call out_zstr
+    ; 1. Valid patch: return 10; -> return 20; (selftest checks good_val() >= 10)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_patch]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_find]
+    lea rsi,[k_lp_find_ok]
+    call copy_zstr
+    mov [ag_arg_find_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lp_rep_ok]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lp_j1]
+    call out_zstr
+    ; 2. Missing find
+    lea rdi,[ag_arg_find]
+    lea rsi,[k_patch_missing]
+    call copy_zstr
+    mov [ag_arg_find_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lp_j2]
+    call out_zstr
+    ; 3. Patch that breaks lib_selftest (return 20; -> return 1;)
+    lea rdi,[ag_arg_find]
+    lea rsi,[k_lp_rep_ok]
+    call copy_zstr
+    mov [ag_arg_find_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lp_rep_bad]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lp_j3]
+    call out_zstr
+    ; 4. Confirm "good" still has return 20;
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    mov byte [ag_arg_api_only],0
+    call exec_and_print
+
+    lea rdi,[k_poll_j1]
+    call out_zstr
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_lib_read_budget:
+    call lib_fs_init
+    call fill_large_4000
+    lea rdi,[k_s_good]
+    mov esi,4
+    lea rdx,[large_text_buf]
+    mov ecx,4000
+    call lib_fs_write
+    mov qword [q35_hud_metrics+HM_CTX_MAX],2048
+    mov qword [q35_hud_metrics+HM_CTX_POS],1024
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_good]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    mov byte [ag_arg_api_only],0
+    call exec_and_print
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_lib_usb:
+    call lib_fs_init
+    mov byte [fat_ok],1
+    mov byte [mock_lib_saved],0
+    lea rdi,[k_ml_name]
+    mov esi,4
+    lea rdx,[k_ml_code]
+    mov ecx,K_ML_CODE_LEN
+    call lib_fs_write
+
+    lea rdi,[k_lu_j0]
+    call out_zstr
+    ; 1. Unload while unsaved -> refused!
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_unload]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_ml_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lu_j1]
+    call out_zstr
+    ; 2. lib_save("vec3") -> ok + /LLMASM/VEC3.H
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_save]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lu_j2]
+    call out_zstr
+    ; 3. lib_unload("vec3") now succeeds!
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_unload]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lu_j3]
+    call out_zstr
+    ; 4. lib_load("vec3") restores it!
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_load]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_lu_j4]
+    call out_zstr
+    ; 5. app_save() with no name reports "libs":3
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_app_save]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    mov dword [ag_arg_name_len],0
+    call exec_and_print
+
+    lea rdi,[k_lu_j5]
+    call out_zstr
+    ; 6. lib_delete("vec3") removes from RAM and USB
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_delete]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_ml_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_poll_j1]
+    call out_zstr
+    xor edi,edi
+    mov eax,60
+    syscall
+
+; ---- Phase 2.2 tool_run() Harness Drivers ----
+run_parse_arg:
+    ; 1. Normal arg "6*7"
+    lea rdi,[k_s_arg]
+    mov esi,3
+    lea rdx,[k_s_6x7]
+    mov ecx,3
+    call ag_store_arg
+    mov r12d,[ag_arg_arg_len]
+    ; 2. Empty arg ""
+    lea rdi,[k_s_arg]
+    mov esi,3
+    lea rdx,[k_s_6x7]
+    xor ecx,ecx
+    call ag_store_arg
+    mov r13d,[ag_arg_arg_len]
+    ; 3. Oversized 3000-byte arg -> clamped to 2047
+    call fill_large_4000
+    lea rdi,[k_s_arg]
+    mov esi,3
+    lea rdx,[large_text_buf]
+    mov ecx,3000
+    call ag_store_arg
+    mov r15d,[ag_arg_arg_len]
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+256]
+    lea rsi,[k_pa_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_pa_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_pa_j2]
+    call http_buf_puts
+    mov eax,r15d
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_tool_run_e2e:
+    call lib_fs_init
+    mov dword [use_real_c_app],1
+    mov byte [wm_right_mode],WM_MODE_HUD
+    mov dword [wm_active_app],0
+    lea rdi,[k_tr_j0]
+    call out_zstr
+    ; 1. lib_write("mathx", ...)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_lib_write]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_mathx]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_lib_mathx_src]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call exec_and_print
+
+    lea rdi,[k_tr_j1]
+    call out_zstr
+    ; 2. app_write("solver", ...)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_app_write]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_solver]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_app_solver_src]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    lea rdi,[ag_arg_lang]
+    lea rsi,[k_lang_c]
+    call copy_zstr
+    mov [ag_arg_lang_len],eax
+    mov dword [ag_arg_open],0
+    call exec_and_print
+
+    lea rdi,[k_tr_j2]
+    call out_zstr
+    ; 3. app_list()
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_app_list]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_tr_j3]
+    call out_zstr
+    ; 4. tool_run("solver", "6*7") #1
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_tool_run]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_solver]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_arg]
+    lea rsi,[k_s_6x7]
+    call copy_zstr
+    mov [ag_arg_arg_len],eax
+    call exec_and_print
+
+    lea rdi,[k_tr_j4]
+    call out_zstr
+    ; 5. tool_run("solver", "6*7") #2 (verifies persistent globals!)
+    call exec_and_print
+
+    ; 6. Emit wm_right_mode and wm_active_app to confirm UI untouched
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+256]
+    lea rsi,[k_tr_j5]
+    call http_buf_puts
+    movzx eax,byte [wm_right_mode]
+    call http_buf_u64
+    lea rsi,[k_tr_j6]
+    call http_buf_puts
+    mov eax,[wm_active_app]
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_tool_run_errs:
+    call lib_fs_init
+    mov dword [use_real_c_app],1
+    ; Compile plain app without on_tool ("plain") and faulting app ("faulty")
+    lea rdi,[k_s_plain]
+    mov esi,5
+    lea rdx,[k_app_plain_src]
+    mov ecx,K_APP_PLAIN_LEN
+    mov r8d,APP_LANG_C
+    xor r9d,r9d
+    call app_fs_write
+
+    lea rdi,[k_s_faulty]
+    mov esi,6
+    lea rdx,[k_app_faulty_src]
+    mov ecx,K_APP_FAULTY_LEN
+    mov r8d,APP_LANG_C
+    xor r9d,r9d
+    call app_fs_write
+    mov ebx,eax                         ; faulty slot
+
+    lea rdi,[k_te_j0]
+    call out_zstr
+    ; 1. tool_run("plain", "") -> ok:false (no on_tool)
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_tool_run]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_plain]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    mov dword [ag_arg_arg_len],0
+    call exec_and_print
+
+    lea rdi,[k_te_j1]
+    call out_zstr
+    ; 2. tool_run("faulty", "boom") -> ok:false + fault:2 + escaped partial output
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_faulty]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_arg]
+    lea rsi,[k_s_boom]
+    call copy_zstr
+    mov [ag_arg_arg_len],eax
+    call exec_and_print
+
+    lea rdi,[k_te_j2]
+    call out_zstr
+    ; 3. tool_run("faulty", "ok") -> STILL works because AM_STATUS stayed READY!
+    lea rdi,[ag_arg_arg]
+    lea rsi,[k_s_ok]
+    call copy_zstr
+    mov [ag_arg_arg_len],eax
+    call exec_and_print
+
+    lea rdi,[k_te_j3]
+    call out_zstr
+    ; 4. tool_run("missing", "") -> ok:false
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_patch_missing]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call exec_and_print
+
+    lea rdi,[k_poll_j1]
+    call out_zstr
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_tool_run_budget:
+    call lib_fs_init
+    mov dword [use_real_c_app],1
+    lea rdi,[k_s_noisy]
+    mov esi,5
+    lea rdx,[k_app_noisy_src]
+    mov ecx,K_APP_NOISY_LEN
+    mov r8d,APP_LANG_C
+    xor r9d,r9d
+    call app_fs_write
+    mov qword [q35_hud_metrics+HM_CTX_MAX],2048
+    mov qword [q35_hud_metrics+HM_CTX_POS],1024
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_s_tool_run]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_s_noisy]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    mov dword [ag_arg_arg_len],0
+    call exec_and_print
+    xor edi,edi
+    mov eax,60
+    syscall
+
 fail:
     mov edi,1
     mov eax,60
@@ -1559,6 +2440,129 @@ k_cmd_app_patch_ok:     db 'app_patch_ok',0
 k_cmd_app_patch_nf:     db 'app_patch_nf',0
 k_cmd_app_patch_noapp:  db 'app_patch_noapp',0
 k_cmd_app_patch_big:    db 'app_patch_big',0
+k_cmd_parse_api_only:   db 'parse_api_only',0
+k_cmd_lib_write_ok:     db 'lib_write_ok',0
+k_cmd_lib_write_fail:   db 'lib_write_fail',0
+k_cmd_lib_patch:        db 'lib_patch',0
+k_cmd_lib_read_budget:  db 'lib_read_budget',0
+k_cmd_lib_usb:          db 'lib_usb',0
+k_s_api_only:           db 'api_only',0
+k_s_true:               db 'true',0
+k_s_false:              db 'false',0
+k_s_lib_write:          db 'lib_write',0
+k_s_lib_patch:          db 'lib_patch',0
+k_s_lib_list:           db 'lib_list',0
+k_s_lib_read:           db 'lib_read',0
+k_s_lib_save:           db 'lib_save',0
+k_s_lib_load:           db 'lib_load',0
+k_s_lib_unload:         db 'lib_unload',0
+k_s_lib_delete:         db 'lib_delete',0
+k_s_base_h:             db 'base.h',0
+k_s_geo:                db 'geo',0
+k_s_geo_h:              db 'geo.h',0
+k_s_good:               db 'good',0
+k_ml_name:              db 'vec3',0
+k_ml_code:              db '// @desc: 3D vectors',10,'int v3() { return 3; }',10,0
+K_ML_CODE_LEN           equ ($ - k_ml_code - 1)
+k_mock_lib_file:        db 'VEC3.H',0
+k_stub_unsaved:         db 'not saved on drive',0
+k_lib_base_src:         db '// @desc: base "math" \ helpers',10,'#define BASE_K 1',10,'int add1(int x) { return x + BASE_K; }',10,0
+k_lib_geo_src:          db '// @desc: geometry helpers',10,'#include "base.h"',10,'#define GEO_TWO 2',10,'int hidden_g = 9;',10,'int geo_calc(int x) { return add1(x) * GEO_TWO; }',10,'int lib_selftest() { return geo_calc(4) == 10 ? 0 : 1; }',10,0
+k_lib_good_src:         db '// @desc: good lib',10,'int good_val() { return 10; }',10,'int lib_selftest() { return good_val() >= 10 ? 0 : 1; }',10,0
+k_lib_bad_syn:          db 'int broken( {',10,0
+k_lib_bad_self:         db '#include "good.h"',10,'int x() { return good_val(); }',10,0
+k_lib_bad_ret:          db 'int lib_selftest() { return 9; }',10,0
+k_lib_bad_div0:         db 'int lib_selftest() { int z = 0; return 1 / z; }',10,0
+k_lp_find_ok:           db 'return 10;',0
+k_lp_rep_ok:            db 'return 20;',0
+k_lp_rep_bad:           db 'return 1;',0
+k_po_j0:                db '{"t":',0
+k_po_j1:                db ',"f":',0
+k_lw_j0:                db '{"w1":',0
+k_lw_j1:                db ',"w2":',0
+k_lw_j2:                db ',"list":',0
+k_lw_j3:                db ',"read":',0
+k_lw_j4:                db ',"api":',0
+k_lw_j5:                db ',"inspect":',0
+k_lf_j0:                db '{"syn":',0
+k_lf_j1:                db ',"self":',0
+k_lf_j2:                db ',"ret":',0
+k_lf_j3:                db ',"div0":',0
+k_lf_j4:                db ',"kept":',0
+k_lp_j0:                db '{"ok":',0
+k_lp_j1:                db ',"nf":',0
+k_lp_j2:                db ',"bad":',0
+k_lp_j3:                db ',"kept":',0
+k_lu_j0:                db '{"ul_unsaved":',0
+k_lu_j1:                db ',"save":',0
+k_lu_j2:                db ',"ul_ok":',0
+k_lu_j3:                db ',"load":',0
+k_lu_j4:                db ',"app_save":',0
+k_lu_j5:                db ',"del":',0
+k_cmd_parse_arg:        db 'parse_arg',0
+k_cmd_tool_run_e2e:     db 'tool_run_e2e',0
+k_cmd_tool_run_errs:    db 'tool_run_errs',0
+k_cmd_tool_run_budget:  db 'tool_run_budget',0
+k_s_arg:                db 'arg',0
+k_s_6x7:                db '6*7',0
+k_s_mathx:              db 'mathx',0
+k_s_solver:             db 'solver',0
+k_s_tool_run:           db 'tool_run',0
+k_s_plain:              db 'plain',0
+k_s_faulty:             db 'faulty',0
+k_s_noisy:              db 'noisy',0
+k_s_boom:               db 'boom',0
+k_s_ok:                 db 'ok',0
+k_lib_mathx_src:        db 'int mul(int a, int b) { return a * b; }',10,0
+k_app_solver_src:
+db '#include "mathx.h"',10
+db 'int calls = 0;',10
+db 'int on_tool(char *arg) {',10
+db '  char b[32];',10
+db '  int a = arg[0] - 48;',10
+db '  int c = arg[2] - 48;',10
+db '  int r = mul(a, c);',10
+db '  calls += 1;',10
+db '  if (calls == 1) snprintf(b, 32, "%d", r);',10
+db '  else snprintf(b, 32, "%d#%d", r, calls);',10
+db '  tool_out(b);',10
+db '  return calls - 1;',10
+db '}',10,0
+k_app_plain_src:        db 'void on_draw() { clear(0); }',10,0
+K_APP_PLAIN_LEN         equ ($ - k_app_plain_src - 1)
+k_app_faulty_src:
+db 'int on_tool(char *arg) {',10
+db '  if (arg[0] == 98) {',10
+db '    tool_out("bad\"\\n\x01");',10
+db '    int z = 0;',10
+db '    return 1 / z;',10
+db '  }',10
+db '  tool_out("alive");',10
+db '  return 0;',10
+db '}',10,0
+K_APP_FAULTY_LEN        equ ($ - k_app_faulty_src - 1)
+k_app_noisy_src:
+db 'int on_tool(char *arg) {',10
+db '  tool_out("q\"\\s\n\r\t\x01");',10
+db '  int i;',10
+db '  for (i = 0; i < 200; i++) tool_out("0123456789");',10
+db '  return 0;',10
+db '}',10,0
+K_APP_NOISY_LEN         equ ($ - k_app_noisy_src - 1)
+k_pa_j0:                db '{"norm":',0
+k_pa_j1:                db ',"empty":',0
+k_pa_j2:                db ',"clamp":',0
+k_tr_j0:                db '{"lib":',0
+k_tr_j1:                db ',"app":',0
+k_tr_j2:                db ',"list":',0
+k_tr_j3:                db ',"run1":',0
+k_tr_j4:                db ',"run2":',0
+k_tr_j5:                db ',"wm_mode":',0
+k_tr_j6:                db ',"wm_app":',0
+k_te_j0:                db '{"plain":',0
+k_te_j1:                db ',"fault":',0
+k_te_j2:                db ',"recover":',0
+k_te_j3:                db ',"missing":',0
 k_cmd_app_patch:        db 'app_patch',0
 k_patch_src:            db 'int x = 1;',10,'int y = 2;',10,0
 k_patch_find:           db 'int x = 1;',0
@@ -1620,4 +2624,8 @@ thk_saw_close_prefill: resd 1
 thk_phase:          resd 1
 thk_emitted:        resd 1
 thk_ans_idx:        resd 1
+mock_lib_saved:     resb 1
+mock_lib_not_loaded: resb 1
+alignb 4
+use_real_c_app:     resd 1
 thk_natural_at:     resd 1

@@ -64,6 +64,7 @@
 %define APP_E_LANG      21              ; not a C or web app
 %define APP_E_COMPILE   22              ; loaded, and the registry refused it (app_last_err says why)
 %define APP_STORE_DOC   4               ; where a language is asked for: a doc's file (no app language)
+%define APP_STORE_LIB   5               ; reusable Tiny-C library file (.H)
 %define APP_E_UNSAVED   23              ; not on the drive as it is in RAM
 %define APP_E_EXISTS    24              ; the name is taken
 %define APP_STORE_CAP   (APP_SRC_CAP+128)   ; the largest file of ours
@@ -81,12 +82,18 @@ k_as_hdr_web:   db '<!-- llm.asm app: '
 K_AS_HDR_WEB_LEN equ $-k_as_hdr_web
 k_as_hdr_doc:   db '<!-- llm.asm doc: '
 K_AS_HDR_DOC_LEN equ $-k_as_hdr_doc
+k_as_hdr_lib:   db '// llm.asm lib: '
+K_AS_HDR_LIB_LEN equ $-k_as_hdr_lib
 
 ; app_store_hdr(eax = language) -> rsi = the words its first line starts with, ecx = their length
 app_store_hdr:
     lea rsi,[k_as_hdr_c]
     mov ecx,K_AS_HDR_C_LEN
     cmp eax,APP_LANG_C
+    je .ret
+    lea rsi,[k_as_hdr_lib]
+    mov ecx,K_AS_HDR_LIB_LEN
+    cmp eax,APP_STORE_LIB
     je .ret
     lea rsi,[k_as_hdr_web]
     mov ecx,K_AS_HDR_WEB_LEN
@@ -111,6 +118,8 @@ app_store_file:
     cmp ebx,APP_LANG_C
     je .lang_ok
     cmp ebx,APP_STORE_DOC
+    je .lang_ok
+    cmp ebx,APP_STORE_LIB
     je .lang_ok
     cmp ebx,APP_LANG_WEB
     jne .lang
@@ -229,6 +238,9 @@ app_store_file:
     mov dword [rdi],'.MD'
     cmp ebx,APP_STORE_DOC
     je .ok
+    mov dword [rdi],'.H'
+    cmp ebx,APP_STORE_LIB
+    je .ok
     mov dword [rdi],'.C'
     jmp .ok
 .web:
@@ -263,6 +275,9 @@ app_store_ext:
     jne .dot
     mov eax,APP_LANG_C
     cmp word [rsi+rcx],'C'              ; with the zero
+    je .ret
+    mov eax,APP_STORE_LIB
+    cmp word [rsi+rcx],'H'              ; with the zero
     je .ret
     mov eax,APP_LANG_WEB
     cmp dword [rsi+rcx],'HTM'
@@ -308,7 +323,10 @@ app_store_parse:
     jae .unnamed                        ; the file ends in the line
     movzx esi,byte [rdi+rax]
     cmp ebx,APP_LANG_C
+    je .name_c_or_lib
+    cmp ebx,APP_STORE_LIB
     jne .name_web
+.name_c_or_lib:
     cmp sil,10
     jne .name_char
     lea r8d,[rax+1]
@@ -442,6 +460,32 @@ app_store_save_doc:
     ret
 
 ; ----------------------------------------------------------------------------
+; app_store_save_lib(edi = slot of os/lib_fs.inc) -> eax
+; ----------------------------------------------------------------------------
+app_store_save_lib:
+    push rbx
+    mov ebx,edi
+    call lib_meta_ptr
+    mov rsi,rax
+    mov r9d,[rax+LM_LEN]
+    cmp byte [rax+LM_NAME],0
+    je .none
+    push rsi
+    push r9
+    mov edi,ebx
+    call lib_src_ptr
+    mov r8,rax
+    pop r9
+    pop rsi
+    mov edx,APP_STORE_LIB
+    pop rbx
+    jmp app_store_put
+.none:
+    mov eax,FAT_E_NOTFOUND
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; app_store_put(rsi = name and a zero, edx = language or APP_STORE_DOC,
 ;               r8 = the text, r9d = its length) -> eax
 ; The file of that name and kind, written or replaced.
@@ -499,6 +543,8 @@ app_store_put:
     mov ecx,r14d
     rep movsb
     cmp r13d,APP_LANG_C
+    je .line_end
+    cmp r13d,APP_STORE_LIB
     je .line_end
     mov dword [rdi],' -->'
     add rdi,4
@@ -579,6 +625,25 @@ app_store_save_all:
     inc ebx
     cmp ebx,DOC_MAX_SLOTS
     jb .doc
+    mov dword [app_store_nlibs],0
+    xor ebx,ebx
+.lib:
+    mov edi,ebx
+    call lib_meta_ptr
+    cmp byte [rax+LM_NAME],0
+    je .lib_next
+    mov edi,ebx
+    call app_store_save_lib
+    test eax,eax
+    jz .lib_saved
+    inc r13d
+    jmp .lib_next
+.lib_saved:
+    inc dword [app_store_nlibs]
+.lib_next:
+    inc ebx
+    cmp ebx,LIB_MAX_SLOTS
+    jb .lib
     mov eax,r12d
     mov edx,r13d
     mov ecx,r14d
@@ -709,8 +774,169 @@ app_store_load_doc:
     ret
 
 ; ----------------------------------------------------------------------------
+; app_store_load_lib(rsi = name, ecx = length) -> eax
+; Reloads a saved /LLMASM/<8.3>.H library into os/lib_fs.inc.
+; ----------------------------------------------------------------------------
+app_store_load_lib:
+    push r12
+    push r13
+    mov r12,rsi
+    mov rdi,rsi
+    mov esi,ecx
+    call lib_fs_canon_len
+    test eax,eax
+    jz .bad_name
+    mov r13d,eax
+    mov rsi,r12
+    mov ecx,r13d
+    mov edx,APP_STORE_LIB
+    call app_store_file
+    test eax,eax
+    jnz .out
+    lea rsi,[k_as_dir]
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .out
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    cmp eax,FAT_E_BIG
+    je .none
+    test eax,eax
+    jnz .back
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    mov rsi,r12
+    mov ecx,r13d
+    call app_store_same
+    jne .none
+    mov rdi,r12
+    mov esi,r13d
+    mov rdx,[app_store_src]
+    mov ecx,[app_store_slen]
+    call lib_fs_write
+    cmp eax,0
+    mov eax,0
+    jge .back
+.none:
+    mov eax,FAT_E_NOTFOUND
+.back:
+    call app_store_root
+.out:
+    pop r13
+    pop r12
+    ret
+.bad_name:
+    mov eax,FAT_E_NAME
+    jmp .out
+
+; ----------------------------------------------------------------------------
+; app_store_unload_lib(rsi = name, ecx = length) -> eax
+; Removes a saved library from RAM while keeping /LLMASM/<8.3>.H on disk.
+; Refuses with APP_E_UNSAVED unless RAM matches the saved file.
+; ----------------------------------------------------------------------------
+app_store_unload_lib:
+    push rbx
+    mov rdi,rsi
+    mov esi,ecx
+    call lib_fs_find
+    cmp eax,0
+    jl .nf
+    mov ebx,eax
+    call app_store_scan
+    test eax,eax
+    jnz .out
+    lea rdx,[app_store_st_lib]
+    cmp byte [rdx+rbx],APP_ST_SAVED
+    jne .unsaved
+    mov edi,ebx
+    call lib_fs_delete
+    xor eax,eax
+    jmp .out
+.nf:
+    mov eax,FAT_E_NOTFOUND
+    jmp .out
+.unsaved:
+    mov eax,APP_E_UNSAVED
+.out:
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; app_store_delete_lib(rsi = name, ecx = length) -> eax = 0 or FAT_E_*,
+;                                                   edx = 1 if removed else 0
+; Deletes only the matching /LLMASM/<8.3>.H file. RAM is not touched.
+; ----------------------------------------------------------------------------
+app_store_delete_lib:
+    push r12
+    push r13
+    push r14
+    mov r12,rsi
+    xor r14d,r14d
+    mov rdi,rsi
+    mov esi,ecx
+    call lib_fs_canon_len
+    test eax,eax
+    jz .done_no_cd
+    mov r13d,eax
+    mov rsi,r12
+    mov ecx,r13d
+    mov edx,APP_STORE_LIB
+    call app_store_file
+    test eax,eax
+    jnz .done_no_cd
+    lea rsi,[k_as_dir]
+    xor edi,edi
+    call fat_cd
+    cmp eax,FAT_E_NOTFOUND
+    je .done_no_cd
+    test eax,eax
+    jnz .out
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    cmp eax,FAT_E_NOTFOUND
+    je .done_ok
+    cmp eax,FAT_E_BIG
+    je .done_ok
+    cmp eax,FAT_E_TYPE
+    je .done_ok
+    test eax,eax
+    jnz .back
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    mov rsi,r12
+    mov ecx,r13d
+    call app_store_same
+    jne .done_ok
+    lea rsi,[app_store_fname]
+    call fat_delete
+    test eax,eax
+    jnz .back
+    mov r14d,1
+.done_ok:
+    xor eax,eax
+.back:
+    call app_store_root
+.out:
+    mov edx,r14d
+    pop r14
+    pop r13
+    pop r12
+    ret
+.done_no_cd:
+    xor eax,eax
+    jmp .out
+
+; ----------------------------------------------------------------------------
 ; app_store_load_all() -> eax = apps loaded, ecx = docs loaded,
-;                         edx = app and doc files not loaded
+;                         edx = files not loaded; [app_store_nlibs] = libs loaded
+; Strict two-pass boot loader:
+;   Pass 1: load ALL .H libraries into os/lib_fs.inc
+;   Pass 2: load & compile .C/.HTM apps (now able to #include saved libs) + .MD docs
 ; ----------------------------------------------------------------------------
 app_store_load_all:
     push rbx
@@ -719,15 +945,71 @@ app_store_load_all:
     push r13
     push r14
     push r15
-    xor r12d,r12d                       ; loaded
+    xor r12d,r12d                       ; apps loaded
     xor r13d,r13d                       ; not loaded
     xor r14d,r14d                       ; files listed so far
     mov dword [app_store_ndocs],0
+    mov dword [app_store_nlibs],0
     lea rsi,[k_as_dir]
     xor edi,edi
     call fat_cd
     test eax,eax
     jnz .done
+
+    ; --- Pass 1: Load all .H libraries first ---
+.p1_page:
+    lea rdi,[app_store_list]
+    mov ecx,APP_STORE_PAGE
+    mov esi,r14d
+    call fat_list
+    test eax,eax
+    jnz .done
+    mov ebp,edx
+    xor ebx,ebx
+.p1_file:
+    cmp ebx,ebp
+    jae .p1_paged
+    mov eax,ebx
+    shl eax,4
+    lea r15,[app_store_list]
+    add r15,rax
+    mov rax,[r15]
+    mov [app_store_fname],rax
+    mov eax,[r15+8]
+    mov [app_store_fname+8],eax
+    lea rsi,[app_store_fname]
+    call app_store_ext
+    cmp eax,APP_STORE_LIB
+    jne .p1_next
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    test eax,eax
+    jnz .p1_failed
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    lea rdi,[app_store_name]
+    mov esi,[app_store_nlen]
+    mov rdx,[app_store_src]
+    mov ecx,[app_store_slen]
+    call lib_fs_write
+    cmp eax,0
+    jl .p1_failed
+    inc dword [app_store_nlibs]
+    jmp .p1_next
+.p1_failed:
+    inc r13d
+.p1_next:
+    inc ebx
+    jmp .p1_file
+.p1_paged:
+    add r14d,ebp
+    cmp ebp,APP_STORE_PAGE
+    je .p1_page
+
+    ; --- Pass 2: Load apps (.C/.HTM) and docs (.MD) ---
+    xor r14d,r14d
 .page:
     lea rdi,[app_store_list]
     mov ecx,APP_STORE_PAGE
@@ -752,6 +1034,8 @@ app_store_load_all:
     call app_store_ext
     test eax,eax
     jz .next
+    cmp eax,APP_STORE_LIB
+    je .next
     lea rsi,[app_store_fname]
     lea rdi,[app_store_buf]
     mov edx,APP_STORE_CAP
@@ -813,7 +1097,7 @@ app_store_scan:
     push r15
     lea rdi,[app_store_st_app]          ; the states and the count: nothing is saved
     xor eax,eax
-    mov ecx,16+16+4
+    mov ecx,16+16+16+4
     rep stosb
     xor r14d,r14d                       ; files listed so far
     lea rsi,[k_as_dir]
@@ -860,6 +1144,8 @@ app_store_scan:
     mov r12d,eax                        ; its kind
     cmp eax,APP_STORE_DOC
     je .doc
+    cmp eax,APP_STORE_LIB
+    je .lib
     lea rdi,[app_store_name]
     mov esi,[app_store_nlen]
     call app_fs_find
@@ -874,6 +1160,20 @@ app_store_scan:
     mov edi,r13d
     call app_src_ptr
     lea rdx,[app_store_st_app]
+    jmp .compare
+.lib:
+    lea rdi,[app_store_name]
+    mov esi,[app_store_nlen]
+    call lib_fs_find
+    cmp eax,0
+    jl .only
+    mov r13d,eax
+    mov edi,eax
+    call lib_meta_ptr
+    mov r15d,[rax+LM_LEN]
+    mov edi,r13d
+    call lib_src_ptr
+    lea rdx,[app_store_st_lib]
     jmp .compare
 .doc:
     lea rdi,[app_store_name]

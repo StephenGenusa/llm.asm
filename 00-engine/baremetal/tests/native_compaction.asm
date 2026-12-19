@@ -30,7 +30,7 @@ global t_compact_run, t_restore_checkpoint, t_get_build_len
 global t_set_chat_save_auto, t_set_fat_ok, t_mock_save_calls, t_mock_save_name, t_mock_save_body, t_mock_save_len
 global t_set_ctx, t_get_ctx_pos, t_set_kv_started, t_set_need_im_end, t_set_auto_en, t_get_auto_en
 global t_set_user_settings, t_get_no_think, t_get_temp_milli, t_get_turns
-global t_set_app, t_set_active_app, t_doc_write
+global t_set_app, t_set_app_tool, t_set_active_app, t_doc_write, t_lib_write
 global t_mock_set_reply, t_mock_set_esc_at, t_mock_set_emit_think_e
 global t_mock_reset_calls, t_mock_prefill_calls, t_mock_temp_count, t_mock_temp_at
 global t_mock_prefill_len, t_mock_prefill_buf
@@ -42,6 +42,7 @@ global t_guard_ptr
 %include "os/theme.inc"
 %include "os/chat_families.inc"
 %include "os/doc_fs.inc"
+%include "os/lib_fs.inc"
 %include "os/compaction.inc"
 
 ; ----------------------------------------------------------------------------
@@ -364,6 +365,7 @@ t_setup:
     mov [agent_fam_ptr],rax
 
     call doc_fs_init
+    call lib_fs_init
     call compact_init
     pop rbx
     ret
@@ -510,8 +512,25 @@ t_set_active_app:
     mov [wm_active_app],edi
     ret
 
+t_set_app_tool:
+    ; (edi=slot, esi=is_tool)
+    push rbx
+    mov ebx,esi
+    call app_meta_ptr
+    mov dword [rax+AM_HAS_CODE],1
+    mov dword [rax+AM_TC_META+36],-1
+    test ebx,ebx
+    jz .not_t
+    mov dword [rax+AM_TC_META+36],0
+.not_t:
+    pop rbx
+    ret
+
 t_doc_write:
     jmp doc_fs_write
+
+t_lib_write:
+    jmp lib_fs_write
 
 t_mock_set_reply:
     ; (rdi=ptr, esi=len)
@@ -630,6 +649,8 @@ mock_pf_lens:           resd 4
 app_meta:               resb APP_MAX_SLOTS * APP_META_SZ
 doc_meta:               resb DOC_MAX_SLOTS * DOC_META_SZ
 doc_pool:               resb DOC_MAX_SLOTS * DOC_TEXT_CAP
+lib_meta:               resb LIB_MAX_SLOTS * LIB_META_SZ
+lib_src_pool:           resb LIB_MAX_SLOTS * LIB_SRC_CAP
 
 guard_0:                resb 64
 %include "os/compaction_state.inc"

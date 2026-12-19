@@ -384,6 +384,7 @@ db '- app_read(name): read source code of an app.',10
 db '- app_write(name, code, lang="c", open=true): save, compile & hot-reload C app live in Right Pane (or lang="web" HTML at /apps/<name>).',10
 db '- app_patch(name, find, replace, open=true): replace a snippet in an existing app, recompile & hot-reload.',10
 db '- app_run(name): open an existing app in Right Pane.',10
+db '- tool_run(name, arg=""): run int on_tool(char *arg) of a C app headlessly (captures tool_out(char *s) output up to 4 KiB; globals persist across calls).',10
 %ifdef USB_MSC
 db '- app_save(name): save an app and the doc of that name to the boot drive, so they are still there after a reboot. Without a name: all apps and docs.',10
 db '- app_load(name, open=true): bring back the saved version of an app and its doc.',10
@@ -395,11 +396,16 @@ db '- chat_save(name): save the current conversation checkpoint to the boot driv
 %endif
 db '- doc_write(name, text): keep Markdown notes (what an app does, what is left to do); for notes about an app use the app name.',10
 db '- doc_read(name): read notes back. To continue earlier work: app_list, then doc_read and app_read.',10
+db '- lib_list(), lib_read(name, api_only=false), lib_write(name, code), lib_patch(name, find, replace), lib_delete(name): reusable Tiny-C libraries (8 KiB max; include via #include "name.h"; optional int lib_selftest() must return 0).',10
+%ifdef USB_MSC
+db '- lib_save(name), lib_load(name), lib_unload(name): save, reload, or unload saved libraries in /LLMASM/*.H (loaded before apps on boot and /reset; app_save() also saves libs).',10
+%endif
 db '- app_delete(name): delete an app and the doc of that name, from RAM and from the boot drive. Only when the user asks for it.',10
 db '- read_web_ui(): read the editable :8080/preview HTML.',10
 db '- patch_web_ui(find, replace) or patch_web_ui(html): edit the sandboxed :8080/preview page.',10
 db '- http_get(url): fetch a web page or LAN service over plain http:// (https does NOT work) and return its status and the first 8 KB of the body. Redirects are not followed.',10
 db 'Standard C <os.h> API for lang="c" apps (464x664 canvas, colors 0xRRGGBB):',10
+db '#include <os.h> is optional; both apps and libraries call built-in <os.h> functions directly by name without prototypes.',10
 db 'void clear(int rgb);',10
 db 'void rect(int x,int y,int w,int h,int rgb);',10
 db 'void box(int x,int y,int w,int h,int fill,int border); // paints fill (0 = black, never transparent), then the border: draw a box before what goes inside it',10
@@ -443,11 +449,17 @@ k_tn_app_read:     db 'app_read',0
 k_tn_app_write:    db 'app_write',0
 k_tn_app_patch:    db 'app_patch',0
 k_tn_app_run:      db 'app_run',0
+k_tn_tool_run:     db 'tool_run',0
 k_tn_read_webui:   db 'read_web_ui',0
 k_tn_patch_webui:  db 'patch_web_ui',0
 k_tn_http_get:     db 'http_get',0
 k_tn_doc_write:    db 'doc_write',0
 k_tn_doc_read:     db 'doc_read',0
+k_tn_lib_list:     db 'lib_list',0
+k_tn_lib_read:     db 'lib_read',0
+k_tn_lib_write:    db 'lib_write',0
+k_tn_lib_patch:    db 'lib_patch',0
+k_tn_lib_delete:   db 'lib_delete',0
 k_tn_app_delete:   db 'app_delete',0
 k_ar_del_noname:   db 'app_delete needs the name of the app or doc',0
 k_ar_del_none:     db 'nothing has that name: no app, no doc, no saved file',0
@@ -484,6 +496,9 @@ k_ar_unl_none:     db 'nothing in RAM has that name: no app, no doc',0
 %ifdef USB_MSC
 k_tn_app_save:     db 'app_save',0
 k_tn_app_load:     db 'app_load',0
+k_tn_lib_save:     db 'lib_save',0
+k_tn_lib_load:     db 'lib_load',0
+k_tn_lib_unload:   db 'lib_unload',0
 k_tn_chat_list:    db 'chat_list',0
 k_tn_chat_read:    db 'chat_read',0
 k_tn_chat_save:    db 'chat_save',0
@@ -520,13 +535,16 @@ k_ar_sv_file:      db '","file":"/LLMASM/',0
 k_ar_sv_all:       db '{"ok":true,"saved":',0
 k_ar_sv_not:       db ',"not_saved":',0
 k_ar_sv_docs:      db ',"docs":',0
+k_ar_sv_libs:      db ',"libs":',0
 k_ar_sv_doc:       db '","doc":"/LLMASM/',0
 k_ar_ld_doc:       db '","doc":true}',0
 k_ar_sv_noname:    db 'app_load needs the name of the app',0
+k_ar_lib_noname:   db 'library name is required',0
 k_os_c_save:       db '/save',0
-k_os_save_0:       db 'Saving the apps and docs to the boot drive... ',0
-k_os_save_apps:    db ' apps and ',0
-k_os_save_1:       db ' docs saved in /LLMASM',0
+k_os_save_0:       db 'Saving apps, docs, and libs to the boot drive... ',0
+k_os_save_apps:    db ' apps, ',0
+k_os_save_docs:    db ' docs, ',0
+k_os_save_1:       db ' libs saved in /LLMASM',0
 k_os_save_2:       db ', ',0
 k_os_save_3:       db ' could not be saved (ask for app_save of one app to see why)',0
 k_os_save_nl:      db 10,0
@@ -542,6 +560,8 @@ k_aj_text:         db 'text',0
 k_aj_new_name:     db 'new_name',0
 k_aj_lang:         db 'lang',0
 k_aj_open:         db 'open',0
+k_aj_api_only:     db 'api_only',0
+k_aj_arg:          db 'arg',0
 k_aj_url:          db 'url',0
 k_aj_html:         db 'html',0
 k_aj_find:         db 'find',0
@@ -579,6 +599,7 @@ k_ar_al_nm:        db '{"name":"',0
 k_ar_al_lg:        db '","lang":"',0
 k_ar_al_st:        db '","status":"',0
 k_ar_al_act:       db '","active":',0
+k_ar_al_tool:      db ',"tool":true',0
 k_ar_al_end:       db ']}',0
 k_ar_al_docs:      db '],"docs":[',0
 k_ar_al_saved:     db ',"saved":"',0
@@ -592,6 +613,33 @@ k_ar_quote:        db '"',0
 k_ar_dw_bytes:     db '","bytes":',0
 k_ar_dr_text:      db '","text":"',0
 k_ar_doc_none:     db 'Doc not found',0
+k_ar_lib_none:     db 'Library not found',0
+k_ar_lib_list0:    db '{"libs":[',0
+k_ar_lib_desc:     db '","desc":"',0
+k_ar_lib_bytes:    db '","bytes":',0
+k_ar_lib_ops:      db ',"ops":',0
+k_ar_lib_st:       db ',"selftest":',0
+k_ar_lib_code:     db '","code":"',0
+k_ar_lib_lp_args:  db 'lib_patch needs name and find',0
+k_ar_lib_lp_nf:    db 'find substring not found in library',0
+k_ar_lib_del_ram:  db '","ram":',0
+k_ar_lib_del_file: db ',"file":',0
+k_ar_lib_st_flt0:  db 'lib_selftest failed (fault: ',0
+k_ar_lib_st_ret0:  db 'lib_selftest failed (returned ',0
+k_ar_lib_st_end:   db ')',0
+k_ar_tr_ok:        db '{"ok":true,"ret":',0
+k_ar_tr_out:       db ',"output":"',0
+k_ar_tr_flt0:      db '{"ok":false,"fault":',0
+k_ar_tr_flte:      db ',"error":"',0
+k_ar_tr_flto:      db '","output":"',0
+k_ar_tr_notc:      db 'App is not a compiled C app',0
+k_ar_tr_noent:     db 'App does not define int on_tool(char *arg)',0
+k_io_libs:         db '],"libs":[',0
+k_ag_libs_pre:     db '[Libs in RAM: ',0
+k_ag_libs_sep:     db ', ',0
+k_ag_libs_lp:      db ' (',0
+k_ag_libs_rp:      db ')',0
+k_ag_libs_end:     db ']',10,0
 k_ar_c:            db 'c',0
 k_ar_web:          db 'web',0
 k_ar_asm:          db 'asm',0

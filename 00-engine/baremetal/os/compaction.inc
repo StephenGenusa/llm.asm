@@ -30,6 +30,9 @@
 %define COMPACT_GEN_CAP         768
 %define COMPACT_GEN_SMALL       384
 %define COMPACT_TEMP_F32        0x3e4ccccd  ; 0.2f (low-temp sampling, avoids greedy loops)
+%ifndef TC_META_PC_TOOL
+%define TC_META_PC_TOOL         36
+%endif
 
 ; ----------------------------------------------------------------------------
 ; Internal bounded buffer helpers (rdi=dst, r14=end_excl, preserve r14)
@@ -439,8 +442,19 @@ compact_build_anchor:
     call cmp_put_zstr
     pop rax
 .app_nm:
+    push rax
     lea rsi,[rax+AM_NAME]
     call cmp_put_zstr
+    pop rax
+    cmp dword [rax+AM_LANG],APP_LANG_C
+    jne .app_inc
+    cmp dword [rax+AM_HAS_CODE],1
+    jne .app_inc
+    cmp dword [rax+AM_TC_META+TC_META_PC_TOOL],0
+    jl .app_inc
+    lea rsi,[k_cmp_tool_tag]
+    call cmp_put_zstr
+.app_inc:
     inc r12d
 .app_nxt:
     inc ebx
@@ -507,6 +521,55 @@ compact_build_anchor:
 .doc_nl:
     lea rsi,[k_cmp_nl]
     call cmp_put_zstr
+
+    ; Optional Libs in RAM line (emitted only when at least one library exists)
+    xor ebx,ebx
+    xor r12d,r12d
+.lib_lp:
+    cmp ebx,LIB_MAX_SLOTS
+    jae .lib_done
+    push rdi
+    mov edi,ebx
+    call lib_meta_ptr
+    pop rdi
+    cmp byte [rax+LM_NAME],0
+    je .lib_nxt
+    push rax
+    test r12d,r12d
+    jnz .lib_sep
+    lea rsi,[k_cmp_anc_libs]
+    call cmp_put_zstr
+    jmp .lib_nm
+.lib_sep:
+    lea rsi,[k_cmp_comma]
+    call cmp_put_zstr
+.lib_nm:
+    pop rax
+    push rax
+    lea rsi,[rax+LM_NAME]
+    call cmp_put_zstr
+    pop rax
+    cmp byte [rax+LM_DESC],0
+    je .lib_inc
+    push rax
+    lea rsi,[k_cmp_lparen]
+    call cmp_put_zstr
+    pop rax
+    lea rsi,[rax+LM_DESC]
+    call cmp_put_zstr
+    lea rsi,[k_cmp_rparen]
+    call cmp_put_zstr
+.lib_inc:
+    inc r12d
+.lib_nxt:
+    inc ebx
+    jmp .lib_lp
+.lib_done:
+    test r12d,r12d
+    jz .anc_fin
+    lea rsi,[k_cmp_nl]
+    call cmp_put_zstr
+.anc_fin:
     mov byte [rdi],0
     mov rax,rdi
     sub rax,rbp
@@ -1242,7 +1305,10 @@ k_cmp_k_on:         db 'on',0
 k_cmp_k_off:        db 'off',0
 k_cmp_anc_apps:     db 'Apps in RAM: ',0
 k_cmp_anc_docs:     db 10,'Docs in RAM: ',0
+k_cmp_anc_libs:     db 'Libs in RAM: ',0
+k_cmp_tool_tag:     db ' [tool]',0
 k_cmp_active_pre:   db ' (active: ',0
+k_cmp_lparen:       db ' (',0
 k_cmp_rparen:       db ')',0
 k_cmp_comma:        db ', ',0
 k_cmp_none:         db 'none',0

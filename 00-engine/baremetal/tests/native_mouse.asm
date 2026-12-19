@@ -21,6 +21,7 @@ section .text
 %include "os/theme.inc"
 %include "os/tiny_c.inc"
 %include "os/doc_fs.inc"
+%include "os/lib_fs.inc"
 %include "os/app_fs.inc"
 %include "os/wm_split.inc"
 

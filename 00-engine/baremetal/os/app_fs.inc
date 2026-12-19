@@ -10,7 +10,7 @@
 %define APP_MAX_SLOTS       16
 %define APP_META_SZ         256
 %define APP_SRC_CAP         16384
-%define APP_CODE_CAP        32768
+%define APP_CODE_CAP        65536
 %define APP_DATA_CAP        32768
 %define APP_ERR_CAP         128
 
@@ -55,7 +55,7 @@ app_src_ptr:
 
 app_code_ptr:
     mov eax,edi
-    shl rax,15                          ; * 32768
+    shl rax,16                          ; * 65536
     lea rcx,[app_code_pool]
     add rax,rcx
     ret
@@ -93,6 +93,7 @@ app_fs_init:
     mov byte [app_last_err],0
     mov dword [wm_active_app],-1
     call doc_fs_init                    ; the notes go with the apps (os/doc_fs.inc)
+    call lib_fs_init                    ; reusable C libraries (os/lib_fs.inc)
 
     call web_ui_ram_init
 

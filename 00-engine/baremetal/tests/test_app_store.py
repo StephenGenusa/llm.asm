@@ -21,8 +21,9 @@ T.WORK.mkdir(parents=True, exist_ok=True)
 LIB = T.LIB
 OK, E_IO, E_NOFS, E_CORRUPT, E_NOTFOUND, E_FULL, E_NAME, E_BIG, E_TYPE, E_DIRFULL, E_WP, E_NOTMOUNTED = range(12)
 E_CLASH, E_LANG, E_COMPILE, E_UNSAVED, E_EXISTS = 20, 21, 22, 23, 24
-C, WEB, ASM, DOC = 1, 2, 3, 4            # DOC: what os/app_store.inc calls a doc's file, no app language
+C, WEB, ASM, DOC, HLIB = 1, 2, 3, 4, 5  # DOC: doc file, HLIB: .H library file
 DOC_CAP = 8192
+LIB_CAP = 8192
 READY, ERROR = 1, 2
 SRC_CAP, SLOTS = 16384, 16
 
@@ -41,6 +42,14 @@ for f in (LIB.t_ds_meta, LIB.t_ds_text):
     f.argtypes, f.restype = [ctypes.c_uint], ctypes.c_void_p
 LIB.t_as_save_doc.argtypes = [ctypes.c_uint]
 LIB.t_as_load_doc.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+LIB.t_ls_put.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint]
+for f in (LIB.t_ls_meta, LIB.t_ls_src):
+    f.argtypes, f.restype = [ctypes.c_uint], ctypes.c_void_p
+LIB.t_as_save_lib.argtypes = [ctypes.c_uint]
+LIB.t_as_load_lib.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+LIB.t_as_unload_lib.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+LIB.t_as_delete_lib.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+LIB.t_as_nlibs.restype = ctypes.c_uint
 LIB.t_as_delete.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
 DEL_C, DEL_WEB, DEL_DOC = 1, 2, 4       # app_store_delete: the files it removed
 LIB.t_as_scan_out.argtypes, LIB.t_as_scan_out.restype = [ctypes.c_uint], ctypes.c_void_p
@@ -63,7 +72,7 @@ def fnv16(name):
 def file_of(name, lang=C):
     """The file an app is saved in, worked out here."""
     name = name.encode() if isinstance(name, str) else name
-    ext = {C: "C", WEB: "HTM", DOC: "MD"}[lang]
+    ext = {C: "C", WEB: "HTM", DOC: "MD", HLIB: "H"}[lang]
     if len(name) <= 8 and all(chr(b) in "abcdefghijklmnopqrstuvwxyz0123456789_-" for b in name):
         return f"{name.decode().upper()}.{ext}"
     four = "".join(chr(b).upper() if chr(b).isascii() and chr(b).isalnum() else "_" for b in name[:4]).ljust(4, "_")
@@ -74,6 +83,8 @@ def header(name, lang=C):
     name = name.encode() if isinstance(name, str) else name
     if lang == DOC:
         return b"<!-- llm.asm doc: " + name + b" -->\n"
+    if lang == HLIB:
+        return b"// llm.asm lib: " + name + b"\n"
     return b"// llm.asm app: " + name + b"\n" if lang == C else b"<!-- llm.asm app: " + name + b" -->\n"
 
 
@@ -132,6 +143,62 @@ def dslot(name):
 
 def dload(name):
     return LIB.t_as_load_doc(name.encode(), len(name))
+
+
+def lput(name, src):
+    name = name.encode() if isinstance(name, str) else name
+    return LIB.t_ls_put(name, len(name), src, len(src))
+
+
+def libs():
+    """The libraries in RAM: {name: src}."""
+    out = {}
+    for slot in range(SLOTS):
+        meta = ctypes.string_at(LIB.t_ls_meta(slot), 128)
+        if meta[0]:
+            out[meta[:32].split(b"\0")[0].decode("latin-1")] = ctypes.string_at(
+                LIB.t_ls_src(slot), struct.unpack_from("<I", meta, 32)[0]
+            )
+    return out
+
+
+def lslot(name):
+    for slot in range(SLOTS):
+        if ctypes.string_at(LIB.t_ls_meta(slot), 32).split(b"\0")[0] == name.encode():
+            return slot
+    raise KeyError(name)
+
+
+def lload(name):
+    name = name.encode() if isinstance(name, str) else name
+    return LIB.t_as_load_lib(name, len(name))
+
+
+def lunload(name):
+    name = name.encode() if isinstance(name, str) else name
+    return LIB.t_as_unload_lib(name, len(name))
+
+
+def ldelete(name):
+    name = name.encode() if isinstance(name, str) else name
+    rem = ctypes.c_uint(99)
+    return LIB.t_as_delete_lib(name, len(name), ctypes.byref(rem)), rem.value
+
+
+def scan_libs():
+    code = LIB.t_as_scan()
+    st_lib = ctypes.string_at(LIB.t_as_scan_out(4), SLOTS)
+    n = struct.unpack("<I", ctypes.string_at(LIB.t_as_scan_out(2), 4))[0]
+    raw = ctypes.string_at(LIB.t_as_scan_out(3), ONLY_MAX * ONLY_SZ)
+    only = [(raw[i * ONLY_SZ], raw[i * ONLY_SZ + 2:i * ONLY_SZ + 2 + raw[i * ONLY_SZ + 1]].decode("latin-1")) for i in range(n)]
+    ll = {}
+    for slot in range(SLOTS):
+        name = ctypes.string_at(LIB.t_ls_meta(slot), 32).split(b"\0")[0]
+        if name:
+            ll[name.decode("latin-1")] = st_lib[slot]
+        else:
+            assert st_lib[slot] == 0, slot
+    return code, ll, sorted(only)
 
 
 def delete(name):
@@ -240,7 +307,7 @@ class FileNames(Case):
         self.assertEqual(fname(b"abc", length=0)[0], E_NAME)
 
     def test_which_files_are_apps(self):
-        for file, lang in (("A.C", C), ("ABCDEFGH.C", C), ("A.HTM", WEB), ("ABCDEFGH.HTM", WEB), ("A.H", 0), ("A.CC", 0),
+        for file, lang in (("A.C", C), ("ABCDEFGH.C", C), ("A.HTM", WEB), ("ABCDEFGH.HTM", WEB), ("A.H", HLIB), ("A.CC", 0),
                            ("A.CPP", 0), ("A.HT", 0), ("A.HTX", 0), ("A.XTM", 0), ("A.HXM", 0), ("A.TXT", 0), ("C", 0),
                            ("HTM", 0), ("ABCDEFGH", 0), ("A.D", 0), ("A.B", 0), ("C.TXT", 0), ("HTM.BIN", 0),
                            ("A.MD", DOC), ("ABCDEFGH.MD", DOC), ("A.M", 0), ("A.MDX", 0), ("A.MC", 0), ("A.XD", 0), ("MD", 0), ("MD.TXT", 0)):
@@ -1243,6 +1310,108 @@ class WhenItCannot(Case):
         self.assertIn(b"saved", texts[E_NOTFOUND])              # its own words where the driver's would mislead
         self.assertIn(b"31", texts[E_NAME])
         self.assertIn(b"RAM", texts[E_NOTMOUNTED])
+
+
+class LibsStore(Case):
+    """Reusable Tiny-C libraries (os/lib_fs.inc) saved as /LLMASM/<8.3>.H with two-pass boot load."""
+
+    def test_save_and_reload_lib_fat32(self):
+        self.assertEqual(fname("vec3", HLIB), (OK, "VEC3.H"))
+        d = self.disk(T.F32())
+        src = b"// @desc: 3D math\nint dot3(int a, int b) { return a * b; }\n"
+        self.assertEqual(lput("vec3.h", src), 0)
+        self.assertEqual(LIB.t_as_save_lib(lslot("vec3")), OK)
+        img = self.clean(d)
+        self.assertEqual(img.names("LLMASM"), ["VEC3.H"])
+        self.assertEqual(img.get("LLMASM/VEC3.H"), header("vec3", HLIB) + src)
+
+        d = self.reboot(d)
+        self.assertEqual(libs(), {})
+        self.assertEqual(load_all3(), (0, 0, 0))
+        self.assertEqual(LIB.t_as_nlibs(), 1)
+        self.assertEqual(libs(), {"vec3": src})
+
+    def test_two_pass_boot_loads_libs_before_apps(self):
+        d = self.disk(T.F32())
+        # Deliberately write CUBE.C BEFORE VEC3.H on disk so single-pass boot would fail!
+        cube_src = b'#include "vec3.h"\nint main() { return dot3(2, 3); }\n'
+        vec3_src = b"// @desc: vec3 helpers\nint dot3(int a, int b) { return a * b; }\n"
+        lput("vec3", vec3_src)
+        put("cube", cube_src, C)
+        self.assertEqual(LIB.t_as_save(slot_of("cube")), OK)
+        self.assertEqual(LIB.t_as_save_lib(lslot("vec3")), OK)
+        img = self.clean(d)
+        self.assertEqual(img.names("LLMASM"), ["CUBE.C", "VEC3.H"])
+
+        # Reboot / /reset simulation
+        d = self.reboot(d)
+        self.assertEqual(load_all3(), (1, 0, 0))
+        self.assertEqual(LIB.t_as_nlibs(), 1)
+        self.assertEqual(libs(), {"vec3": vec3_src})
+        self.assertEqual(apps()["cube"], (C, READY, cube_src, 0))
+
+    def test_save_all_saves_apps_docs_and_libs(self):
+        d = self.disk(T.F32())
+        put("calc", b"int a;")
+        dput("plan", b"notes")
+        lput("vec3", b"int v3() { return 3; }\n")
+        lput("ui_kit", b"int ui() { return 1; }\n")
+        self.assertEqual(save_all3(), (1, 1, 0))
+        self.assertEqual(LIB.t_as_nlibs(), 2)
+        img = self.clean(d)
+        self.assertEqual(img.names("LLMASM"), ["CALC.C", "PLAN.MD", "UI_KIT.H", "VEC3.H"])
+
+    def test_headerless_host_h_file_loads(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        img.put(b"int host_helper() { return 42; }\n", "LLMASM/HELPER.H")
+        self.disk(img.bytes())
+        self.assertEqual(load_all3(), (0, 0, 0))
+        self.assertEqual(LIB.t_as_nlibs(), 1)
+        self.assertEqual(libs(), {"helper": b"int host_helper() { return 42; }\n"})
+
+    def test_clash_protection_for_h_files(self):
+        img = T.Img(T.F16())
+        img.run("mmd", "::/LLMASM")
+        taken = header("other_lib", HLIB) + b"int theirs;\n"
+        img.put(taken, "LLMASM/VEC3.H")
+        d = self.disk(img.bytes())
+        lput("vec3", b"int mine;\n")
+        before = d.vol()
+        self.assertEqual(LIB.t_as_save_lib(lslot("vec3")), E_CLASH)
+        self.assertEqual(d.vol(), before)
+        self.assertEqual(lload("vec3"), E_NOTFOUND)
+
+    def test_scan_unload_load_and_delete_lib(self):
+        d = self.disk(T.F32())
+        lput("vec3", b"int v1;\n")
+        lput("unsaved", b"int u1;\n")
+        self.assertEqual(LIB.t_as_save_lib(lslot("vec3")), OK)
+        self.assertEqual(scan_libs(), (OK, {"vec3": SAVED, "unsaved": NOT_SAVED}, []))
+
+        # Modify vec3 -> CHANGED, unload must be refused with E_UNSAVED
+        lput("vec3", b"int v2;\n")
+        self.assertEqual(scan_libs(), (OK, {"vec3": CHANGED, "unsaved": NOT_SAVED}, []))
+        self.assertEqual(lunload("vec3"), E_UNSAVED)
+        self.assertEqual(lunload("unsaved"), E_UNSAVED)
+        self.assertIn("vec3", libs())
+
+        # Re-save vec3 -> SAVED, unload succeeds, file stays on USB and appears in only
+        self.assertEqual(LIB.t_as_save_lib(lslot("vec3")), OK)
+        self.assertEqual(lunload("vec3.h"), OK)
+        self.assertNotIn("vec3", libs())
+        self.assertEqual(scan_libs(), (OK, {"unsaved": NOT_SAVED}, [(HLIB, "vec3")]))
+
+        # Reload restores vec3 cleanly
+        self.assertEqual(lload("vec3.h"), OK)
+        self.assertEqual(libs()["vec3"], b"int v2;\n")
+
+        # Delete removes only matching .H (does not touch CALC.C or other_lib's .H)
+        put("vec3", b"int app_not_lib;\n")
+        self.assertEqual(LIB.t_as_save(slot_of("vec3")), OK)
+        self.assertEqual(ldelete("vec3.h"), (OK, 1))
+        self.assertEqual(self.clean(d).names("LLMASM"), ["VEC3.C"])
+        self.assertEqual(ldelete("vec3"), (OK, 0))
 
 
 if __name__ == "__main__":

@@ -16,8 +16,11 @@ global t_as_reset, t_as_put, t_as_meta, t_as_src, t_as_fname
 global t_as_save, t_as_save_all, t_as_load, t_as_load_all, t_as_text, t_as_ext
 global t_ds_put, t_ds_meta, t_ds_text, t_as_save_doc, t_as_load_doc, t_as_delete
 global t_as_scan, t_as_scan_out, t_as_unload, t_as_rename
+global t_ls_put, t_ls_meta, t_ls_src, t_as_save_lib, t_as_load_lib, t_as_unload_lib, t_as_delete_lib
+global t_as_nlibs
 
 %include "os/doc_fs.inc"                ; the docs: the real registry
+%include "os/lib_fs.inc"                ; the libraries: the real registry
 %include "os/app_store.inc"
 
 ; ---- the registry ------------------------------------------------------------
@@ -134,15 +137,59 @@ app_fs_write:
     pop rax
     cmp ebp,APP_LANG_C
     jne .done
-    xor ecx,ecx                         ; "#error" anywhere: it does not compile
+    xor ecx,ecx                         ; "#error" or missing `#include "..."`: does not compile
 .scan:
     lea edx,[rcx+6]
     cmp edx,r15d
     ja .done
     cmp dword [r14+rcx],'#err'
-    jne .scan_next
+    jne .chk_inc
     cmp word [r14+rcx+4],'or'
     je .broken
+.chk_inc:
+    lea edx,[rcx+10]
+    cmp edx,r15d
+    ja .scan_next
+    cmp dword [r14+rcx],'#inc'
+    jne .scan_next
+    cmp dword [r14+rcx+4],'lude'
+    jne .scan_next
+    ; Scan for '"' on this line
+    lea rdx,[rcx+8]
+.inc_ws:
+    cmp edx,r15d
+    jae .scan_next
+    mov al,[r14+rdx]
+    cmp al,' '
+    je .inc_ws_a
+    cmp al,9
+    je .inc_ws_a
+    cmp al,'"'
+    jne .scan_next
+    inc edx
+    mov r8d,edx                         ; start of included name
+.inc_end:
+    cmp edx,r15d
+    jae .scan_next
+    cmp byte [r14+rdx],'"'
+    je .inc_check
+    inc edx
+    jmp .inc_end
+.inc_ws_a:
+    inc edx
+    jmp .inc_ws
+.inc_check:
+    push rax
+    push rcx
+    lea rdi,[r14+r8]
+    mov esi,edx
+    sub esi,r8d
+    call lib_fs_find
+    mov edx,eax
+    pop rcx
+    pop rax
+    cmp edx,0
+    jl .broken
 .scan_next:
     inc ecx
     jmp .scan
@@ -224,7 +271,58 @@ t_as_reset:
     mov ecx,APP_MAX_SLOTS*APP_META_SZ
     xor eax,eax
     rep stosb
-    jmp doc_fs_init
+    call doc_fs_init
+    jmp lib_fs_init
+
+; t_ls_put(name, length, src, length) -> slot or -1
+t_ls_put:
+    jmp lib_fs_write
+t_ls_meta:
+    jmp lib_meta_ptr
+t_ls_src:
+    jmp lib_src_ptr
+
+; t_as_save_lib(slot) -> code
+t_as_save_lib:
+    POISON
+    call app_store_save_lib
+    UNPOISON
+    ret
+
+; t_as_load_lib(name, length) -> code
+t_as_load_lib:
+    POISON
+    mov ecx,esi
+    mov rsi,rdi
+    call app_store_load_lib
+    UNPOISON
+    ret
+
+; t_as_unload_lib(name, length) -> code
+t_as_unload_lib:
+    POISON
+    mov ecx,esi
+    mov rsi,rdi
+    call app_store_unload_lib
+    UNPOISON
+    ret
+
+; t_as_delete_lib(name, length, &removed) -> code
+t_as_delete_lib:
+    POISON
+    push rdx
+    mov ecx,esi
+    mov rsi,rdi
+    call app_store_delete_lib
+    pop rdi
+    mov [rdi],edx
+    UNPOISON
+    ret
+
+; t_as_nlibs() -> app_store_nlibs
+t_as_nlibs:
+    mov eax,[app_store_nlibs]
+    ret
 
 ; t_ds_put(name, length, text, length) -> slot or -1
 t_ds_put:
@@ -321,7 +419,7 @@ t_as_scan:
     UNPOISON
     ret
 
-; t_as_scan_out(0 the apps' states, 1 the docs', 2 the count of files not in RAM, 3 those files) -> address
+; t_as_scan_out(0 apps', 1 docs', 2 only_n, 3 only, 4 libs') -> address
 t_as_scan_out:
     lea rax,[app_store_st_app]
     test edi,edi
@@ -333,6 +431,9 @@ t_as_scan_out:
     cmp edi,2
     je .out
     lea rax,[app_store_only]
+    cmp edi,3
+    je .out
+    lea rax,[app_store_st_lib]
 .out:
     ret
 
@@ -427,4 +528,6 @@ app_src_pool:   resb APP_MAX_SLOTS*APP_SRC_CAP
 app_last_err:   resb APP_ERR_CAP
 doc_meta:       resb DOC_MAX_SLOTS*DOC_META_SZ
 doc_pool:       resb DOC_MAX_SLOTS*DOC_TEXT_CAP
+lib_meta:       resb LIB_MAX_SLOTS*LIB_META_SZ
+lib_src_pool:   resb LIB_MAX_SLOTS*LIB_SRC_CAP
 %include "os/app_store_state.inc"

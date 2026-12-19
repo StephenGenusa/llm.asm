@@ -17,7 +17,7 @@
 ; ============================================================================
 
 ; Limits & Sandbox geometry
-%define TC_MAX_CODE         4096        ; 4096 * 8 = 32768 bytes
+%define TC_MAX_CODE         8192        ; 8192 * 8 = 65536 bytes
 %define TC_DATA_GUARD       16          ; [0..15] NULL guard (faults on access)
 %define TC_DATA_STATIC_MAX  24576       ; [16..24575] globals + strings (24 KiB)
 %define TC_DATA_TOTAL       32768       ; [24576..32767] local call frames (8 KiB)
@@ -25,11 +25,12 @@
 %define TC_MAX_CALL_DEPTH   64
 %define TC_MAX_EVAL_DEPTH   512
 %define TC_MAX_PARSE_DEPTH  64
+%define TC_MAX_INC_DEPTH    4
 
-%define TC_MAX_DEFS         64
+%define TC_MAX_DEFS         128
 %define TC_MAX_GLOBS        128
 %define TC_MAX_LOCS         64
-%define TC_MAX_FUNCS        64
+%define TC_MAX_FUNCS        128
 %define TC_MAX_LOOPS        16
 %define TC_MAX_CASES        128
 
@@ -43,6 +44,8 @@
 %define TC_META_PC_MAIN     24
 %define TC_META_SEED        28
 %define TC_META_PC_MOUSE    32
+%define TC_META_PC_TOOL     36
+%define TC_META_PC_SELFTEST 40
 
 %define SYM_SZ              48
 %define SYM_NAME            0           ; 32 bytes
@@ -211,6 +214,7 @@
 %define SYS_SNPRINTF        37
 %define SYS_RTC_HMS         38
 %define SYS_RTC_YMD         39
+%define SYS_TOOL_OUT        40
 
 ; Runtime fault codes
 %define TC_FAULT_NONE       0
@@ -340,6 +344,7 @@ tc_error_line:
     pop rsi
     pop rdi
 .unwind:
+    mov dword [tc_inc_deny_mask],0
     mov rsp,[tc_err_rsp]
     xor eax,eax
     pop r15
@@ -386,6 +391,7 @@ tc_error_ident:
     pop rsi
     pop rdi
 .unw:
+    mov dword [tc_inc_deny_mask],0
     mov rsp,[tc_err_rsp]
     xor eax,eax
     pop r15
@@ -896,18 +902,21 @@ tc_pp_expr:
 ; Handle preprocessor line starting just after '#'
 tc_handle_pp:
     push rbx
+    push r12
+    push r13
+    push r14
     call tc_pp_skip_ws
     ; Check if word is "define"
     mov rsi,[tc_src_cur]
     lea rcx,[rsi+6]
     cmp rcx,[tc_src_end]
-    ja .skip_line
+    ja .chk_include
     lea rdi,[k_tc_pp_define]
     mov ecx,6
 .cmplp:
     mov al,[rsi]
     cmp al,[rdi]
-    jne .skip_line
+    jne .chk_include
     inc rsi
     inc rdi
     dec ecx
@@ -976,6 +985,137 @@ tc_handle_pp:
     call tc_strcpy31
     mov [rdi+32],rbx
     inc dword [tc_def_cnt]
+    jmp .skip_line
+
+.chk_include:
+    mov rsi,[tc_src_cur]
+    lea rcx,[rsi+7]
+    cmp rcx,[tc_src_end]
+    ja .skip_line
+    lea rdi,[k_tc_pp_include]
+    mov ecx,7
+.inc_cmplp:
+    mov al,[rsi]
+    cmp al,[rdi]
+    jne .skip_line
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .inc_cmplp
+    cmp rsi,[tc_src_end]
+    jae .skip_line
+    mov al,[rsi]
+    cmp al,' '
+    je .is_inc
+    cmp al,9
+    je .is_inc
+    cmp al,'<'
+    je .skip_line
+    cmp al,'"'
+    jne .skip_line
+.is_inc:
+    mov [tc_src_cur],rsi
+    call tc_pp_skip_ws
+    mov rsi,[tc_src_cur]
+    cmp rsi,[tc_src_end]
+    jae .skip_line
+    cmp byte [rsi],'<'
+    je .skip_line
+    cmp byte [rsi],'"'
+    jne .skip_line
+    inc rsi
+    lea rdi,[tc_ident]
+    xor ecx,ecx
+.inc_nmlp:
+    cmp rsi,[tc_src_end]
+    jae .inc_bad
+    mov al,[rsi]
+    inc rsi
+    cmp al,'"'
+    je .inc_nmend
+    cmp al,10
+    je .inc_bad
+    cmp al,13
+    je .inc_bad
+    cmp ecx,35
+    jae .inc_nmlp
+    mov [rdi+rcx],al
+    inc ecx
+    jmp .inc_nmlp
+.inc_nmend:
+    mov byte [rdi+rcx],0
+    mov [tc_src_cur],rsi
+    test ecx,ecx
+    jz .inc_bad
+    mov r12d,ecx
+    lea rdi,[tc_ident]
+    mov esi,r12d
+    call tc_resolve_include
+    test rax,rax
+    jz .inc_nf
+    mov r13,rax                         ; new src_ptr
+    mov r14,rdx                         ; new src_len
+    and ecx,31
+    mov ebx,1
+    shl ebx,cl
+    test [tc_inc_deny_mask],ebx
+    jnz .inc_self
+    test [tc_inc_seen],ebx
+    jnz .skip_line                      ; already included (#pragma once / cycle break)
+    mov eax,[tc_inc_sp]
+    cmp eax,TC_MAX_INC_DEPTH
+    jae .inc_depth
+    ; Skip rest of parent #include line before pushing parent frame
+    mov rsi,[tc_src_cur]
+.inc_sk:
+    cmp rsi,[tc_src_end]
+    jae .inc_skdone
+    mov al,[rsi]
+    inc rsi
+    cmp al,10
+    jne .inc_sk
+    inc dword [tc_line]
+.inc_skdone:
+    mov [tc_src_cur],rsi
+    ; Push parent frame onto tc_inc_stk
+    mov eax,[tc_inc_sp]
+    mov edx,eax
+    inc edx
+    mov [tc_inc_sp],edx
+    shl rax,5                           ; * 32
+    lea rdi,[tc_inc_stk]
+    add rdi,rax
+    mov rax,[tc_src_ptr]
+    mov [rdi+0],rax
+    mov rax,[tc_src_cur]
+    mov [rdi+8],rax
+    mov rax,[tc_src_end]
+    mov [rdi+16],rax
+    mov eax,[tc_line]
+    mov [rdi+24],eax
+    ; Activate included source
+    or [tc_inc_seen],ebx
+    mov [tc_src_ptr],r13
+    mov [tc_src_cur],r13
+    add r13,r14
+    mov [tc_src_end],r13
+    mov dword [tc_line],1
+    jmp .pp_ret
+
+.inc_bad:
+    mov byte [tc_ident],0
+.inc_nf:
+    lea rdi,[k_tc_err_inc_nf]
+    lea rsi,[tc_ident]
+    jmp tc_error_ident
+.inc_self:
+    lea rdi,[k_tc_err_inc_self]
+    lea rsi,[tc_ident]
+    jmp tc_error_ident
+.inc_depth:
+    lea rdi,[k_tc_err_inc_depth]
+    jmp tc_error
+
 .skip_line:
     mov rsi,[tc_src_cur]
 .sklp:
@@ -988,6 +1128,10 @@ tc_handle_pp:
     inc dword [tc_line]
 .skdone:
     mov [tc_src_cur],rsi
+.pp_ret:
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     ret
 
@@ -1485,6 +1629,24 @@ tc_next:
     jmp tc_error
 
 .eof:
+    mov eax,[tc_inc_sp]
+    test eax,eax
+    jz .real_eof
+    dec eax
+    mov [tc_inc_sp],eax
+    shl rax,5                           ; * 32
+    lea rcx,[tc_inc_stk]
+    add rcx,rax
+    mov rax,[rcx+0]
+    mov [tc_src_ptr],rax
+    mov rax,[rcx+8]
+    mov [tc_src_cur],rax
+    mov rax,[rcx+16]
+    mov [tc_src_end],rax
+    mov eax,[rcx+24]
+    mov [tc_line],eax
+    jmp .again
+.real_eof:
     mov dword [tc_tok],TK_EOF
 .ret:
     pop r13
@@ -4961,6 +5123,8 @@ tiny_c_compile:
     mov dword [tc_loop_sp],0
     mov dword [tc_sw_case_cnt],0
     mov dword [tc_sw_def_pc],-1
+    mov dword [tc_inc_sp],0
+    mov dword [tc_inc_seen],0
 
     ; Prime first token and parse all top-level declarations
     call tc_next
@@ -5008,6 +5172,8 @@ tiny_c_compile:
     mov dword [r13+TC_META_PC_DRAW],-1
     mov dword [r13+TC_META_PC_MAIN],-1
     mov dword [r13+TC_META_PC_MOUSE],-1
+    mov dword [r13+TC_META_PC_TOOL],-1
+    mov dword [r13+TC_META_PC_SELFTEST],-1
     mov dword [r13+TC_META_SEED],0x13579bdf
 
     ; Resolve well-known entry points
@@ -5049,11 +5215,30 @@ tiny_c_compile:
     lea rdi,[k_tc_fn_mouse]
     call tc_find_func
     test rax,rax
-    jz .ok
+    jz .e7
     mov ecx,[rax+FN_PC]
     mov [r13+TC_META_PC_MOUSE],ecx
+.e7:
+    lea rdi,[k_tc_fn_selftest]
+    call tc_find_func
+    test rax,rax
+    jz .e8
+    cmp dword [rax+FN_NPARAMS],0
+    jne .e8
+    mov ecx,[rax+FN_PC]
+    mov [r13+TC_META_PC_SELFTEST],ecx
+.e8:
+    lea rdi,[k_tc_fn_tool]
+    call tc_find_func
+    test rax,rax
+    jz .ok
+    cmp dword [rax+FN_NPARAMS],1
+    jne .ok
+    mov ecx,[rax+FN_PC]
+    mov [r13+TC_META_PC_TOOL],ecx
 
 .ok:
+    mov dword [tc_inc_deny_mask],0
     mov eax,1
     pop r15
     pop r14
@@ -5338,6 +5523,8 @@ tiny_c_exec:
     je .bi_memcpy
     cmp r8d,SYS_SNPRINTF
     je .bi_snprintf
+    cmp r8d,SYS_TOOL_OUT
+    je .bi_tool_out
     ; External host OS call: tc_os_call(edi=fn_id, rsi=args_ptr, edx=nargs, rcx=data_base)
     push r11
     mov edi,r8d
@@ -5352,6 +5539,48 @@ tiny_c_exec:
     test rax,rax
     jns .vm_loop
     neg rax
+    jmp .vm_loop
+
+.bi_tool_out:
+    ; tool_out(char *s = [rsi+0]) -> int bytes_appended
+    mov r8,[rsi+0]
+    mov r9,[tc_tool_out_ptr]
+    mov r10d,[tc_tool_out_len]
+    mov edx,[tc_tool_out_cap]
+    test edx,edx
+    jz .to_cap0
+    dec edx
+.to_cap0:
+    xor ecx,ecx
+.to_lp:
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    dec r11d
+    js .fault_steps
+    movzx eax,byte [r13+r8]
+    test al,al
+    jz .to_done
+    test r9,r9
+    jz .to_nxt
+    cmp r10d,edx
+    jae .to_nxt
+    mov [r9+r10],al
+    inc r10d
+    inc ecx
+.to_nxt:
+    inc r8
+    jmp .to_lp
+.to_done:
+    test r9,r9
+    jz .to_ret
+    cmp dword [tc_tool_out_cap],0
+    je .to_ret
+    mov byte [r9+r10],0
+    mov [tc_tool_out_len],r10d
+.to_ret:
+    mov eax,ecx
     jmp .vm_loop
 
 .bi_cos256:
@@ -6418,6 +6647,102 @@ tc_vm_snprintf:
     pop rbx
     ret
 
+; ----------------------------------------------------------------------------
+; tiny_c_exec_tool(rdi=code_buf, rsi=data_buf, rdx=meta64,
+;                  rcx=arg_ptr, r8d=arg_len, r9=out_buf, r10d=out_cap)
+;   -> rax = ret_val, rdx = fault_code (0=OK), rcx = out_len
+; Executes int on_tool(char *arg) in the app's live data sandbox, placing arg
+; non-destructively at align_up(TC_META_DATA_END, 8) and capturing tool_out().
+; ----------------------------------------------------------------------------
+tiny_c_exec_tool:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; code_buf
+    mov r13,rsi                         ; data_buf
+    mov r14,rdx                         ; meta64
+    mov r15,rcx                         ; arg_ptr
+    mov ebx,r8d                         ; arg_len
+    mov rbp,r9                          ; out_buf
+
+    mov byte [tc_vm_err],0
+    mov dword [tc_vm_fault],TC_FAULT_NONE
+    mov dword [tc_tool_out_len],0
+    mov [tc_tool_out_cap],r10d
+    test rbp,rbp
+    jz .no_zout
+    test r10d,r10d
+    jz .no_zout
+    mov byte [rbp],0
+.no_zout:
+    mov eax,[r14+TC_META_PC_TOOL]
+    cmp eax,0
+    jl .no_entry
+    cmp ebx,2047
+    jbe .len_ok
+    mov ebx,2047
+.len_ok:
+    mov eax,[r14+TC_META_DATA_END]
+    add eax,7
+    and eax,-8
+    cmp eax,TC_DATA_GUARD
+    jae .off_ok
+    mov eax,TC_DATA_GUARD
+.off_ok:
+    lea ecx,[eax+ebx+1]
+    cmp ecx,TC_DATA_STATIC_MAX
+    ja .arg_oob
+    lea rdi,[r13+rax]
+    test ebx,ebx
+    jz .arg_nul
+    test r15,r15
+    jz .arg_nul
+    mov rsi,r15
+    mov ecx,ebx
+    rep movsb
+.arg_nul:
+    mov byte [rdi],0
+    mov [tc_tool_out_ptr],rbp
+    mov dword [tc_tool_out_len],0
+    mov rdi,r12
+    mov rsi,r13
+    mov rdx,r14
+    mov ecx,[r14+TC_META_PC_TOOL]
+    mov r8d,eax                         ; arg0 = arg_off
+    mov r9d,1                           ; has_arg0 = 1
+    call tiny_c_exec
+    mov qword [tc_tool_out_ptr],0
+    mov ecx,[tc_tool_out_len]
+    jmp .out
+.no_entry:
+    lea rsi,[k_tc_f_badpc]
+    mov r8d,TC_FAULT_BADPC
+    jmp .err_out
+.arg_oob:
+    lea rsi,[k_tc_f_tool_arg]
+    mov r8d,TC_FAULT_OOB
+.err_out:
+    mov qword [tc_tool_out_ptr],0
+    mov [tc_vm_fault],r8d
+    lea rdi,[tc_vm_err]
+    lea r14,[rdi+126]
+    call tc_append_z
+    mov byte [rdi],0
+    xor eax,eax
+    mov edx,r8d
+    xor ecx,ecx
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; ============================================================================
 ; Section 9: 100% PIC-Safe Read-Only Tables & Diagnostic Strings
 ; ============================================================================
@@ -6554,6 +6879,7 @@ tc_builtin_table:
     dd SYS_SNPRINTF,  -3, k_bi_snprintf   - tc_builtin_table
     dd SYS_RTC_HMS,    0, k_bi_rtc_hms    - tc_builtin_table
     dd SYS_RTC_YMD,    0, k_bi_rtc_ymd    - tc_builtin_table
+    dd SYS_TOOL_OUT,   1, k_bi_tool_out   - tc_builtin_table
     dd -1, 0, 0
 k_bi_clear:      db 'clear',0
 k_bi_rect:       db 'rect',0
@@ -6595,6 +6921,7 @@ k_bi_memcpy:     db 'memcpy',0
 k_bi_snprintf:   db 'snprintf',0
 k_bi_rtc_hms:    db 'rtc_hms',0
 k_bi_rtc_ymd:    db 'rtc_ymd',0
+k_bi_tool_out:   db 'tool_out',0
 
 tc_atan256_oct:
     db 0,1,1,2,3,3,4,4,5,6,6,7,8,8,9,9
@@ -6612,6 +6939,7 @@ tc_sin256_q:
     dw 256
 
 k_tc_pp_define:   db 'define',0
+k_tc_pp_include:  db 'include',0
 k_tc_true:        db 'true',0
 k_tc_false:       db 'false',0
 k_tc_null:        db 'NULL',0
@@ -6621,13 +6949,18 @@ k_tc_fn_tick:     db 'on_tick',0
 k_tc_fn_draw:     db 'on_draw',0
 k_tc_fn_main:     db 'main',0
 k_tc_fn_mouse:    db 'on_mouse',0
+k_tc_fn_selftest: db 'lib_selftest',0
+k_tc_fn_tool:     db 'on_tool',0
 
 k_tc_line_pre:    db 'Line ',0
 k_tc_colon_sp:    db ': ',0
 k_tc_sq_open:     db " '",0
 k_tc_sq_close:    db "'",0
 
-k_tc_err_codefull:   db 'Bytecode buffer full (>4096 ops)',0
+k_tc_err_codefull:   db 'Bytecode buffer full (>8192 ops)',0
+k_tc_err_inc_nf:     db 'Unknown include',0
+k_tc_err_inc_depth:  db 'Include depth exceeded',0
+k_tc_err_inc_self:   db 'Self-include not allowed',0
 k_tc_err_datafull:   db 'Static data buffer full (>24 KiB)',0
 k_tc_err_cmt:        db 'Unterminated block comment',0
 k_tc_err_char:       db 'Invalid character literal',0
@@ -6662,3 +6995,4 @@ k_tc_f_div0:         db 'Division by zero',0
 k_tc_f_oob:          db 'Memory out of bounds',0
 k_tc_f_stack:        db 'Stack overflow/underflow',0
 k_tc_f_badpc:        db 'Invalid instruction pointer',0
+k_tc_f_tool_arg:     db 'Tool arg does not fit in app data sandbox',0

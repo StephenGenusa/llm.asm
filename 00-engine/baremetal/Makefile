@@ -27,7 +27,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test sm-count-test theme-test agent-harness-test chat-store-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test sm-count-test theme-test agent-harness-test chat-store-test doc-fs-test lib-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -393,7 +393,7 @@ build/test_tiny_c: tests/native_tiny_c.asm os/tiny_c.inc os/tiny_c_state.inc | b
 	nasm -Werror -f elf64 $< -o build/native_tiny_c.o
 	ld -z noexecstack -o $@ build/native_tiny_c.o
 
-build/test_mouse: tests/native_mouse.asm mouse.inc os/wm_split.inc os/app_fs.inc os/tiny_c.inc os/theme.inc os/os_data.inc state.inc | build
+build/test_mouse: tests/native_mouse.asm mouse.inc os/wm_split.inc os/app_fs.inc os/lib_fs.inc os/tiny_c.inc os/theme.inc os/os_data.inc state.inc | build
 	nasm -Werror -f elf64 $< -o build/native_mouse.o
 	ld -z noexecstack -o $@ build/native_mouse.o
 
@@ -453,7 +453,7 @@ build/libfat_test.so: tests/native_fat.asm drivers/usb_storage/fat.inc drivers/u
 build/app_fs_defs.inc: os/app_fs.inc | build
 	grep '^%define' $< > $@
 
-build/libapp_store_test.so: tests/native_app_store.asm tests/native_fat.asm os/app_store.inc os/app_store_state.inc os/doc_fs.inc \
+build/libapp_store_test.so: tests/native_app_store.asm tests/native_fat.asm os/app_store.inc os/app_store_state.inc os/doc_fs.inc os/lib_fs.inc \
 		drivers/usb_storage/fat.inc drivers/usb_storage/fat_state.inc build/app_fs_defs.inc | build
 	nasm -Werror -f elf64 $< -o build/native_app_store.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_app_store.o
@@ -467,8 +467,12 @@ build/libdoc_fs_test.so: tests/native_doc_fs.asm os/doc_fs.inc | build
 	nasm -Werror -f elf64 $< -o build/native_doc_fs.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_doc_fs.o
 
+build/liblib_fs_test.so: tests/native_lib_fs.asm os/lib_fs.inc | build
+	nasm -Werror -f elf64 $< -o build/native_lib_fs.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_lib_fs.o
+
 build/libcompaction_test.so: tests/native_compaction.asm os/compaction.inc os/compaction_state.inc \
-		os/chat_families.inc os/doc_fs.inc os/theme.inc os/os_data.inc hal/llm_ops.inc build/app_fs_defs.inc | build
+		os/chat_families.inc os/doc_fs.inc os/lib_fs.inc os/theme.inc os/os_data.inc hal/llm_ops.inc build/app_fs_defs.inc | build
 	nasm -Werror -f elf64 $< -o build/native_compaction.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_compaction.o
 
@@ -492,7 +496,7 @@ build/libtheme_test.so: tests/native_theme.asm os/theme.inc os/os_data.inc | bui
 	nasm -Werror -f elf64 $< -o build/native_theme.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_theme.o
 
-build/test_agent_harness: tests/native_agent_harness.asm os/agent_harness.inc net/http_buf.inc os/theme.inc os/chat_families.inc os/doc_fs.inc os/os_data.inc hal/llm_ops.inc state.inc build/app_fs_defs.inc | build
+build/test_agent_harness: tests/native_agent_harness.asm os/agent_harness.inc net/http_buf.inc os/theme.inc os/chat_families.inc os/doc_fs.inc os/lib_fs.inc os/tiny_c.inc os/tiny_c_state.inc os/os_data.inc hal/llm_ops.inc state.inc build/app_fs_defs.inc | build
 	nasm -Werror -f elf64 $< -o build/native_agent_harness.o
 	ld -z noexecstack -o $@ build/native_agent_harness.o
 
@@ -513,6 +517,9 @@ rtc-test: build/librtc_test.so tests/test_rtc.py
 
 doc-fs-test: build/libdoc_fs_test.so tests/test_doc_fs.py
 	python3 tests/test_doc_fs.py build/libdoc_fs_test.so
+
+lib-fs-test: build/liblib_fs_test.so tests/test_lib_fs.py
+	python3 tests/test_lib_fs.py build/liblib_fs_test.so
 
 compaction-test: build/libcompaction_test.so tests/test_compaction.py
 	python3 tests/test_compaction.py build/libcompaction_test.so
