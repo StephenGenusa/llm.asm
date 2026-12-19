@@ -76,3 +76,21 @@ make verify-sass TARGET=nvidia-ga10x NVDISASM=/usr/local/cuda/bin/nvdisasm
 Unchanged: `0xC56F`, `0xC7B5`, QMD v03_00, `gsp_ga10x.bin`, GMMU v2, the doorbell, and the whole SM86 kernel pack.
 
 Not yet done: other AD10x SKUs (4080 Super `2702`, 4080 `2704`, 4070 Ti `2782`, L40S `26B9`, L40 `26B5`, L4 `27B8`, RTX 6000 Ada `26B1`) are untested on bare metal and are not in the PCI table; console/HUD/`/health` strings still say "RTX 3090 GA102" in places.
+
+---
+
+## 5. Ada 120+-SM Runtime Optimizations (RTX 4090 / L40S)
+
+Both Linux-static (`nvrm.asm` SM query) and bare-metal UEFI (`baremetal/drivers/nvidia_ad10x/pci_ids.inc` & `nvidia_ga10x/pci_ids.inc` -> `q35_env+240` `ENV_SM_COUNT` -> `gpu_sm_count`) now report the real per-SKU SM count instead of defaulting to 80 in bare metal (`AD102` RTX 4090 = 128 SMs; `GA102` RTX 3090 = 82 SMs, RTX 3090 Ti = 84 SMs).
+
+When `gpu_sm_count >= 120`, `qwen35-moe` enables two 4-warp decode paths tuned for wide-SM Ada GPUs while keeping RTX 30xx (`<= 84` SMs) on its existing 1-warp paths with zero behavior change:
+
+1. **4-warp Hyper-Connection Q8_0 reads (`host_qwen4.asm`):** Uses `k_gemv_q8_4w` for Qwen4 Hyper-Connection read projections when `gpu_sm_count >= 120`.
+2. **4-warp narrow Q6_K DP4A decode (`host_graph.asm`):** Dispatches `k_matvec_q6_k_q8_1_4w` (4 warps/CTA, 1 row/CTA) for narrow Q6_K projections (`M <= 512`, `K >= 1024`) when `gpu_sm_count >= 120`.
+
+Verification targets (no GPU required):
+```sh
+make -C 00-engine/baremetal sm-count-test
+make -C 00-engine/kernels/sm86/qwen35-moe test-sm89-opt
+make -C 00-engine/kernels/sm86/qwen35-moe verify DISASM=/usr/local/cuda/bin/nvdisasm
+```

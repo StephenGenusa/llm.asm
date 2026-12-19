@@ -5,41 +5,41 @@
 ; GSP firmware path. Add new Ampere PCI IDs by appending one GPU_SKU row.
 ; ============================================================================
 
-%macro GPU_SKU 5
+%macro GPU_SKU 6
     dd ((%2 << 16) | %1)
     dd %3
     dd (%4 - gpu_pci_id_table)
     dd (k_arch_sm86 - gpu_pci_id_table)
     dd (%5 - gpu_pci_id_table)
-    dd 0
+    dd %6
 %endmacro
 
 align 8, db 0
 gpu_pci_id_table:
     ; --- GA102 Desktop & Workstation (24 GB / 12 GB / 10 GB / 48 GB) ---
-    GPU_SKU 0x10de, 0x2204, 1, k_sku_3090,   k_tdp_350w
-    GPU_SKU 0x10de, 0x2203, 1, k_sku_3090ti, k_tdp_450w
-    GPU_SKU 0x10de, 0x2208, 1, k_sku_3080ti, k_tdp_350w
-    GPU_SKU 0x10de, 0x220a, 1, k_sku_3080_12,k_tdp_350w
-    GPU_SKU 0x10de, 0x2206, 1, k_sku_3080,   k_tdp_320w
-    GPU_SKU 0x10de, 0x2216, 1, k_sku_3080,   k_tdp_320w
-    GPU_SKU 0x10de, 0x2230, 1, k_sku_a6000,  k_tdp_300w
-    GPU_SKU 0x10de, 0x2231, 1, k_sku_a5000,  k_tdp_230w
-    GPU_SKU 0x10de, 0x2232, 1, k_sku_a4500,  k_tdp_200w
-    GPU_SKU 0x10de, 0x2235, 3, k_sku_a40,    k_tdp_300w
+    GPU_SKU 0x10de, 0x2204, 1, k_sku_3090,   k_tdp_350w, 82
+    GPU_SKU 0x10de, 0x2203, 1, k_sku_3090ti, k_tdp_450w, 84
+    GPU_SKU 0x10de, 0x2208, 1, k_sku_3080ti, k_tdp_350w, 80
+    GPU_SKU 0x10de, 0x220a, 1, k_sku_3080_12,k_tdp_350w, 70
+    GPU_SKU 0x10de, 0x2206, 1, k_sku_3080,   k_tdp_320w, 68
+    GPU_SKU 0x10de, 0x2216, 1, k_sku_3080,   k_tdp_320w, 68
+    GPU_SKU 0x10de, 0x2230, 1, k_sku_a6000,  k_tdp_300w, 84
+    GPU_SKU 0x10de, 0x2231, 1, k_sku_a5000,  k_tdp_230w, 64
+    GPU_SKU 0x10de, 0x2232, 1, k_sku_a4500,  k_tdp_200w, 56
+    GPU_SKU 0x10de, 0x2235, 3, k_sku_a40,    k_tdp_300w, 84
     ; --- GA104 / GA106 Desktop & Workstation (8 GB / 12 GB / 16 GB) ---
-    GPU_SKU 0x10de, 0x2482, 1, k_sku_3070ti, k_tdp_290w
-    GPU_SKU 0x10de, 0x2484, 1, k_sku_3070,   k_tdp_220w
-    GPU_SKU 0x10de, 0x2488, 1, k_sku_3070,   k_tdp_220w
-    GPU_SKU 0x10de, 0x2486, 1, k_sku_3060ti, k_tdp_200w
-    GPU_SKU 0x10de, 0x2489, 1, k_sku_3060ti, k_tdp_200w
-    GPU_SKU 0x10de, 0x24b0, 1, k_sku_a4000,  k_tdp_140w
-    GPU_SKU 0x10de, 0x2503, 1, k_sku_3060,   k_tdp_170w
-    GPU_SKU 0x10de, 0x2504, 1, k_sku_3060,   k_tdp_170w
+    GPU_SKU 0x10de, 0x2482, 1, k_sku_3070ti, k_tdp_290w, 48
+    GPU_SKU 0x10de, 0x2484, 1, k_sku_3070,   k_tdp_220w, 46
+    GPU_SKU 0x10de, 0x2488, 1, k_sku_3070,   k_tdp_220w, 46
+    GPU_SKU 0x10de, 0x2486, 1, k_sku_3060ti, k_tdp_200w, 38
+    GPU_SKU 0x10de, 0x2489, 1, k_sku_3060ti, k_tdp_200w, 38
+    GPU_SKU 0x10de, 0x24b0, 1, k_sku_a4000,  k_tdp_140w, 48
+    GPU_SKU 0x10de, 0x2503, 1, k_sku_3060,   k_tdp_170w, 28
+    GPU_SKU 0x10de, 0x2504, 1, k_sku_3060,   k_tdp_170w, 28
     ; --- GA107 Laptop (RTX 3050 Mobile, 4 GB; OEM power varies) ---
-    GPU_SKU 0x10de, 0x25a2, 1, k_sku_3050_mobile, k_tdp_mobile
+    GPU_SKU 0x10de, 0x25a2, 1, k_sku_3050_mobile, k_tdp_mobile, 16
     ; --- GA104 Laptop (16 GB / 8 GB) ---
-    GPU_SKU 0x10de, 0x249c, 1, k_sku_3080m,  k_tdp_140w
+    GPU_SKU 0x10de, 0x249c, 1, k_sku_3080m,  k_tdp_140w, 48
     dd 0, 0, 0, 0, 0, 0
 
 k_sku_3090:    db ` GPU 0 :: RTX 3090 GA102 `,0

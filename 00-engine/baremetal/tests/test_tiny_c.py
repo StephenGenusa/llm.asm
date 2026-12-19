@@ -658,6 +658,61 @@ def test_sandbox_safety():
     print("PASS Sandbox safety (infinite loop, div-by-zero, INT64_MIN/-1, OOB array, NULL deref, stack overflow, memset bounds, bulk builtin step budget)")
 
 
+def test_trig_and_draw_builtins():
+    # 1. Exact cardinal, diagonal, negative, and wrap-around values for sin256/cos256
+    code = r"""
+#include <os.h>
+int main() {
+    if (sin256(0) != 0) return 1;
+    if (cos256(0) != 256) return 2;
+    if (sin256(64) != 256) return 3;
+    if (cos256(64) != 0) return 4;
+    if (sin256(128) != 0) return 5;
+    if (cos256(128) != -256) return 6;
+    if (sin256(192) != -256) return 7;
+    if (cos256(192) != 0) return 8;
+    if (sin256(32) != 181) return 9;
+    if (cos256(32) != 181) return 10;
+    if (sin256(-64) != -256) return 11;
+    if (cos256(-64) != 0) return 12;
+    if (sin256(256 + 64) != 256) return 13;
+    int a;
+    for (a = 0; a < 256; a++) {
+        int s = sin256(a);
+        int c = cos256(a);
+        int m2 = s * s + c * c;
+        if (m2 < 64500 || m2 > 66600) return 100 + a;
+        if (cos256(a) != sin256(a + 64)) return 400 + a;
+    }
+    return 0;
+}
+"""
+    rc, out, err = run_c(code)
+    assert rc == 0 and main_ret(out) == 0, f"sin256/cos256 failed: rc={rc} {out} {err}"
+
+    # 2. line() and circle() compile and emit expected draw syscalls
+    draw_code = r"""
+#include <os.h>
+void on_draw() {
+    clear(0x05070d);
+    line(10, 20, 110, 80, 0x38bdf8);
+    circle(200, 300, 25, 0xf97316);
+}
+"""
+    rc, out, err = run_c(draw_code)
+    assert rc == 0, f"line/circle draw failed: rc={rc} {out} {err}"
+    assert "DRAW line(10,20,110,80,0x38bdf8)" in out, f"Missing line draw: {out}"
+    assert "DRAW circle(200,300,25,0xf97316)" in out, f"Missing circle draw: {out}"
+
+    # 3. Wrong arity must be rejected at compile time
+    rc, out, _ = run_c("void on_draw() { line(1, 2, 3, 4); }")
+    assert rc == 2 and "COMPILE_ERR:" in out, f"Expected arity error for line: {out}"
+    rc, out, _ = run_c("void on_draw() { circle(1, 2, 3); }")
+    assert rc == 2 and "COMPILE_ERR:" in out, f"Expected arity error for circle: {out}"
+
+    print("PASS Trig and draw built-ins (sin256, cos256, line, circle)")
+
+
 if __name__ == "__main__":
     test_arithmetic_and_precedence()
     test_constant_operator_precedence()
@@ -672,4 +727,5 @@ if __name__ == "__main__":
     test_snake_game()
     test_diagnostics()
     test_sandbox_safety()
+    test_trig_and_draw_builtins()
     print("ALL TINY_C TESTS PASS")

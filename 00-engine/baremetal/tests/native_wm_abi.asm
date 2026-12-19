@@ -24,7 +24,6 @@ section .text
 fb_border_thick:
 fb_box:
 fb_glyph1x:
-fb_rect:
 fb_text1x:
 fb_text1x_clip:
 fb_text2x:
@@ -41,6 +40,27 @@ http_buf_fixed1:
 http_buf_u64:
 tui_fmt_s64:
 tui_fmt_u64:
+    ret
+
+; Count pixels drawn via fb_rect and assert every draw stays inside canvas bounds!
+fb_rect:
+    cmp dword [track_canvas_draws],0
+    je .done
+    cmp edi,APP_CANVAS_X
+    jl .oob
+    lea eax,[edi+edx]
+    cmp eax,APP_CANVAS_X + APP_CANVAS_W
+    jg .oob
+    cmp esi,APP_CANVAS_Y
+    jl .oob
+    lea eax,[esi+ecx]
+    cmp eax,APP_CANVAS_Y + APP_CANVAS_H
+    jg .oob
+    inc dword [canvas_rect_cnt]
+.done:
+    ret
+.oob:
+    inc dword [canvas_oob_cnt]
     ret
 
 http_buf_puts:
@@ -134,6 +154,56 @@ _start:
     test eax,eax
     jnz .fail2
 
+    ; 3. app_clip_line: clipped huge-coordinate line stays in-bounds, bounded, and preserves ABI
+    mov dword [track_canvas_draws],1
+    mov dword [canvas_rect_cnt],0
+    mov dword [canvas_oob_cnt],0
+    call load_sentinels
+    mov edi,-1000000
+    mov esi,100
+    mov edx,1000000
+    mov ecx,100
+    mov r8d,0x38bdf8
+    call app_clip_line
+    call check_sentinels
+    test eax,eax
+    jnz .fail3
+    cmp dword [canvas_oob_cnt],0
+    jne .fail3
+    cmp dword [canvas_rect_cnt],APP_CANVAS_W
+    jne .fail3
+
+    ; 4. app_clip_circle: normal circle + huge/negative radius safety + ABI preservation
+    mov dword [canvas_rect_cnt],0
+    call load_sentinels
+    mov edi,100
+    mov esi,100
+    mov edx,20
+    mov ecx,0xf97316
+    call app_clip_circle
+    call check_sentinels
+    test eax,eax
+    jnz .fail4
+    cmp dword [canvas_oob_cnt],0
+    jne .fail4
+    cmp dword [canvas_rect_cnt],0
+    je .fail4
+
+    ; Huge and negative radii must reject cleanly without hanging or drawing
+    mov dword [canvas_rect_cnt],0
+    mov edi,100
+    mov esi,100
+    mov edx,1000000
+    mov ecx,0xffffff
+    call app_clip_circle
+    mov edi,100
+    mov esi,100
+    mov edx,-5
+    mov ecx,0xffffff
+    call app_clip_circle
+    cmp dword [canvas_rect_cnt],0
+    jne .fail4
+
     xor edi,edi
     jmp .exit
 .fail1:
@@ -141,6 +211,12 @@ _start:
     jmp .exit
 .fail2:
     mov edi,2
+    jmp .exit
+.fail3:
+    mov edi,3
+    jmp .exit
+.fail4:
+    mov edi,4
 .exit:
     mov eax,60
     syscall
@@ -159,3 +235,6 @@ section .bss
     resb (-($-$$)) & (%1-1)
 %endmacro
 %include "state.inc"
+track_canvas_draws: resd 1
+canvas_rect_cnt:    resd 1
+canvas_oob_cnt:     resd 1

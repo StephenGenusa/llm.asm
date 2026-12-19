@@ -12,13 +12,14 @@
 ;   +8  : dd name_rel_off    (offset from gpu_pci_id_table to name zstr)
 ;   +12 : dd arch_rel_off    (offset from gpu_pci_id_table to arch zstr)
 ;   +16 : dd tdp_rel_off     (offset from gpu_pci_id_table to tdp zstr)
-;   +20 : dd reserved
+;   +20 : dd sm_count        (enabled SM count for this SKU, 0 = unknown)
 %define GPU_PCI_ENTRY_SIZE  24
 %define GPU_PCI_DEV_VENDOR  0
 %define GPU_PCI_FLAGS       4
 %define GPU_PCI_NAME_OFF    8
 %define GPU_PCI_ARCH_OFF    12
 %define GPU_PCI_TDP_OFF     16
+%define GPU_PCI_SM_COUNT    20
 
 ; Unified bare-metal GPU driver vtable (64 bytes, 8 function pointers)
 ; Each driver populates `gpu_ops_table` at init time:

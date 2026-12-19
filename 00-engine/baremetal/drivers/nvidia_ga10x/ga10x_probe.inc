@@ -60,6 +60,8 @@ gpu_probe:
     mov edx,[rax+GPU_PCI_TDP_OFF]
     add rdx,rsi
     mov [gpu_tdp_ptr],rdx
+    mov edx,[rax+GPU_PCI_SM_COUNT]
+    mov [gpu_sm_count_detected],edx
     mov rax,[r12+8]             ; BAR0
     mov [gpu_bar0],rax
     mov rax,[r12+16]            ; BAR1

@@ -8,23 +8,23 @@
 ; and QMD SASS_VERSION 0x89.
 ; ============================================================================
 
-%macro GPU_SKU 5
+%macro GPU_SKU 6
     dd ((%2 << 16) | %1)
     dd %3
     dd (%4 - gpu_pci_id_table)
     dd (k_arch_sm89 - gpu_pci_id_table)
     dd (%5 - gpu_pci_id_table)
-    dd 0
+    dd %6
 %endmacro
 
 align 8, db 0
 gpu_pci_id_table:
     ; --- AD102 Desktop (24 GB) - verified bare-metal on RTX 4090 10de:2684 ---
-    GPU_SKU 0x10de, 0x2684, 1, k_sku_4090,   k_tdp_450w
+    GPU_SKU 0x10de, 0x2684, 1, k_sku_4090,   k_tdp_450w, 128
     ; --- AD102 data center (48 GB): board with an ERoT, granted in ga10x_probe ---
-    GPU_SKU 0x10de, 0x26b9, 1, k_sku_l40s,   k_tdp_350w
+    GPU_SKU 0x10de, 0x26b9, 1, k_sku_l40s,   k_tdp_350w, 142
     ; --- AD104 data center (24 GB) ---
-    GPU_SKU 0x10de, 0x27b8, 1, k_sku_l4,     k_tdp_72w
+    GPU_SKU 0x10de, 0x27b8, 1, k_sku_l4,     k_tdp_72w,  58
     dd 0, 0, 0, 0, 0, 0
 
 k_sku_4090:    db ` GPU 0 :: RTX 4090 AD102 `,0

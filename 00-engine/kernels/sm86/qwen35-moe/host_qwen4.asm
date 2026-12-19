@@ -618,6 +618,7 @@ qwen4_clear_state:
     mov dword [mtp_q_tail],0
     mov qword [mtp_draft_rounds],0
     mov qword [mtp_draft_acc],0
+    call suffix_draft_reset
     mov rax,[hc_dim]
     imul rax,36
     mov rdi,[stage]
@@ -871,7 +872,14 @@ emit_hc_read:
     mov rdx,[s_hc_lo]
     xor ecx,ecx
     xor r8d,r8d
+%ifdef SASS_SM120
     mov r9d,HC_PREFER_4W
+%else
+    ; Ada 120+-SM class (RTX 4090 / L40S): 4 warps/row across K=8192; 30xx stays 1-warp
+    xor r9d,r9d
+    cmp dword [gpu_sm_count],120
+    setae r9b
+%endif
     call emit_fast_gemv
 
     ; 3. Optional s_hc_inj = sR_norm @ inj_t.T  ([batch, 8192] -> [batch, 4])
@@ -882,7 +890,13 @@ emit_hc_read:
     mov rdx,[s_hc_inj]
     xor ecx,ecx
     xor r8d,r8d
+%ifdef SASS_SM120
     mov r9d,HC_PREFER_4W
+%else
+    xor r9d,r9d
+    cmp dword [gpu_sm_count],120
+    setae r9b
+%endif
     call emit_fast_gemv
 .no_inj:
 
@@ -1941,27 +1955,51 @@ mtp_decode_step_and_head:
 
     mov [mtp_vtoks],edi             ; vtoks[0] = tok_0
 
-    ; 2. Draft MTP_K tokens via pre-baked blk.40 pools (zero QMD rebuild!)
+    ; 2. Draft MTP_K tokens: try zero-VRAM CPU SuffixDrafter first (0 GPU launches!),
+    ;    filling any remaining slots via pre-baked blk.40 pools.
+    xor r12d,r12d
+    mov rax,[position]
+    cmp rax,65536
+    jae .mtp_sd_fill
+    mov edx,[mtp_vtoks+0]
+    mov [sample_history+rax*4],edx
+    lea rsi,[rax+1]
+    lea rdi,[sample_history]
+    mov edx,MTP_K
+    lea rcx,[mtp_vtoks+4]
+    mov r8,[vocab]
+    call suffix_draft_propose
+    mov r12d,eax                    ; r12d = suffix-drafted slots (0..MTP_K)
+.mtp_sd_fill:
+    cmp r12d,1
+    jae .mtp_sd_k2
     mov edi,[mtp_vtoks+0]
     mov rsi,[mtp_pos]
     xor edx,edx
     call mtp_run_static_draft
     mov [mtp_vtoks+4],eax           ; d1
+.mtp_sd_k2:
 %if MTP_K >= 2
-    mov edi,eax
+    cmp r12d,2
+    jae .mtp_sd_k3
+    mov edi,[mtp_vtoks+4]
     mov rsi,[mtp_pos]
     inc rsi
     mov edx,1
     call mtp_run_static_draft
     mov [mtp_vtoks+8],eax           ; d2
+.mtp_sd_k3:
 %endif
 %if MTP_K >= 3
-    mov edi,eax
+    cmp r12d,3
+    jae .mtp_sd_done
+    mov edi,[mtp_vtoks+8]
     mov rsi,[mtp_pos]
     add rsi,2
     mov edx,1
     call mtp_run_static_draft
     mov [mtp_vtoks+12],eax          ; d3
+.mtp_sd_done:
 %endif
 
     ; 3. Record ple_prev snapshots before staging PLE for [tok_0, d1..dK]
@@ -2115,3 +2153,5 @@ mtp_decode_step_and_head:
     pop r12
     pop rbx
     ret
+
+%include "suffix_draft.inc"

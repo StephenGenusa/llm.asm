@@ -27,7 +27,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test theme-test agent-harness-test chat-store-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test sm-count-test theme-test agent-harness-test chat-store-test doc-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -480,6 +480,14 @@ build/libbm_prefix_test.so: tests/native_bm_prefix.asm qwen35/bm_prefix.inc | bu
 	nasm -Werror -f elf64 $< -o build/native_bm_prefix.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_bm_prefix.o
 
+build/libsm_count_ad10x.so: tests/native_sm_count.asm hal/gpu_ops.inc drivers/nvidia_ad10x/pci_ids.inc | build
+	nasm -Werror -f elf64 -DGPU_TARGET_AD10X $< -o build/native_sm_count_ad10x.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_sm_count_ad10x.o
+
+build/libsm_count_ga10x.so: tests/native_sm_count.asm hal/gpu_ops.inc drivers/nvidia_ga10x/pci_ids.inc | build
+	nasm -Werror -f elf64 -DGPU_TARGET_GA10X $< -o build/native_sm_count_ga10x.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_sm_count_ga10x.o
+
 build/libtheme_test.so: tests/native_theme.asm os/theme.inc os/os_data.inc | build
 	nasm -Werror -f elf64 $< -o build/native_theme.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_theme.o
@@ -496,6 +504,9 @@ theme-test: build/libtheme_test.so tests/test_theme.py
 
 bm-prefix-test: build/libbm_prefix_test.so tests/test_bm_prefix.py
 	python3 tests/test_bm_prefix.py build/libbm_prefix_test.so
+
+sm-count-test: build/libsm_count_ad10x.so build/libsm_count_ga10x.so tests/test_sm_count.py
+	python3 tests/test_sm_count.py build/libsm_count_ad10x.so build/libsm_count_ga10x.so
 
 rtc-test: build/librtc_test.so tests/test_rtc.py
 	python3 tests/test_rtc.py build/librtc_test.so
@@ -775,7 +786,7 @@ $(M5B)/q8_imma.inc: $(M5_Q35)/base_kernels/kernels_prefill_sm86.asm
 
 $(M5B)/decode_quant.inc: $(M5_Q35)/base_kernels/kernels_q4k_dp4a_sm86.asm
 	mkdir -p $(@D)
-	awk '/^; KERNEL / { keep = ($$3 == "1:" || $$3 == "6:") } /^%macro EMIT_Q4K_DP4A_COMPUTE/ { macro = 1 } /^%macro EMIT_Q6K_DP4A_LD_A/ { keep = 1 } keep || macro { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" } /^%endmacro/ { macro = 0 }' $< > $@
+	awk '/^; KERNEL / { keep = ($$3 == "1:" || $$3 == "6:" || $$3 == "7:") } /^%macro EMIT_Q4K_DP4A_COMPUTE/ { macro = 1 } /^%macro EMIT_Q6K_DP4A_LD_A/ { keep = 1 } keep || macro { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" } /^%endmacro/ { macro = 0 }' $< > $@
 
 $(M5B)/swiglu_q8.inc: $(M3_DENSE)/kernels_prefill_sm86.asm
 	mkdir -p $(@D)

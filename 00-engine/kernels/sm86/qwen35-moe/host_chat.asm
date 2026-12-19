@@ -128,13 +128,16 @@ run_turn:
     jb .full
     cmp qword [processed],0
     je .end
-%if %1
+    ; Always populate sample_history[position..] (clamped to 65536) for repeat_penalty & SuffixDrafter
     mov rdi,[position]
+    mov rcx,[processed]
+    lea rax,[rdi+rcx]
+    cmp rax,65536
+    ja .skip_hist_pf
     lea rdi,[sample_history+rdi*4]
     mov rsi,text_ids
-    mov rcx,[processed]
     rep movsd
-%endif
+.skip_hist_pf:
     lea rsi,[text_ids]
     mov rdx,[processed]
     call prefill_ids
@@ -173,11 +176,12 @@ run_turn:
     lea rdi,[newline]
     call sys_write_str
 .commit:
-%if %1
     mov rcx,[position]
+    cmp rcx,65536
+    jae .skip_hist_tok
     mov eax,[next_id]
     mov [sample_history+rcx*4],eax
-%endif
+.skip_hist_tok:
     dec qword [remaining]
     jz .commit_last
     mov rax,[position]

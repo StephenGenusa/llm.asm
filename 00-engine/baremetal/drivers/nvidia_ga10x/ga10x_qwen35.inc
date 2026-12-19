@@ -926,6 +926,8 @@ ga102_run_qwen35:
     mov [rbx+224],rax                   ; ENV_PLE_BASE (0 if no PLE shard)
     mov rax,[q35_ple_size]
     mov [rbx+232],rax                   ; ENV_PLE_SIZE
+    mov eax,[gpu_sm_count_detected]
+    mov [rbx+240],rax                   ; ENV_SM_COUNT (per-SKU SM count, 0 = unknown)
 
 %ifdef BM_DIAG
     call q35_diag_vram                  ; D1/D2 lines (make DIAG=1)

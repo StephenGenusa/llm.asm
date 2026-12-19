@@ -382,6 +382,7 @@ db '- app_list(): list apps and docs in RAM-FS.',10
 %endif
 db '- app_read(name): read source code of an app.',10
 db '- app_write(name, code, lang="c", open=true): save, compile & hot-reload C app live in Right Pane (or lang="web" HTML at /apps/<name>).',10
+db '- app_patch(name, find, replace, open=true): replace a snippet in an existing app, recompile & hot-reload.',10
 db '- app_run(name): open an existing app in Right Pane.',10
 %ifdef USB_MSC
 db '- app_save(name): save an app and the doc of that name to the boot drive, so they are still there after a reboot. Without a name: all apps and docs.',10
@@ -402,11 +403,14 @@ db 'Standard C <os.h> API for lang="c" apps (464x664 canvas, colors 0xRRGGBB):',
 db 'void clear(int rgb);',10
 db 'void rect(int x,int y,int w,int h,int rgb);',10
 db 'void box(int x,int y,int w,int h,int fill,int border); // paints fill (0 = black, never transparent), then the border: draw a box before what goes inside it',10
+db 'void line(int x0,int y0,int x1,int y1,int rgb);',10
+db 'void circle(int cx,int cy,int r,int rgb);',10
 db 'void text(int x,int y,char *s,int rgb);  // 8x8',10
 db 'void text2(int x,int y,char *s,int rgb); // 16x16',10
 db 'void num(int x,int y,int v,int rgb);     // 8x8 int',10
 db 'void num2(int x,int y,int v,int rgb);    // 16x16 int',10
 db 'int strlen(char *s); char *itoa(int v,char *buf); int abs(int x); int rand(); int strcmp(char *a,char *b); char *strcpy(char *d,char *s);',10
+db 'int sin256(int a); int cos256(int a); // a in 0..255 (full circle) -> -256..256',10
 db 'int win_w(); int win_h(); int time_ms();',10
 db 'int gpu_temp();    // degrees C',10
 db 'int vram_used();   // MiB (not bytes)',10
@@ -424,7 +428,7 @@ db 'void on_key(int k){if(k==43)n++; if(k==45)n--;}',10
 db 'void on_mouse(int b){int x=mouse_x(); int y=mouse_y(); if(b==1 && x>=20 && x<100 && y>=110 && y<140)n++;} // click inside the button',10
 db 'void on_draw(){clear(0x0d1117);text2(20,20,"CNT",0x38bdf8);num2(20,60,n,0x4ade80);rect(20,110,80,30,0x1f6feb);text(52,121,"+1",0xffffff);}',10
 db 'For clickable buttons: draw each with rect()+text() in on_draw and test mouse_x()/mouse_y() against the same rectangles in on_mouse.',10
-db 'Use tools ONLY when asked to inspect/change the OS, theme, apps, or Web UI, or to fetch a URL. For greetings or casual chat (hi, hey, dude, general questions), reply directly in plain text with NO tool calls. After tools finish, always give a brief plain-text reply. Write concise, complete C using ONLY int/char/void/bool (NO float, NO double, NO struct, NO typedef; use int arrays and fixed-point math for 3D) and fix any compiler line error if reported.',0
+db 'Use tools ONLY when asked to inspect/change the OS, theme, apps, or Web UI, or to fetch a URL. For greetings or casual chat (hi, hey, dude, general questions), reply directly in plain text with NO tool calls. After tools finish, always give a brief plain-text reply. Keep reasoning brief: outline the plan in a few bullets, NEVER write full C code listings inside thinking, and emit the tool call right away. For complex apps, write a minimal working v1 with app_write first, then expand it with app_patch. Write concise, complete C using ONLY int/char/void/bool (NO float, NO double, NO struct, NO typedef; use int arrays and fixed-point math for 3D) and fix any compiler line error if reported.',0
 K_AGENT_SYS_PROMPT_LEN equ ($ - k_agent_sys_prompt - 1)
 
 ; Tool names & argument JSON keys
@@ -433,6 +437,7 @@ k_tn_set_theme:    db 'set_theme',0
 k_tn_app_list:     db 'app_list',0
 k_tn_app_read:     db 'app_read',0
 k_tn_app_write:    db 'app_write',0
+k_tn_app_patch:    db 'app_patch',0
 k_tn_app_run:      db 'app_run',0
 k_tn_read_webui:   db 'read_web_ui',0
 k_tn_patch_webui:  db 'patch_web_ui',0
@@ -558,6 +563,9 @@ k_ar_not_found:    db '{"ok":false,"error":"App not found"}',0
 k_ar_hg_console:   db '{"ok":false,"error":"http_get only works from the local console"}',0
 k_ar_hg_console_ui: db 'local console only',0
 k_ar_find_nf:      db '{"ok":false,"error":"find substring not found in web_ui"}',0
+k_ar_ap_args:      db '{"ok":false,"error":"app_patch needs name and find"}',0
+k_ar_ap_nf:        db '{"ok":false,"error":"find substring not found in app"}',0
+k_ar_ap_big:       db '{"ok":false,"error":"Source exceeds 16 KiB limit"}',0
 k_ar_th_acc:       db ',"accent":"',0
 k_ar_th_bgc:       db '","bg_canvas":"',0
 k_ar_th_bgt:       db '","bg_chat":"',0
@@ -645,6 +653,9 @@ k_os_eff_high:     db '[Reasoning effort: HIGH]',10,0
 k_os_eff_xhigh:    db '[Reasoning effort: XHIGH]',10,0
 k_os_eff_usage:    db 'Usage: /effort off|low|high|xhigh',10,0
 k_os_think_hdr:    db '[THINK] ',0
+k_os_think_lim:    db ' [think limit]',10,0
+k_os_think_nudge:  db 10,'Okay, I have a clear plan. Let me act now.',10,0
+K_OS_THINK_NUDGE_LEN equ ($ - k_os_think_nudge - 1)
 k_os_coding_s:     db '[coding',0
 k_os_coding_e:     db ']',10,0
 k_os_reset_msg:    db '[OS reset to factory defaults]',10,0

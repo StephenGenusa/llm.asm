@@ -38,7 +38,7 @@ extern k_moe_router_topk_sm86,k_rope,k_attn128,k_attn256
 extern k_embed_q8_fast,k_gemv_q8_1w,k_gemv_q8_4w,k_gemv_q8_swiglu_1w,k_gemv_q8_swiglu_4w
 extern k_gemv_q4k_1w,k_moe_gate_up_swiglu_q4k,k_moe_down_q5k_accum,k_moe_down_q4k_accum,k_gemv_q6k_1w,k_gemv_f32_4w
 extern k_rmsnorm_256,k_conv4_l2_fused,k_delta128_fast,k_rmsnorm_swiglu_heads
-extern k_quant_q8_1_vec,k_matvec_q6_k_q8_1,k_moe_gate_up_dp4a,k_moe_gate_up_dp4a_softmax
+extern k_quant_q8_1_vec,k_matvec_q6_k_q8_1,k_matvec_q6_k_q8_1_4w,k_moe_gate_up_dp4a,k_moe_gate_up_dp4a_softmax
 extern k_flash256_half
 extern k_gemv_q8_planar
 extern k_shared_gu_q8_dp4a
@@ -93,6 +93,7 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define ENV_OS_RUN          216
 %define ENV_PLE_BASE        224
 %define ENV_PLE_SIZE        232
+%define ENV_SM_COUNT        240   ; per-SKU SM count from pci_ids.inc (0 = unknown -> 80)
 
 ; Shared HUD metrics struct offsets (matches ui/tui_hud.inc)
 %define HM_CTX_POS          0
@@ -123,6 +124,7 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define LLM_OPS_SET_JSON        80
 %define BM_DEF_TOP_P            __?float32?__(0.95)     ; Qwen's recommended thinking-mode settings
 %define BM_DEF_TOP_K            20
+%define BM_DEF_REPEAT_PEN       __?float32?__(1.05)     ; mild anti-loop penalty over last 64 tokens
 
 %define LLM_INFO_NAME_PTR       0
 %define LLM_INFO_ARCH_PTR       8
@@ -160,6 +162,8 @@ bm_qwen35_entry:
     push r15
     mov [bm_env_ptr],rdi
     mov [bm_saved_rsp],rsp
+    mov eax,[rdi+ENV_SM_COUNT]
+    mov [gpu_sm_count],eax
     fninit
 
     ; Default engine configuration (auto-sized FP16 KV up to 64K, IMMA Tensor Cores)
@@ -176,6 +180,7 @@ bm_qwen35_entry:
     mov dword [temperature],__?float32?__(0.6)
     mov dword [sample_p],BM_DEF_TOP_P
     mov dword [sample_k],BM_DEF_TOP_K
+    mov dword [repeat_penalty],BM_DEF_REPEAT_PEN
     rdtsc                               ; seed the xorshift sampler (no getrandom here)
     shl rdx,32
     or rax,rdx

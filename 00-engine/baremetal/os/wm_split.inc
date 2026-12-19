@@ -2527,6 +2527,343 @@ app_clip_box:
     pop rbx
     ret
 
+; Internal helper for app_clip_line: Cohen-Sutherland outcode for (rax=x, rdx=y) -> ecx
+app_line_code:
+    xor ecx,ecx
+    test rax,rax
+    jns .c_r
+    or ecx,1
+    jmp .c_y
+.c_r:
+    cmp rax,APP_CANVAS_W - 1
+    jle .c_y
+    or ecx,2
+.c_y:
+    test rdx,rdx
+    jns .c_b
+    or ecx,4
+    ret
+.c_b:
+    cmp rdx,APP_CANVAS_H - 1
+    jle .c_done
+    or ecx,8
+.c_done:
+    ret
+
+; app_clip_line(edi=x0, esi=y0, edx=x1, ecx=y1, r8d=rgb)
+; 64-bit Cohen-Sutherland clip + bounded Bresenham rasterizer (safe on huge coords).
+app_clip_line:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,48
+    ; [rsp+0]  = rgb (u32)
+    ; [rsp+8]  = dx (s32)
+    ; [rsp+12] = dy (s32)
+    ; [rsp+16] = sx (s32)
+    ; [rsp+20] = sy (s32)
+    ; [rsp+24] = err (s32)
+    ; [rsp+28] = clip_iters / step_cap (u32)
+    mov [rsp+0],r8d
+    movsxd r12,edi                      ; x0
+    movsxd r13,esi                      ; y0
+    movsxd r14,edx                      ; x1
+    movsxd r15,ecx                      ; y1
+    mov dword [rsp+28],8
+
+.clip_lp:
+    mov rax,r12
+    mov rdx,r13
+    call app_line_code
+    mov ebx,ecx                         ; c0
+    mov rax,r14
+    mov rdx,r15
+    call app_line_code
+    mov ebp,ecx                         ; c1
+    mov eax,ebx
+    or eax,ebp
+    jz .raster
+    mov eax,ebx
+    and eax,ebp
+    jnz .done
+    dec dword [rsp+28]
+    js .done
+
+    ; Choose outcode of endpoint outside the box (prefer c0)
+    mov r11d,ebx
+    test r11d,r11d
+    jnz .have_out
+    mov r11d,ebp
+.have_out:
+    test r11d,8                         ; y > H-1
+    jz .chk_top
+    mov rcx,r15
+    sub rcx,r13                         ; dy = y1 - y0
+    jz .done
+    mov rax,APP_CANVAS_H - 1
+    sub rax,r13
+    mov r9,r14
+    sub r9,r12                          ; dx = x1 - x0
+    imul rax,r9
+    cqo
+    idiv rcx
+    add rax,r12                         ; nx
+    mov r10,APP_CANVAS_H - 1            ; ny
+    jmp .apply_clip
+.chk_top:
+    test r11d,4                         ; y < 0
+    jz .chk_right
+    mov rcx,r15
+    sub rcx,r13
+    jz .done
+    mov rax,r13
+    neg rax                             ; 0 - y0
+    mov r9,r14
+    sub r9,r12
+    imul rax,r9
+    cqo
+    idiv rcx
+    add rax,r12
+    xor r10d,r10d                       ; ny = 0
+    jmp .apply_clip
+.chk_right:
+    test r11d,2                         ; x > W-1
+    jz .do_left
+    mov rcx,r14
+    sub rcx,r12
+    jz .done
+    mov rax,APP_CANVAS_W - 1
+    sub rax,r12
+    mov r9,r15
+    sub r9,r13
+    imul rax,r9
+    cqo
+    idiv rcx
+    add rax,r13                         ; ny
+    mov r10,rax
+    mov rax,APP_CANVAS_W - 1            ; nx
+    jmp .apply_clip
+.do_left:
+    mov rcx,r14
+    sub rcx,r12
+    jz .done
+    mov rax,r12
+    neg rax                             ; 0 - x0
+    mov r9,r15
+    sub r9,r13
+    imul rax,r9
+    cqo
+    idiv rcx
+    add rax,r13                         ; ny
+    mov r10,rax
+    xor eax,eax                         ; nx = 0
+.apply_clip:
+    test ebx,ebx
+    jz .upd_p1
+    mov r12,rax
+    mov r13,r10
+    jmp .clip_lp
+.upd_p1:
+    mov r14,rax
+    mov r15,r10
+    jmp .clip_lp
+
+.raster:
+    ; Both endpoints are strictly inside [0..W-1] x [0..H-1]
+    mov eax,r14d
+    sub eax,r12d
+    mov ecx,1
+    test eax,eax
+    jns .dx_ok
+    neg eax
+    mov ecx,-1
+.dx_ok:
+    mov [rsp+8],eax                     ; dx
+    mov [rsp+16],ecx                    ; sx
+
+    mov edx,r15d
+    sub edx,r13d
+    mov ecx,1
+    test edx,edx
+    jns .dy_ok
+    neg edx
+    mov ecx,-1
+.dy_ok:
+    mov [rsp+12],edx                    ; dy
+    mov [rsp+20],ecx                    ; sy
+    sub eax,edx                         ; err = dx - dy
+    mov [rsp+24],eax
+    mov dword [rsp+28],1024             ; hard defense-in-depth cap
+
+.pix_lp:
+    mov edi,r12d
+    mov esi,r13d
+    mov edx,1
+    mov ecx,1
+    mov r8d,[rsp+0]
+    call app_clip_rect
+    cmp r12d,r14d
+    jne .step
+    cmp r13d,r15d
+    je .done
+.step:
+    dec dword [rsp+28]
+    jz .done
+    mov eax,[rsp+24]                    ; err
+    lea ecx,[eax+eax]                   ; e2 = 2 * err
+    mov edx,[rsp+12]                    ; dy
+    neg edx                             ; -dy
+    cmp ecx,edx
+    jle .no_x
+    add eax,edx                         ; err -= dy
+    add r12d,[rsp+16]                   ; x0 += sx
+.no_x:
+    mov edx,[rsp+8]                     ; dx
+    cmp ecx,edx
+    jge .no_y
+    add eax,edx                         ; err += dx
+    add r13d,[rsp+20]                   ; y0 += sy
+.no_y:
+    mov [rsp+24],eax
+    jmp .pix_lp
+
+.done:
+    add rsp,48
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; app_clip_circle(edi=cx, esi=cy, edx=r, ecx=rgb)
+; Midpoint circle outline with radius/viewport bounds (safe on huge/negative r).
+app_clip_circle:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    test edx,edx
+    js .done
+    cmp edx,1024
+    ja .done
+    ; Quick bounding-box reject against [0..W-1] x [0..H-1]
+    movsxd rax,edi
+    movsxd r8,edx
+    mov r9,rax
+    add r9,r8
+    js .done
+    mov r9,rax
+    sub r9,r8
+    cmp r9,APP_CANVAS_W
+    jge .done
+    movsxd rax,esi
+    mov r9,rax
+    add r9,r8
+    js .done
+    mov r9,rax
+    sub r9,r8
+    cmp r9,APP_CANVAS_H
+    jge .done
+
+    mov r12d,edi                        ; cx
+    mov r13d,esi                        ; cy
+    mov r14d,edx                        ; x = r
+    xor r15d,r15d                       ; y = 0
+    mov ebx,ecx                         ; rgb
+    mov ebp,1
+    sub ebp,edx                         ; err = 1 - r
+
+.circ_lp:
+    cmp r14d,r15d
+    jl .done
+    ; Plot 8 symmetric octant points
+    lea edi,[r12d+r14d]
+    lea esi,[r13d+r15d]
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    lea edi,[r12d+r15d]
+    lea esi,[r13d+r14d]
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    mov edi,r12d
+    sub edi,r15d
+    lea esi,[r13d+r14d]
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    mov edi,r12d
+    sub edi,r14d
+    lea esi,[r13d+r15d]
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    mov edi,r12d
+    sub edi,r14d
+    mov esi,r13d
+    sub esi,r15d
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    mov edi,r12d
+    sub edi,r15d
+    mov esi,r13d
+    sub esi,r14d
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    lea edi,[r12d+r15d]
+    mov esi,r13d
+    sub esi,r14d
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+    lea edi,[r12d+r14d]
+    mov esi,r13d
+    sub esi,r15d
+    mov edx,1
+    mov ecx,1
+    mov r8d,ebx
+    call app_clip_rect
+
+    inc r15d                            ; y++
+    test ebp,ebp
+    jns .dec_x
+    lea eax,[r15d*2+1]
+    add ebp,eax
+    jmp .circ_lp
+.dec_x:
+    dec r14d                            ; x--
+    mov eax,r15d
+    sub eax,r14d
+    lea eax,[eax*2+1]
+    add ebp,eax
+    jmp .circ_lp
+
+.done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; app_clip_text1x(edi=rx, esi=ry, rdx=zstr, ecx=rgb, r9=max_end_ptr)
 app_clip_text1x:
     push rbx
@@ -2631,6 +2968,10 @@ tc_os_call:
     je .do_rect
     cmp ebx,SYS_BOX
     je .do_box
+    cmp ebx,SYS_LINE
+    je .do_line
+    cmp ebx,SYS_CIRCLE
+    je .do_circle
     cmp ebx,SYS_TEXT
     je .do_text
     cmp ebx,SYS_TEXT2
@@ -2709,6 +3050,25 @@ tc_os_call:
     mov r8d,[r12+32]
     mov r9d,[r12+40]
     call app_clip_box
+    xor eax,eax
+    jmp .ret
+
+.do_line:
+    mov edi,[r12+0]
+    mov esi,[r12+8]
+    mov edx,[r12+16]
+    mov ecx,[r12+24]
+    mov r8d,[r12+32]
+    call app_clip_line
+    xor eax,eax
+    jmp .ret
+
+.do_circle:
+    mov edi,[r12+0]
+    mov esi,[r12+8]
+    mov edx,[r12+16]
+    mov ecx,[r12+24]
+    call app_clip_circle
     xor eax,eax
     jmp .ret
 

@@ -157,6 +157,72 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertEqual(cr["total_bytes"], 4000)
         self.assertEqual(len(cr["text"]), 768)
 
+    def test_think_budget_forces_close_and_completes_reply(self):
+        # effort=low (2048 budget) with max_gen=12288: endless thinking must be
+        # cut off at 2048 tokens by prefilling wrap-up + </think>, allowing the
+        # model to emit "DONE" and finish cleanly with finish_reason=0 (stop).
+        data = self.run_tool("think_cut_low")
+        self.assertEqual(data["prefills"], 2)
+        self.assertEqual(data["saw_close"], 1)
+        self.assertEqual(data["think_toks"], 2048)
+        self.assertEqual(data["finish"], 0)
+        self.assertEqual(data["in_think"], 0)
+        self.assertIn("DONE", data["out"])
+
+    def test_think_budget_clamps_to_half_small_max_gen(self):
+        # effort=xhigh (8192) on small max_gen=64 must clamp think budget to 32.
+        data = self.run_tool("think_cut_small")
+        self.assertEqual(data["prefills"], 2)
+        self.assertEqual(data["saw_close"], 1)
+        self.assertEqual(data["think_toks"], 32)
+        self.assertEqual(data["finish"], 0)
+        self.assertEqual(data["in_think"], 0)
+        self.assertIn("DONE", data["out"])
+
+    def test_think_natural_close_does_not_trigger_cutoff(self):
+        # Model closing </think> naturally at 5 tokens must NOT trigger cutoff prefill.
+        data = self.run_tool("think_natural")
+        self.assertEqual(data["prefills"], 1)
+        self.assertEqual(data["saw_close"], 0)
+        self.assertEqual(data["think_toks"], 5)
+        self.assertEqual(data["finish"], 0)
+        self.assertEqual(data["in_think"], 0)
+        self.assertIn("DONE", data["out"])
+
+    def test_app_patch_replaces_snippet_and_recompiles(self):
+        data = self.run_tool("app_patch_ok")
+        self.assertTrue(data["resp"]["ok"])
+        self.assertEqual(data["resp"]["name"], HOSTILE_APP)
+        self.assertEqual(data["written"], "int x = 42;\nint y = 2;\n")
+
+    def test_app_patch_errors_on_missing_snippet_app_or_overflow(self):
+        nf = self.run_tool("app_patch_nf")
+        self.assertFalse(nf["ok"])
+        self.assertIn("not found", nf["error"].lower())
+
+        noapp = self.run_tool("app_patch_noapp")
+        self.assertFalse(noapp["ok"])
+        self.assertIn("not found", noapp["error"].lower())
+
+        big = self.run_tool("app_patch_big")
+        self.assertFalse(big["ok"])
+        self.assertIn("16 kib", big["error"].lower())
+
+    def test_sys_prompt_documents_app_patch_and_concise_thinking(self):
+        out = subprocess.run(
+            [str(BIN), "sys_prompt"], stdout=subprocess.PIPE, check=True, timeout=5
+        ).stdout.decode("utf-8")
+        self.assertIn("app_patch(", out)
+        self.assertIn("line(", out)
+        self.assertIn("circle(", out)
+        self.assertIn("sin256(", out)
+        self.assertIn("cos256(", out)
+        self.assertIn("NEVER write full C code", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 if __name__ == "__main__":
     unittest.main()

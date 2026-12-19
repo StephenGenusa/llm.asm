@@ -180,6 +180,7 @@ s_sorted_tok: resq 1
 s_sorted_slot: resq 1
 s_sorted_prob: resq 1
 s_moe_out: resq 1
+s_moe_out_bytes: resq 1
 route_deferred: resd 1
 alignb 8
 decode_q_input: resq 1
@@ -872,6 +873,7 @@ graph_alloc:
     add r12,10240                   ; offsets plus up to 512 four-word tile descriptors
     ; Deterministic routed MoE prefill output buffer: [CHUNK * topk * dim] f32 (only if MoE!)
     mov [s_moe_out],r12
+    mov qword [s_moe_out_bytes],0
     cmp qword [experts],0
     je .act_alloc_now
     mov rax,[dim]
@@ -879,6 +881,7 @@ graph_alloc:
     imul rax,CHUNK*4
     add rax,255
     and rax,~255
+    mov [s_moe_out_bytes],rax
     add r12,rax
 .act_alloc_now:
     mov rdi,r12
@@ -919,6 +922,14 @@ graph_alloc:
     mov [kq_ss],rax
     cmp dword [pack_prefill_gemm_n],0
     je .no_kq_fx
+    ; Prefill scratch aliasing: s_moe_out is strictly live only between MoE Down
+    ; and Scatter-Add, never during kq_pack_gemm -> reuse it for kq_fx (-8 MiB VRAM)!
+    cmp qword [s_moe_out_bytes],KQ_FX_BYTES
+    jb .alloc_kq_fx
+    mov rax,[s_moe_out]
+    mov [kq_fx],rax
+    jmp .no_kq_fx
+.alloc_kq_fx:
     mov edi,KQ_FX_BYTES
     xor esi,esi
     call alloc_checked
@@ -3481,6 +3492,20 @@ emit_fast_gemv:
     ARG32_AT 0x20,[rbx+tensor.row]
     mov [args+0x24],r14d
     ARG64_AT 0x28,[imma_sc]
+%ifndef SASS_SM120
+    ; Ada 120+-SM class (RTX 4090 / L40S): 4 warps/row for narrow Q6_K projections
+    ; (M <= 512, K >= 1024) to fill 128 SMs; 30xx stays on 1-warp k_matvec_q6_k_q8_1.
+    cmp dword [gpu_sm_count],120
+    jb .q6_dp4a_1w
+    cmp dword [rbx+tensor.n],512
+    ja .q6_dp4a_1w
+    cmp dword [rbx+tensor.k],1024
+    jb .q6_dp4a_1w
+    mov esi,[rbx+tensor.n]
+    OP_EX k_matvec_q6_k_q8_1_4w,rsi,128,48,1024
+    jmp .done
+.q6_dp4a_1w:
+%endif
     mov esi,[rbx+tensor.n]
     add esi,3
     shr esi,2

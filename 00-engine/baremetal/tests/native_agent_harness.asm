@@ -212,8 +212,13 @@ app_fs_find:
     ret
 
 app_fs_write:
-    ; Copy name (rdi, esi) into app_meta[0], set lang=r8d, status=READY, code_len=42
+    ; Copy name (rdi, esi) into app_meta[0], save code (rdx, ecx) into written_code_buf,
+    ; set lang=r8d, status=READY, code_len=42
     push rbx
+    push r12
+    push r13
+    mov r12,rdx
+    mov r13d,ecx
     lea rbx,[app_meta]
     mov ecx,esi
     cmp ecx,62
@@ -228,10 +233,33 @@ app_fs_write:
     mov byte [rdi],0
     pop rsi
     pop rdi
+    ; Save written code bytes (up to 4095 bytes) for app_patch assertions
+    mov ecx,r13d
+    cmp ecx,4095
+    jbe .wc_ok
+    mov ecx,4095
+.wc_ok:
+    mov [written_code_len],ecx
+    test ecx,ecx
+    jz .wc_nul
+    push rdi
+    push rsi
+    lea rdi,[written_code_buf]
+    mov rsi,r12
+    rep movsb
+    mov byte [rdi],0
+    pop rsi
+    pop rdi
+    jmp .wc_done
+.wc_nul:
+    mov byte [written_code_buf],0
+.wc_done:
     mov [rbx+AM_LANG],r8d
     mov dword [rbx+AM_STATUS],APP_ST_READY
     mov dword [rbx+AM_TC_META+TC_META_CODE_LEN],42
     xor eax,eax
+    pop r13
+    pop r12
     pop rbx
     ret
 
@@ -615,6 +643,48 @@ _start:
     test eax,eax
     jnz run_budget_chat_read
 
+    mov rdi,r12
+    lea rsi,[k_cmd_think_cut_low]
+    call cstr_eq
+    test eax,eax
+    jnz run_think_cut_low
+
+    mov rdi,r12
+    lea rsi,[k_cmd_think_cut_small]
+    call cstr_eq
+    test eax,eax
+    jnz run_think_cut_small
+
+    mov rdi,r12
+    lea rsi,[k_cmd_think_natural]
+    call cstr_eq
+    test eax,eax
+    jnz run_think_natural
+
+    mov rdi,r12
+    lea rsi,[k_cmd_app_patch_ok]
+    call cstr_eq
+    test eax,eax
+    jnz run_app_patch_ok
+
+    mov rdi,r12
+    lea rsi,[k_cmd_app_patch_nf]
+    call cstr_eq
+    test eax,eax
+    jnz run_app_patch_nf
+
+    mov rdi,r12
+    lea rsi,[k_cmd_app_patch_noapp]
+    call cstr_eq
+    test eax,eax
+    jnz run_app_patch_noapp
+
+    mov rdi,r12
+    lea rsi,[k_cmd_app_patch_big]
+    call cstr_eq
+    test eax,eax
+    jnz run_app_patch_big
+
     jmp fail
 
 .run_inspect:
@@ -915,7 +985,9 @@ run_budget_chat_read:
 ; M6 Test helpers: stream overflow & HTTP polling during <tool_call>
 ; ----------------------------------------------------------------------------
 capture_out_cb:
-    ; rdi=bytes, esi=len, rdx=ctx -> eax=1
+    ; rdi=bytes, esi=len, rdx=ctx -> eax=1 (captures visible post-think output)
+    cmp byte [ag_in_think],0
+    jne .cap_ret
     push rcx
     push rsi
     push rdi
@@ -934,6 +1006,7 @@ capture_out_cb:
     pop rdi
     pop rsi
     pop rcx
+.cap_ret:
     mov eax,1
     ret
 
@@ -1109,6 +1182,10 @@ mock_decode_piece:
     ; edi=tok_id -> rax=ptr, rdx=len
     cmp edi,1
     je .p1
+    cmp edi,70
+    je .p_think
+    cmp edi,71
+    je .p_done
     lea rax,[k_tok_body]
     mov edx,4
     ret
@@ -1116,6 +1193,332 @@ mock_decode_piece:
     lea rax,[k_tc_open_str]
     mov edx,11
     ret
+.p_think:
+    lea rax,[k_tok_t]
+    mov edx,1
+    ret
+.p_done:
+    lea rax,[k_tok_done]
+    mov edx,4
+    ret
+
+; ----------------------------------------------------------------------------
+; Thinking-budget cutoff & app_patch TDD test runners
+; ----------------------------------------------------------------------------
+mock_encode_1per8:
+    ; rdi=text, rsi=len, rdx=out_ids, rcx=max_ids -> rax=count (1 token per 8 bytes, min 1)
+    test rsi,rsi
+    jz .z
+    test rcx,rcx
+    jz .z
+    mov rax,rsi
+    add rax,7
+    shr rax,3
+    cmp rax,rcx
+    cmova rax,rcx
+    xor r8d,r8d
+.lp:
+    cmp r8,rax
+    jae .out
+    mov dword [rdx+r8*4],60             ; dummy nudge token id 60
+    inc r8
+    jmp .lp
+.out:
+    ret
+.z:
+    xor eax,eax
+    ret
+
+mock_thk_prefill:
+    ; rdi=ids_ptr, rsi=count
+    inc dword [thk_prefill_calls]
+    add [q35_hud_metrics+HM_CTX_POS],rsi
+    ; Scan ids for TOK_THINK_E (50)
+    xor ecx,ecx
+.lp:
+    cmp rcx,rsi
+    jae .done
+    cmp dword [rdi+rcx*4],50
+    jne .nxt
+    mov dword [thk_saw_close_prefill],1
+    mov dword [thk_phase],1             ; model now switches to post-</think> answer!
+.nxt:
+    inc rcx
+    jmp .lp
+.done:
+    ret
+
+mock_thk_commit:
+    inc qword [q35_hud_metrics+HM_CTX_POS]
+    ret
+
+mock_thk_greedy:
+    cmp dword [thk_phase],0
+    jne .ans
+    inc dword [thk_emitted]
+    mov eax,70                          ; thinking token "t"
+    ret
+.ans:
+    mov dword [thk_ans_idx],1
+    mov eax,71                          ; "DONE"
+    ret
+
+mock_thk_decode:
+    inc qword [q35_hud_metrics+HM_CTX_POS]
+    cmp dword [thk_phase],0
+    jne .ans
+    ; Natural-close mode: emit </think> after 5 thinking tokens
+    cmp dword [thk_natural_at],0
+    je .more_t
+    mov eax,[thk_emitted]
+    cmp eax,[thk_natural_at]
+    jb .more_t
+    mov dword [thk_phase],1
+    mov eax,50                          ; </think>
+    ret
+.more_t:
+    inc dword [thk_emitted]
+    mov eax,70                          ; thinking token "t"
+    ret
+.ans:
+    mov eax,[thk_ans_idx]
+    test eax,eax
+    jnz .eos
+    mov dword [thk_ans_idx],1
+    mov eax,71                          ; "DONE"
+    ret
+.eos:
+    mov eax,99                          ; <|im_end|>
+    ret
+
+run_think_common:
+    ; r12d=effort, r13=max_gen, r14d=natural_at
+    mov qword [llm_ops_table+LLM_OPS_PREFILL],mock_thk_prefill
+    mov qword [llm_ops_table+LLM_OPS_GREEDY_HEAD],mock_thk_greedy
+    mov qword [llm_ops_table+LLM_OPS_DECODE_STEP],mock_thk_decode
+    mov qword [llm_ops_table+LLM_OPS_DECODE_PIECE],mock_decode_piece
+    mov qword [llm_ops_table+LLM_OPS_COMMIT_LAST],mock_thk_commit
+    mov qword [llm_ops_table+LLM_OPS_ENCODE],mock_encode_1per8
+    mov dword [llm_info_cur+LLM_INFO_TOK_IM_END],99
+    mov dword [llm_info_cur+LLM_INFO_TOK_THINK_E],50
+    mov qword [q35_hud_metrics+HM_CTX_POS],100
+    mov qword [q35_hud_metrics+HM_CTX_MAX],65536
+    mov byte [agent_no_think],0
+    mov [agent_effort],r12b
+    mov dword [thk_prefill_calls],0
+    mov dword [thk_saw_close_prefill],0
+    mov dword [thk_phase],0
+    mov dword [thk_emitted],0
+    mov dword [thk_ans_idx],0
+    mov [thk_natural_at],r14d
+    mov dword [cap_out_len],0
+
+    ; agent_run_steps(init_tok_cnt=1, max_gen=r13, out_cb=capture_out_cb, ctx=0, tools_en=1, is_http=0)
+    mov rdi,1
+    mov rsi,r13
+    lea rdx,[capture_out_cb]
+    xor ecx,ecx
+    mov r8d,1
+    xor r9d,r9d
+    call agent_run_steps
+
+    ; Emit JSON: {"prefills":N,"saw_close":N,"think_toks":N,"finish":N,"in_think":N,"out":"..."}
+    lea rdi,[agent_tool_resp]
+    lea r14,[rdi+4096]
+    lea rsi,[k_thk_j0]
+    call http_buf_puts
+    mov eax,[thk_prefill_calls]
+    call http_buf_u64
+    lea rsi,[k_thk_j1]
+    call http_buf_puts
+    mov eax,[thk_saw_close_prefill]
+    call http_buf_u64
+    lea rsi,[k_thk_j2]
+    call http_buf_puts
+    mov eax,[thk_emitted]
+    call http_buf_u64
+    lea rsi,[k_thk_j3]
+    call http_buf_puts
+    mov rax,[ag_finish_reason]
+    call http_buf_u64
+    lea rsi,[k_thk_j4]
+    call http_buf_puts
+    movzx eax,byte [ag_in_think]
+    call http_buf_u64
+    lea rsi,[k_thk_j5]
+    call http_buf_puts
+    lea rsi,[cap_out_buf]
+    mov edx,[cap_out_len]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    lea rsi,[agent_tool_resp]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_think_cut_low:
+    mov r12d,1                          ; effort=low -> budget 2048
+    mov r13,12288
+    xor r14d,r14d
+    jmp run_think_common
+
+run_think_cut_small:
+    mov r12d,3                          ; effort=xhigh -> clamped to max_gen/2 = 32
+    mov r13,64
+    xor r14d,r14d
+    jmp run_think_common
+
+run_think_natural:
+    mov r12d,1
+    mov r13,12288
+    mov r14d,5                          ; naturally closes after 5 think tokens
+    jmp run_think_common
+
+run_app_patch_ok:
+    ; Fixture source in large_text_buf: "int x = 1;\nint y = 2;\n"
+    lea rdi,[large_text_buf]
+    lea rsi,[k_patch_src]
+    call copy_zstr
+    mov [app_meta+AM_SRC_LEN],eax
+    mov dword [use_large_fixture],1
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_app_patch]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_app_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_find]
+    lea rsi,[k_patch_find]
+    call copy_zstr
+    mov [ag_arg_find_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_patch_rep]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    mov dword [ag_arg_open],1
+    call agent_exec_tool
+    ; Wrap tool response + written_code into one JSON: {"resp":<raw>,"written":"..."}
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+8192]
+    lea rsi,[k_ap_j0]
+    call http_buf_puts
+    lea rsi,[agent_tool_resp]
+    call http_buf_puts
+    lea rsi,[k_ap_j1]
+    call http_buf_puts
+    lea rsi,[written_code_buf]
+    mov edx,[written_code_len]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_app_patch_nf:
+    lea rdi,[large_text_buf]
+    lea rsi,[k_patch_src]
+    call copy_zstr
+    mov [app_meta+AM_SRC_LEN],eax
+    mov dword [use_large_fixture],1
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_app_patch]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_app_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_find]
+    lea rsi,[k_patch_missing]
+    call copy_zstr
+    mov [ag_arg_find_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_patch_rep]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_app_patch_noapp:
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_app_patch]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[k_patch_missing]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    lea rdi,[ag_arg_find]
+    lea rsi,[k_patch_find]
+    call copy_zstr
+    mov [ag_arg_find_len],eax
+    lea rdi,[ag_arg_code]
+    lea rsi,[k_patch_rep]
+    call copy_zstr
+    mov [ag_arg_code_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_app_patch_big:
+    call fill_large_4000
+    mov dword [use_large_fixture],1
+    mov dword [app_meta+AM_SRC_LEN],4000
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_app_patch]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_app_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    mov byte [ag_arg_find],'X'
+    mov byte [ag_arg_find+1],0
+    mov dword [ag_arg_find_len],1
+    ; Fill ag_arg_code with 14000 'Y' bytes so 4000 - 1 + 14000 = 17999 >= APP_SRC_CAP
+    lea rdi,[ag_arg_code]
+    mov al,'Y'
+    mov ecx,14000
+    rep stosb
+    mov byte [rdi],0
+    mov dword [ag_arg_code_len],14000
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
 
 fail:
     mov edi,1
@@ -1149,6 +1552,28 @@ k_cmd_budget_app_wide:  db 'budget_app_wide',0
 k_cmd_budget_doc_utf8:  db 'budget_doc_utf8',0
 k_cmd_budget_webui:     db 'budget_webui',0
 k_cmd_budget_chat_read: db 'budget_chat_read',0
+k_cmd_think_cut_low:    db 'think_cut_low',0
+k_cmd_think_cut_small:  db 'think_cut_small',0
+k_cmd_think_natural:    db 'think_natural',0
+k_cmd_app_patch_ok:     db 'app_patch_ok',0
+k_cmd_app_patch_nf:     db 'app_patch_nf',0
+k_cmd_app_patch_noapp:  db 'app_patch_noapp',0
+k_cmd_app_patch_big:    db 'app_patch_big',0
+k_cmd_app_patch:        db 'app_patch',0
+k_patch_src:            db 'int x = 1;',10,'int y = 2;',10,0
+k_patch_find:           db 'int x = 1;',0
+k_patch_rep:            db 'int x = 42;',0
+k_patch_missing:        db 'no_such_thing',0
+k_tok_t:                db 't',0
+k_tok_done:             db 'DONE',0
+k_thk_j0:               db '{"prefills":',0
+k_thk_j1:               db ',"saw_close":',0
+k_thk_j2:               db ',"think_toks":',0
+k_thk_j3:               db ',"finish":',0
+k_thk_j4:               db ',"in_think":',0
+k_thk_j5:               db ',"out":"',0
+k_ap_j0:                db '{"resp":',0
+k_ap_j1:                db ',"written":"',0
 hostile_chk_name:   db 'bad"chk\1',0
 hostile_chk_prev:   db 'Goal: "fix" \ path',0
 fixture_chk_body:   db '## Goal',10,'- keep "quotes" & \slashes',0
@@ -1188,3 +1613,11 @@ cap_out_buf:        resb 256
 chunk_a_buf:        resb 1024
 use_large_fixture:  resd 1
 large_text_buf:     resb 4096
+written_code_len:   resd 1
+written_code_buf:   resb 4096
+thk_prefill_calls:  resd 1
+thk_saw_close_prefill: resd 1
+thk_phase:          resd 1
+thk_emitted:        resd 1
+thk_ans_idx:        resd 1
+thk_natural_at:     resd 1

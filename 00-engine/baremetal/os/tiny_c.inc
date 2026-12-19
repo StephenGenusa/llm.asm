@@ -195,6 +195,10 @@
 %define SYS_MOUSE_X         21
 %define SYS_MOUSE_Y         22
 %define SYS_MOUSE_B         23
+%define SYS_LINE            24
+%define SYS_CIRCLE          25
+%define SYS_SIN256          26
+%define SYS_COS256          27
 
 ; Runtime fault codes
 %define TC_FAULT_NONE       0
@@ -5291,6 +5295,10 @@ tiny_c_exec:
     je .bi_strcmp
     cmp r8d,SYS_MEMSET
     je .bi_memset
+    cmp r8d,SYS_SIN256
+    je .bi_sin256
+    cmp r8d,SYS_COS256
+    je .bi_cos256
     ; External host OS call: tc_os_call(edi=fn_id, rsi=args_ptr, edx=nargs, rcx=data_base)
     push r11
     mov edi,r8d
@@ -5304,6 +5312,30 @@ tiny_c_exec:
     mov rax,[rsi+0]
     test rax,rax
     jns .vm_loop
+    neg rax
+    jmp .vm_loop
+
+.bi_cos256:
+    mov eax,[rsi+0]
+    add eax,64
+    jmp .bi_sin256_go
+.bi_sin256:
+    mov eax,[rsi+0]
+.bi_sin256_go:
+    and eax,255
+    mov ecx,eax
+    shr ecx,6                           ; q = 0..3
+    and eax,63                          ; r = 0..63
+    test ecx,1
+    jz .s256_idx_ok
+    mov edx,64
+    sub edx,eax
+    mov eax,edx
+.s256_idx_ok:
+    lea r10,[tc_sin256_q]
+    movzx eax,word [r10+rax*2]
+    test ecx,2
+    jz .vm_loop
     neg rax
     jmp .vm_loop
 
@@ -5806,6 +5838,10 @@ tc_builtin_table:
     dd SYS_MOUSE_X,    0, k_bi_mouse_x    - tc_builtin_table
     dd SYS_MOUSE_Y,    0, k_bi_mouse_y    - tc_builtin_table
     dd SYS_MOUSE_B,    0, k_bi_mouse_b    - tc_builtin_table
+    dd SYS_LINE,       5, k_bi_line       - tc_builtin_table
+    dd SYS_CIRCLE,     4, k_bi_circle     - tc_builtin_table
+    dd SYS_SIN256,     1, k_bi_sin256     - tc_builtin_table
+    dd SYS_COS256,     1, k_bi_cos256     - tc_builtin_table
     dd -1, 0, 0
 k_bi_clear:      db 'clear',0
 k_bi_rect:       db 'rect',0
@@ -5831,6 +5867,18 @@ k_bi_memset:     db 'memset',0
 k_bi_mouse_x:    db 'mouse_x',0
 k_bi_mouse_y:    db 'mouse_y',0
 k_bi_mouse_b:    db 'mouse_b',0
+k_bi_line:       db 'line',0
+k_bi_circle:     db 'circle',0
+k_bi_sin256:     db 'sin256',0
+k_bi_cos256:     db 'cos256',0
+
+align 2, db 0
+tc_sin256_q:
+    dw 0,6,13,19,25,31,38,44,50,56,62,68,74,80,86,92
+    dw 98,104,109,115,121,126,132,137,142,147,152,157,162,167,172,177
+    dw 181,185,190,194,198,202,206,209,213,216,220,223,226,229,231,234
+    dw 237,239,241,243,245,247,248,250,251,252,253,254,255,255,256,256
+    dw 256
 
 k_tc_pp_define:   db 'define',0
 k_tc_true:        db 'true',0

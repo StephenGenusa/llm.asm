@@ -987,6 +987,16 @@ agent_exec_tool:
     test eax,eax
     jnz .t_app_write
 
+    ; 5b. app_patch
+    push rdi
+    lea rdi,[ag_tool_name]
+    mov esi,[ag_tool_name_len]
+    lea rdx,[k_tn_app_patch]
+    call http_slice_eq
+    pop rdi
+    test eax,eax
+    jnz .t_app_patch
+
     ; 6. app_run
     push rdi
     lea rdi,[ag_tool_name]
@@ -1771,6 +1781,7 @@ agent_exec_tool:
     mov r9d,[ag_arg_open]
     call app_fs_write
     pop rdi
+.wr_after_call:
     cmp eax,0
     jge .wr_ok
 
@@ -1850,6 +1861,123 @@ agent_exec_tool:
     push rdi
     mov edi,1
     xor esi,esi
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+; --- Tool 5b: app_patch(name, find, replace, open=true) ---
+.t_app_patch:
+    push rdi                            ; save response output cursor
+    cmp dword [ag_arg_find_len],0
+    je .ap_bad_args
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    call app_fs_find
+    cmp eax,0
+    jl .ap_no_app
+    mov ebx,eax                         ; slot_idx
+    mov edi,ebx
+    call app_meta_ptr
+    mov r13,rax                         ; meta_ptr
+    mov r12d,[r13+AM_LANG]              ; preserve existing lang
+    mov ebp,[r13+AM_SRC_LEN]            ; src_len
+    mov edi,ebx
+    call app_src_ptr
+    mov r15,rax                         ; src_ptr
+
+    mov r10d,[ag_arg_find_len]          ; find_len (> 0)
+    cmp r10d,ebp
+    ja .ap_find_nf
+    mov r9d,ebp
+    sub r9d,r10d                        ; max start offset
+    xor r8d,r8d                         ; match offset
+.ap_scan:
+    cmp r8d,r9d
+    ja .ap_find_nf
+    lea rdi,[r15+r8]
+    lea rsi,[ag_arg_find]
+    mov ecx,r10d
+    repe cmpsb
+    je .ap_hit
+    inc r8d
+    jmp .ap_scan
+
+.ap_hit:
+    ; new_len = src_len - find_len + ag_arg_code_len (64-bit safe)
+    mov eax,ebp
+    sub eax,r10d
+    mov ecx,[ag_arg_code_len]
+    add rax,rcx
+    cmp rax,APP_SRC_CAP - 1
+    jae .ap_too_big
+    push rax                            ; save new_len
+
+    ; Assemble patched source in http_resp_buf (64 KiB scratch, safe here)
+    lea rdi,[http_resp_buf]
+    mov rsi,r15
+    mov ecx,r8d                         ; prefix [0..match_off)
+    rep movsb
+    lea rsi,[ag_arg_code]
+    mov ecx,[ag_arg_code_len]           ; replacement bytes
+    rep movsb
+    lea rsi,[r15+r8]
+    add rsi,r10                         ; suffix [match_off+find_len..src_len)
+    mov ecx,ebp
+    sub ecx,r8d
+    sub ecx,r10d
+    rep movsb
+    mov byte [rdi],0
+
+    pop rcx                             ; ecx = new_len
+    lea rdi,[ag_arg_name]
+    mov esi,[ag_arg_name_len]
+    lea rdx,[http_resp_buf]
+    mov r8d,r12d                        ; lang
+    mov r9d,[ag_arg_open]
+    call app_fs_write
+    pop rdi                             ; restore response output cursor
+    jmp .wr_after_call
+
+.ap_bad_args:
+    pop rdi
+    lea rsi,[k_ar_ap_args]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    lea rsi,[k_ar_ap_args]
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+.ap_no_app:
+    pop rdi
+    lea rsi,[k_ar_not_found]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    lea rsi,[k_ar_not_found]
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+.ap_find_nf:
+    pop rdi
+    lea rsi,[k_ar_ap_nf]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    lea rsi,[k_ar_ap_nf]
+    call ag_log_tool_ui
+    pop rdi
+    jmp .finish
+
+.ap_too_big:
+    pop rdi
+    lea rsi,[k_ar_ap_big]
+    call http_buf_puts
+    push rdi
+    xor edi,edi
+    lea rsi,[k_ar_ap_big]
     call ag_log_tool_ui
     pop rdi
     jmp .finish
@@ -2747,6 +2875,29 @@ agent_tui_out_cb:
     mov eax,1
     ret
 
+; agent_think_budget(edi=effort, rsi=max_gen_per_step) -> rax = max thinking tokens
+; Caps thinking well below max_gen_per_step so at least half the step budget remains
+; for emitting the actual <tool_call> and user-visible reply.
+agent_think_budget:
+    xor eax,eax
+    test edi,edi
+    jz .ret
+    cmp rsi,2
+    jb .ret
+    mov eax,2048                        ; effort 1 (low)
+    cmp edi,2
+    jb .clamp
+    mov eax,4096                        ; effort 2 (high)
+    je .clamp
+    mov eax,8192                        ; effort 3 (xhigh)
+.clamp:
+    mov rcx,rsi
+    shr rcx,1                           ; cap at max_gen_per_step / 2
+    cmp rax,rcx
+    cmova rax,rcx
+.ret:
+    ret
+
 ; ----------------------------------------------------------------------------
 ; agent_run_steps(rdi=init_tok_cnt, rsi=max_gen_per_step, rdx=out_cb,
 ;                 rcx=out_ctx, r8d=tools_en, r9d=is_http)
@@ -2760,7 +2911,7 @@ agent_run_steps:
     push r13
     push r14
     push r15
-    sub rsp,64
+    sub rsp,72
     ; [rsp+0]  = cur_prefill_cnt
     ; [rsp+8]  = max_gen_per_step
     ; [rsp+16] = gen_ticks_total (u64)
@@ -2769,6 +2920,8 @@ agent_run_steps:
     ; [rsp+32] = step_gen_cnt (u64)
     ; [rsp+40] = is_http (u32)
     ; [rsp+48] = timed_dec_toks (u64: full llm_hal_decode_step count only)
+    ; [rsp+56] = think_budget (u64)
+    ; [rsp+64] = think_cnt (u64)
 
     mov [rsp+0],rdi
     mov [rsp+8],rsi
@@ -2812,6 +2965,11 @@ agent_run_steps:
     mov dword [ag_tag_len],0
     mov dword [agent_tc_len],0
     mov qword [rsp+32],0
+    mov qword [rsp+64],0
+    movzx edi,byte [agent_effort]
+    mov rsi,[rsp+8]
+    call agent_think_budget
+    mov [rsp+56],rax
 
     ; 1. Prefill current agent_tok_ids[0..cur_prefill_cnt)
     mov r12,[rsp+0]
@@ -2885,6 +3043,10 @@ agent_run_steps:
     call ag_stream_feed
     inc qword [rsp+32]
     inc qword [ag_tot_comp_toks]
+    cmp byte [ag_in_think],0
+    je .de_no_thk
+    inc qword [rsp+64]
+.de_no_thk:
     cmp eax,1
     je .cb_ok
     ; Client aborted (HTTP disconnect)
@@ -2954,6 +3116,67 @@ agent_run_steps:
     xor edi,edi
     call tui_hud_refresh
 .no_hud:
+    ; Thinking-budget cutoff (TUI): if the model spends think_budget tokens inside
+    ; <think> without closing </think>, inject a concise wrap-up + </think> into KV
+    ; and continue generating in the SAME turn so it still emits <tool_call>/reply!
+    cmp dword [rsp+40],0
+    jne .no_think_cut
+    cmp byte [ag_in_think],0
+    je .no_think_cut
+    cmp byte [ag_tc_state],0
+    jne .no_think_cut
+    mov rax,[rsp+56]
+    test rax,rax
+    jz .no_think_cut
+    cmp [rsp+64],rax
+    jb .no_think_cut
+    ; Ensure context headroom before committing r13d + </think>
+    mov rax,[q35_hud_metrics+HM_CTX_MAX]
+    test rax,rax
+    jz .ftc_commit
+    mov rcx,[q35_hud_metrics+HM_CTX_POS]
+    add rcx,3
+    cmp rcx,rax
+    jae .step_len_lim
+.ftc_commit:
+    mov edi,r13d
+    call llm_hal_commit_last
+    xor ebx,ebx
+    mov rax,[q35_hud_metrics+HM_CTX_MAX]
+    test rax,rax
+    jz .ftc_nudge
+    mov rcx,[q35_hud_metrics+HM_CTX_POS]
+    add rcx,32
+    cmp rcx,rax
+    jae .ftc_close_tok
+.ftc_nudge:
+    lea rdi,[k_os_think_nudge]
+    mov esi,K_OS_THINK_NUDGE_LEN
+    lea rdx,[agent_tok_ids]
+    mov ecx,24
+    call llm_hal_encode
+    mov rbx,rax
+.ftc_close_tok:
+    mov eax,[llm_info_cur+LLM_INFO_TOK_THINK_E]
+    lea rcx,[agent_tok_ids]
+    mov [rcx+rbx*4],eax
+    inc rbx
+    lea rdi,[agent_tok_ids]
+    mov rsi,rbx
+    call llm_hal_prefill
+    add [ag_tot_prompt_toks],rbx
+    mov byte [ag_in_think],0
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_think_lim]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    call llm_hal_greedy_head
+    mov r13d,eax
+    jmp .dec_lp
+
+.no_think_cut:
     ; Check step token limit & context limit
     mov rax,[rsp+32]
     cmp rax,[rsp+8]
@@ -3257,7 +3480,7 @@ agent_run_steps:
     mov edi,3
     call tui_hud_refresh
 
-    add rsp,64
+    add rsp,72
     pop r15
     pop r14
     pop r13

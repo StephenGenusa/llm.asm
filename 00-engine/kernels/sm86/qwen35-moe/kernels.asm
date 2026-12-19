@@ -920,7 +920,7 @@ global k_swiglu_quant_q8_batch
 %define S_Q4K_PAD_256
 %define F32_EIGHTH 0x3e000000
 %define LOP3_NOTA_AND_B 0x0c
-global k_quant_q8_1_vec,k_matvec_q6_k_q8_1
+global k_quant_q8_1_vec,k_matvec_q6_k_q8_1,k_matvec_q6_k_q8_1_4w
 %include "decode_quant.inc"
 %include "kernels_dp4a.asm"
 %undef S_Q4K_PAD_256

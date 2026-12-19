@@ -19,7 +19,7 @@ $(BUILD)/main.o: main.asm $(BUILD)/sass.flags $(wildcard *.inc) gguf_qwen35.asm 
 $(BUILD)/q8_imma.inc: base_kernels/kernels_prefill_sm86.asm Makefile | $(BUILD)
 	awk '/^; PREFILL KERNEL / { keep = ($$4 == "3:" || $$4 == "5:" || $$4 == "5A2:" || $$4 == "5B:") } keep { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" }' $< > $@
 $(BUILD)/decode_quant.inc: base_kernels/kernels_q4k_dp4a_sm86.asm Makefile | $(BUILD)
-	awk '/^; KERNEL / { keep = ($$3 == "1:" || $$3 == "6:") } /^%macro EMIT_Q4K_DP4A_COMPUTE/ { macro = 1 } /^%macro EMIT_Q6K_DP4A_LD_A/ { keep = 1 } keep || macro { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" } /^%endmacro/ { macro = 0 }' $< > $@
+	awk '/^; KERNEL / { keep = ($$3 == "1:" || $$3 == "6:" || $$3 == "7:") } /^%macro EMIT_Q4K_DP4A_COMPUTE/ { macro = 1 } /^%macro EMIT_Q6K_DP4A_LD_A/ { keep = 1 } keep || macro { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" } /^%endmacro/ { macro = 0 }' $< > $@
 # P20: the dense pack's SM120 k_swiglu_quant_q8_batch, included by kernels_sm120_prefill.asm only.
 $(BUILD)/swiglu_q8.inc: $(BASE)/kernels_prefill_sm86.asm Makefile | $(BUILD)
 	awk '/^; PREFILL KERNEL / { keep = ($$4 == "4:") } keep { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" }' $< > $@
@@ -97,6 +97,18 @@ $(BUILD)/libpdl_test.so: tests/native_pdl_test.asm host_pdl.inc pdl_whitelist.in
 
 test-pdl: $(BUILD)/libpdl_test.so tests/test_pdl_bake.py
 	python3 -B tests/test_pdl_bake.py $(BUILD)/libpdl_test.so
+
+.PHONY: test-suffix-draft
+$(BUILD)/libsuffix_draft.so: tests/native_suffix_draft.asm suffix_draft.inc | $(BUILD)
+	nasm -Werror -f elf64 -I./ $< -o $(BUILD)/native_suffix_draft.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ $(BUILD)/native_suffix_draft.o
+
+test-suffix-draft: $(BUILD)/libsuffix_draft.so tests/test_suffix_draft.py
+	python3 -B tests/test_suffix_draft.py $(BUILD)/libsuffix_draft.so
+
+.PHONY: test-sm89-opt
+test-sm89-opt: $(BUILD)/kernels.o tests/test_sm89_opt.py
+	python3 -B tests/test_sm89_opt.py
 
 # GPU checks (need a GPU, so not in CI). Build with the same SASS_DEFINES as the target, e.g.
 #   make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL=qwen4.gguf PLE=qwen4-ple.gguf GPU=0

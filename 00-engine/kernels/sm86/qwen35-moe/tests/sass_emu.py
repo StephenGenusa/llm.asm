@@ -424,6 +424,22 @@ class Cta:
     def op_MOV(self, w, m, o, g, mask, ins):
         self.setr(w, o[0], self.src(w, o[1]), g)
 
+    def op_IDP(self, w, m, o, g, mask, ins):
+        assert "4A" in m, ins.text
+        a = self.src(w, o[1])
+        b = self.src(w, o[2])
+        c = self.src(w, o[3]).view(np.int32).astype(np.int64)
+        sa = "S8" if (len(m) >= 2 and m[1] == "S8") else "U8"
+        sb = "S8" if (len(m) >= 3 and m[2] == "S8") else "U8"
+        acc = c.copy()
+        for shift in (0, 8, 16, 24):
+            ba = ((a >> U32(shift)) & U32(0xFF)).astype(np.uint8)
+            bb = ((b >> U32(shift)) & U32(0xFF)).astype(np.uint8)
+            va = ba.view(np.int8).astype(np.int64) if sa == "S8" else ba.astype(np.int64)
+            vb = bb.view(np.int8).astype(np.int64) if sb == "S8" else bb.astype(np.int64)
+            acc += va * vb
+        self.setr(w, o[0], (acc & np.int64(MASK32)).astype(U32), g)
+
     def op_IMAD(self, w, m, o, g, mask, ins):
         if "MOV" in m:
             self.setr(w, o[0], self.src(w, o[3]), g)

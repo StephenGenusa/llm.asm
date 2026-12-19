@@ -168,7 +168,19 @@ Tests: `make compaction-test` (`tests/native_compaction.asm`, `tests/test_compac
 | Model tools | `chat_list()` returns saved checkpoints and transcripts with dates, byte sizes, and previews. `chat_read(name)` reads a checkpoint non-destructively into the current conversation without resetting KV. `chat_save(name)` saves the current checkpoint to `/CHATS`. Destructive session switching (`/checkpoint load`) stays user-initiated. |
 | File names & safety | Same 8.3 mapping (`1..8` of `a-z 0-9 _ -` uppercased, else 4 sanitized chars + 4-hex FNV-1a hash) and clash protection as `os/app_store.inc`: a file whose header names another checkpoint is never overwritten, loaded, or deleted under the wrong name. |
 
-Tests: `make chat-store-test` (`tests/native_chat_store.asm`, `tests/test_chat_store.py`) runs `os/chat_store.inc` over the real FAT driver on `mkfs.fat` FAT32 volumes with `fsck.fat -n` and `mtools` verification (9 cases covering defaults, 8.3 mapping/validation, save/load/overwrite, clash protection, timestamps/previews, delete, ring-wrapped `chat_log` extraction, and command parsing). `make agent-harness-test` (`tests/native_agent_harness.asm`, `tests/test_agent_harness.py`) verifies JSON-escaped `chat_list`, `chat_read`, `chat_save`, and `k_agent_sys_prompt` tool documentation.
+Tests: `make chat-store-test` (`tests/native_chat_store.asm`, `tests/test_chat_store.py`) runs `os/chat_store.inc` over the real FAT driver on `mkfs.fat` FAT32 volumes with `fsck.fat -n` and `mtools` verification (9 cases covering defaults, 8.3 mapping/validation, save/load/overwrite, clash protection, timestamps/previews, delete, ring-wrapped `chat_log` extraction, and command parsing). `make agent-harness-test` (`tests/native_agent_harness.asm`, `tests/test_agent_harness.py`) verifies JSON-escaped `chat_list`, `chat_read`, `chat_save`, `app_patch`, thinking-budget enforcement, and `k_agent_sys_prompt` tool documentation.
+
+### Agent reasoning budget, incremental patching, Tiny-C builtins & SM detection
+
+| | |
+|---|---|
+| Thinking-token budget | `os/agent_harness.inc` enforces a per-step thinking budget (`low` = `2048`, `high` = `4096`, `xhigh` = `8192`, clamped to `<= max_gen_per_step / 2`). If the model stays inside `<think>` past the budget, the harness injects a concise wrap-up nudge + `</think>\n` so the remaining step budget is preserved for tool calls and the visible reply instead of hitting `[token limit reached]` mid-thought. |
+| Incremental `app_patch` | `app_patch(name, find, replace, open=true)` performs an exact first-match substring replacement on an existing C or web app in RAM, recompiles/validates atomically, and returns an error without modifying the app if `find` is missing or empty—avoiding full-file rewrites on iterative edits. |
+| Tiny-C `<os.h>` builtins | `os/tiny_c.inc` and `os/wm_split.inc` add `sin256(a)` / `cos256(a)` (256-step quarter-wave lookup returning `-256..256`), `line(x0,y0,x1,y1,rgb)` (64-bit Cohen-Sutherland clipped, step-bounded Bresenham), and `circle(cx,cy,r,rgb)` (clipped, step-bounded midpoint circle). |
+| Bare-metal repeat penalty | `qwen35/bm_qwen35_main.asm` sets a mild default `repeat_penalty = 1.05` (`BM_DEF_REPEAT_PEN`) over the last 64 tokens to break repetitive reasoning loops while preserving normal code generation. |
+| Per-SKU SM count | `drivers/nvidia_ga10x/pci_ids.inc` and `drivers/nvidia_ad10x/pci_ids.inc` carry per-SKU SM counts (`GPU_PCI_SM_COUNT`), propagated from `ga10x_probe.inc` through `q35_env+240` (`ENV_SM_COUNT`) into `gpu_sm_count`. RTX 4090 (`AD102`) exposes all 128 SMs while RTX 30xx SKUs (`<= 84` SMs) keep their existing dispatch paths unchanged. |
+
+Tests: `make agent-harness-test` (22 cases covering `app_patch` and thinking-budget cutoff), `make sm-count-test` (`tests/native_sm_count.asm`, `tests/test_sm_count.py`), `tests/test_tiny_c.py`, and `build/test_wm_abi`.
 
 ## Historical M0 firmware tests
 

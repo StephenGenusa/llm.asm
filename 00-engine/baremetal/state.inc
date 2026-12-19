@@ -103,6 +103,8 @@ resb 7
 gpu_name_ptr: resq 1
 gpu_arch_ptr: resq 1
 gpu_tdp_ptr: resq 1
+gpu_sm_count_detected: resd 1
+resb 4
 vbios_rom_off: resq 1
 vbios_out: resq 5
 fs_count: resq 1
