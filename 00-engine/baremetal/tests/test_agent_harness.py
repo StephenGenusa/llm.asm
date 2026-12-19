@@ -118,6 +118,45 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertIn("chat_read(name)", out)
         self.assertIn("chat_save(name)", out)
 
+    def test_tool_output_budget_tight_and_wide_app_read(self):
+        # On 2K window at pos=1024 -> budget = 768 bytes
+        tight = self.run_tool("budget_app_tight")
+        self.assertTrue(tight["ok"])
+        self.assertTrue(tight["truncated"])
+        self.assertEqual(tight["shown_bytes"], 768)
+        self.assertEqual(tight["total_bytes"], 4000)
+        self.assertEqual(len(tight["code"]), 768)
+
+        # On 16K window at pos=1000 -> 4000 bytes fits without truncation
+        wide = self.run_tool("budget_app_wide")
+        self.assertTrue(wide["ok"])
+        self.assertNotIn("truncated", wide)
+        self.assertEqual(len(wide["code"]), 4000)
+
+    def test_tool_output_budget_utf8_safe_cut_doc_read(self):
+        # 4-byte emoji at offset 766..769 straddling 768-byte budget must rewind to 766
+        data = self.run_tool("budget_doc_utf8")
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["shown_bytes"], 766)
+        self.assertEqual(data["total_bytes"], 4000)
+        self.assertEqual(data["text"], "A" * 766)
+
+    def test_tool_output_budget_webui_and_chat_read(self):
+        wu = self.run_tool("budget_webui")
+        self.assertTrue(wu["ok"])
+        self.assertTrue(wu["truncated"])
+        self.assertEqual(wu["shown_bytes"], 768)
+        self.assertEqual(wu["total_bytes"], 4000)
+        self.assertEqual(len(wu["html"]), 768)
+
+        cr = self.run_tool("budget_chat_read")
+        self.assertTrue(cr["ok"])
+        self.assertTrue(cr["truncated"])
+        self.assertEqual(cr["shown_bytes"], 768)
+        self.assertEqual(cr["total_bytes"], 4000)
+        self.assertEqual(len(cr["text"]), 768)
+
 
 if __name__ == "__main__":
     unittest.main()

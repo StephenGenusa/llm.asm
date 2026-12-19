@@ -182,7 +182,12 @@ app_meta_ptr:
     ret
 
 app_src_ptr:
+    cmp dword [use_large_fixture],0
+    jne .large
     lea rax,[fixture_app_src]
+    ret
+.large:
+    lea rax,[large_text_buf]
     ret
 
 app_fs_find:
@@ -297,12 +302,23 @@ chat_store_list:
     ret
 
 chat_store_load_chk:
-    ; Copy fixture_chk_body into rdi, return edx=len, eax=0
+    ; Copy fixture_chk_body (or large_text_buf when use_large_fixture!=0) into rdi
     push rdi
+    cmp dword [use_large_fixture],0
+    jne .large_chk
     lea rsi,[fixture_chk_body]
     call copy_zstr
     pop rdi
     mov edx,eax
+    xor eax,eax
+    ret
+.large_chk:
+    lea rsi,[large_text_buf]
+    mov ecx,4000
+    rep movsb
+    mov byte [rdi],0
+    pop rdi
+    mov edx,4000
     xor eax,eax
     ret
 
@@ -569,6 +585,36 @@ _start:
     test eax,eax
     jnz run_sys_prompt
 
+    mov rdi,r12
+    lea rsi,[k_cmd_budget_app_tight]
+    call cstr_eq
+    test eax,eax
+    jnz run_budget_app_tight
+
+    mov rdi,r12
+    lea rsi,[k_cmd_budget_app_wide]
+    call cstr_eq
+    test eax,eax
+    jnz run_budget_app_wide
+
+    mov rdi,r12
+    lea rsi,[k_cmd_budget_doc_utf8]
+    call cstr_eq
+    test eax,eax
+    jnz run_budget_doc_utf8
+
+    mov rdi,r12
+    lea rsi,[k_cmd_budget_webui]
+    call cstr_eq
+    test eax,eax
+    jnz run_budget_webui
+
+    mov rdi,r12
+    lea rsi,[k_cmd_budget_chat_read]
+    call cstr_eq
+    test eax,eax
+    jnz run_budget_chat_read
+
     jmp fail
 
 .run_inspect:
@@ -724,6 +770,142 @@ run_sys_prompt:
     mov edi,1
     lea rsi,[k_agent_sys_prompt]
     mov edx,K_AGENT_SYS_PROMPT_LEN
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+fill_large_4000:
+    lea rdi,[large_text_buf]
+    mov al,'X'
+    mov ecx,4000
+    rep stosb
+    mov byte [rdi],0
+    ret
+
+run_budget_app_tight:
+    call fill_large_4000
+    mov dword [use_large_fixture],1
+    mov dword [app_meta+AM_SRC_LEN],4000
+    mov qword [q35_hud_metrics+HM_CTX_POS],1024
+    mov qword [q35_hud_metrics+HM_CTX_MAX],2048
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_app_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_app_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_budget_app_wide:
+    call fill_large_4000
+    mov dword [use_large_fixture],1
+    mov dword [app_meta+AM_SRC_LEN],4000
+    mov qword [q35_hud_metrics+HM_CTX_POS],1000
+    mov qword [q35_hud_metrics+HM_CTX_MAX],16384
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_app_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_app_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_budget_doc_utf8:
+    ; Fill doc_pool with 4000 'A's, placing 4-byte UTF-8 emoji F0 9F 98 80 at offset 766..769
+    ; so a 768-byte budget would cut mid-codepoint unless rewound to 766!
+    lea rdi,[doc_pool]
+    mov al,'A'
+    mov ecx,4000
+    rep stosb
+    lea rdi,[doc_pool]
+    mov byte [rdi+766],0xF0
+    mov byte [rdi+767],0x9F
+    mov byte [rdi+768],0x98
+    mov byte [rdi+769],0x80
+    mov dword [doc_meta+DM_LEN],4000
+    mov qword [q35_hud_metrics+HM_CTX_POS],1024
+    mov qword [q35_hud_metrics+HM_CTX_MAX],2048
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_doc_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_doc_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_budget_webui:
+    lea rdi,[web_ui_ram_buf]
+    mov al,'H'
+    mov ecx,4000
+    rep stosb
+    mov byte [rdi],0
+    mov dword [web_ui_ram_len],4000
+    mov qword [q35_hud_metrics+HM_CTX_POS],1024
+    mov qword [q35_hud_metrics+HM_CTX_MAX],2048
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_tn_read_webui]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_budget_chat_read:
+    call fill_large_4000
+    mov dword [use_large_fixture],1
+    mov byte [fat_ok],1
+    mov qword [q35_hud_metrics+HM_CTX_POS],1024
+    mov qword [q35_hud_metrics+HM_CTX_MAX],2048
+    lea rdi,[ag_tool_name]
+    lea rsi,[k_cmd_chat_read]
+    call copy_zstr
+    mov [ag_tool_name_len],eax
+    lea rdi,[ag_arg_name]
+    lea rsi,[hostile_chk_name]
+    call copy_zstr
+    mov [ag_arg_name_len],eax
+    call agent_exec_tool
+    mov rdx,rax
+    mov eax,1
+    mov edi,1
+    lea rsi,[agent_tool_resp]
     syscall
     xor edi,edi
     mov eax,60
@@ -962,6 +1144,11 @@ k_cmd_chat_list:    db 'chat_list',0
 k_cmd_chat_read:    db 'chat_read',0
 k_cmd_chat_save:    db 'chat_save',0
 k_cmd_sys_prompt:   db 'sys_prompt',0
+k_cmd_budget_app_tight: db 'budget_app_tight',0
+k_cmd_budget_app_wide:  db 'budget_app_wide',0
+k_cmd_budget_doc_utf8:  db 'budget_doc_utf8',0
+k_cmd_budget_webui:     db 'budget_webui',0
+k_cmd_budget_chat_read: db 'budget_chat_read',0
 hostile_chk_name:   db 'bad"chk\1',0
 hostile_chk_prev:   db 'Goal: "fix" \ path',0
 fixture_chk_body:   db '## Goal',10,'- keep "quotes" & \slashes',0
@@ -999,3 +1186,5 @@ ov_tclen_snap:      resd 1
 cap_out_len:        resd 1
 cap_out_buf:        resb 256
 chunk_a_buf:        resb 1024
+use_large_fixture:  resd 1
+large_text_buf:     resb 4096

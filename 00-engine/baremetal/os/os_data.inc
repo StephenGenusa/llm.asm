@@ -547,6 +547,8 @@ k_aj_param_end:    db '</parameter>',0
 k_ar_ok_true:      db '{"ok":true',0
 k_ar_ok_false:     db '{"ok":false,"error":"',0
 k_ar_close_q:      db '"}',0
+k_ar_trunc_a:      db '","truncated":true,"shown_bytes":',0
+k_ar_trunc_b:      db ',"total_bytes":',0
 k_ar_close:        db '}',0
 k_ar_unknown_tool: db '{"ok":false,"error":"Unknown tool"}',0
 k_ar_bad_args:     db '{"ok":false,"error":"Invalid or malformed tool call; retry with valid JSON and closing </tool_call>."}',0

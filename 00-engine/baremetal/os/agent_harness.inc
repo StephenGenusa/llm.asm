@@ -1680,9 +1680,7 @@ agent_exec_tool:
     call http_buf_puts
     mov rsi,r13
     mov edx,[r12+DM_LEN]
-    call json_escape_append
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
+    call ag_append_budgeted_text
     push rdi
     mov edi,1
     xor esi,esi
@@ -1733,9 +1731,7 @@ agent_exec_tool:
     call http_buf_puts
     mov rsi,r13
     mov edx,[r12+AM_SRC_LEN]
-    call json_escape_append
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
+    call ag_append_budgeted_text
     push rdi
     mov edi,1
     xor esi,esi
@@ -2168,9 +2164,7 @@ agent_exec_tool:
     call http_buf_puts
     lea rsi,[http_resp_buf]
     mov edx,r12d
-    call json_escape_append
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
+    call ag_append_budgeted_text
     push rdi
     mov edi,1
     xor esi,esi
@@ -2241,9 +2235,7 @@ agent_exec_tool:
     call http_buf_puts
     lea rsi,[web_ui_ram_buf]
     mov edx,[web_ui_ram_len]
-    call json_escape_append
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
+    call ag_append_budgeted_text
     push rdi
     mov edi,1
     xor esi,esi
@@ -2375,6 +2367,17 @@ agent_exec_tool:
     call hf_fetch                       ; net/http_fetch.inc: blocks until done
     pop rdi
     mov ebx,eax                         ; HF_* result
+%ifdef NET_HTTP_FETCH
+    test ebx,ebx
+    jnz .hg_fmt
+    call ag_tool_text_budget
+    cmp [hf_body_len],eax
+    jbe .hg_fmt
+    mov [hf_body_len],eax
+    mov byte [hf_truncated],1
+.hg_fmt:
+    mov eax,ebx
+%endif
     call hf_format                      ; the JSON for the model
     push rdi
     mov edi,1
@@ -2399,6 +2402,88 @@ agent_exec_tool:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; Tool-output budgeting helpers (keep large tool outputs from blowing tight KV!)
+; ----------------------------------------------------------------------------
+; ag_tool_text_budget() -> eax = raw payload byte cap for one tool response field
+ag_tool_text_budget:
+    mov rax,[q35_hud_metrics+HM_CTX_MAX]
+    test rax,rax
+    jz .max_cap
+    mov rcx,[q35_hud_metrics+HM_CTX_POS]
+    sub rax,rcx
+    jbe .min_cap
+    cmp rax,256
+    jbe .min_cap
+    sub rax,256                         ; reserve >=256 tokens for reply & framing
+    cmp rax,256
+    jb .min_cap
+    cmp rax,AGENT_RESP_CAP - 512
+    ja .max_cap
+    ret
+.min_cap:
+    mov eax,256
+    ret
+.max_cap:
+    mov eax,AGENT_RESP_CAP - 512
+    ret
+
+; ag_append_budgeted_text(rdi=dst, r14=dst_end, rsi=src, edx=src_len) -> rdi
+; Emits JSON-escaped string + closing `"}` when within context budget, or
+; UTF-8-safe truncated string + `","truncated":true,"shown_bytes":N,"total_bytes":M}`.
+ag_append_budgeted_text:
+    push rbx
+    push r12
+    push r13
+    push r15
+    mov r12,rsi                         ; src
+    mov r13d,edx                        ; total_len
+    call ag_tool_text_budget            ; eax = budget_bytes
+    cmp r13d,eax
+    ja .do_trunc
+    mov rsi,r12
+    mov edx,r13d
+    call json_escape_append
+    lea rsi,[k_ar_close_q]
+    call http_buf_puts
+    jmp .done
+.do_trunc:
+    mov ebx,eax                         ; cut_len = budget
+    ; Rewind past any UTF-8 continuation bytes (0x80..0xBF) at cut point
+.utf8_back:
+    test ebx,ebx
+    jz .utf8_ok
+    movzx eax,byte [r12+rbx]
+    and al,0xc0
+    cmp al,0x80
+    jne .utf8_ok
+    dec ebx
+    jmp .utf8_back
+.utf8_ok:
+    ; Reserve 80 bytes at r14 so closing JSON metadata always fits
+    mov r15,r14
+    sub r14,80
+    mov rsi,r12
+    mov edx,ebx
+    call json_escape_append
+    mov r14,r15
+    lea rsi,[k_ar_trunc_a]
+    call http_buf_puts
+    mov eax,ebx
+    call http_buf_u64
+    lea rsi,[k_ar_trunc_b]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_ar_close]
+    call http_buf_puts
+.done:
+    pop r15
+    pop r13
+    pop r12
     pop rbx
     ret
 
@@ -2974,11 +3059,27 @@ agent_run_steps:
 
 .inject_tr:
     ; Format <tool_response> tokens continuing directly in SAME KV cache!
+    ; Clamp token budget to remaining ctx headroom so prefill never overflows ctx_max.
+    mov r8,AGENT_TOK_CAP
+    mov rax,[q35_hud_metrics+HM_CTX_MAX]
+    test rax,rax
+    jz .inj_cap_ok
+    mov rcx,[q35_hud_metrics+HM_CTX_POS]
+    sub rax,rcx
+    jbe .inj_min_cap
+    cmp rax,128
+    jbe .inj_min_cap
+    sub rax,64
+    cmp rax,r8
+    cmovb r8,rax
+    jmp .inj_cap_ok
+.inj_min_cap:
+    mov r8,64
+.inj_cap_ok:
     mov rdi,[agent_fam_ptr]
     lea rsi,[agent_tool_resp]
     mov rdx,r14
     lea rcx,[agent_tok_ids]
-    mov r8,AGENT_TOK_CAP
     movzx r9d,byte [agent_no_think]
     call chat_fam_emit_tool_resp
     mov [rsp+0],rax
