@@ -221,7 +221,7 @@ class PackUsb(unittest.TestCase):
         self.assertIn('--data-mib "$DATA_MIB"', script)        # and builds with the same number
 
     def test_sizes_it_refuses(self):
-        for bad in ("15", "1", "-5", "abc", "", "16.5", "2097153"):         # under 16 MiB; no number; over 2 TiB
+        for bad in ("15", "1", "-5", "abc", "", "16.5", "2097049", "2097100", "2097153"):  # under 16 MiB; no number; data end past 2 TiB
             with self.subTest(size=bad):
                 img, rc, text = self.pack("--data-mib", bad, check=False)
                 self.assertNotEqual(rc, 0)

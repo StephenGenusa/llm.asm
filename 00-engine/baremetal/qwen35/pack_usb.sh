@@ -23,7 +23,7 @@ set -euo pipefail
 
 DATA_MIB=256
 DATA_MIB_MIN=16                                # under this mkfs.fat has little to work with
-DATA_MIB_MAX=2097152                           # 2 TiB: the most a FAT volume of 512-byte sectors holds
+DATA_MIB_MAX=2097048                           # 2 TiB minus the 104 MiB offset: stays within 32-bit LBA (READ/WRITE 10)
 
 usage() {
     echo "Usage: $0 <model.gguf> <out.img> [BOOTX64_QWEN35.EFI] [GSP.DAT] [ple.gguf]" >&2

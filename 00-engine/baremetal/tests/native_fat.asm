@@ -24,8 +24,12 @@ bits 64
 %define S_WP      9
 %define S_WCALLS  10                    ; write calls
 %define S_WLAND   11                    ; the write that fails is on the disk all the same
-%define S_FFAIL   12                    ; msc_flush fails
-%define S_N       13
+%define S_FFAIL   12                    ; msc_flush always fails
+%define S_FFAIL_AT 13                   ; msc_flush fails on Nth call (countdown; 0: none)
+%define S_LOG_PTR 14                    ; optional trace buffer of 520B records {u64 lba; u8 data[512]}
+%define S_LOG_CAP 15                    ; capacity in records
+%define S_LOG_LEN 16                    ; records written
+%define S_N       17
 
 section .text
 
@@ -99,6 +103,7 @@ msc_write:
     mov eax,2
     ret
 .go:
+    mov r10,rdi                         ; current LBA for trace log
     mov r8,rsi                          ; blocks
     shl rdi,9
     add rdi,[sim+S_DISK*8]
@@ -111,9 +116,28 @@ msc_write:
     jl .copy
     dec qword [sim+S_BUDGET*8]
 .copy:
+    mov rax,[sim+S_LOG_PTR*8]
+    test rax,rax
+    jz .no_log
+    mov rcx,[sim+S_LOG_LEN*8]
+    cmp rcx,[sim+S_LOG_CAP*8]
+    jae .no_log
+    inc qword [sim+S_LOG_LEN*8]
+    imul rcx,rcx,520
+    add rax,rcx
+    mov [rax],r10
+    push rdi
+    push rsi
+    lea rdi,[rax+8]
+    mov ecx,512
+    rep movsb
+    pop rsi
+    pop rdi
+.no_log:
     mov ecx,512
     rep movsb
     inc qword [sim+S_WBLOCKS*8]
+    inc r10
     dec r8
     jmp .block
 .ok:
@@ -129,11 +153,28 @@ msc_write:
 
 msc_flush:
     inc qword [sim+S_FLUSHES*8]
-    xor eax,eax
     cmp qword [sim+S_FFAIL*8],0
-    je .ret
+    jne .ffail
+    cmp qword [sim+S_FFAIL_AT*8],0
+    je .fok
+    dec qword [sim+S_FFAIL_AT*8]
+    jz .ffail
+.fok:
+    mov rax,[sim+S_LOG_PTR*8]
+    test rax,rax
+    jz .fret
+    mov rcx,[sim+S_LOG_LEN*8]
+    cmp rcx,[sim+S_LOG_CAP*8]
+    jae .fret
+    inc qword [sim+S_LOG_LEN*8]
+    imul rcx,rcx,520
+    add rax,rcx
+    mov qword [rax],-1                  ; flush barrier marker
+.fret:
+    xor eax,eax
+    ret
+.ffail:
     mov eax,2
-.ret:
     ret
 
 ; ---- for Python (System V calls) ---------------------------------------------

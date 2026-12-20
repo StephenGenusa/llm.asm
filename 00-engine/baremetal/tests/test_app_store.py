@@ -461,6 +461,24 @@ class FilesFromElsewhere(Case):
         self.assertEqual(load_all(), (1, 0))
         self.assertEqual(apps(), {"Snake Game 2": (C, READY, b"int edited_elsewhere;\n", 0)})
 
+    def test_crlf_headers_keep_identity(self):
+        d = self.disk(T.F16())
+        put("Self Test", b"int a;\n", C)
+        put("Web Dash", b"<p>hi</p>\n", WEB)
+        self.assertEqual(save_all(), (2, 0))
+        img = d.img()
+        for name, lang in (("Self Test", C), ("Web Dash", WEB)):
+            p = "LLMASM/" + file_of(name, lang)
+            img.put(img.get(p).replace(b"\n", b"\r\n"), p)
+        d = self.reboot(Case.disk(self, img.bytes()))
+        self.assertEqual(load_all(), (2, 0))
+        self.assertEqual(apps()["Self Test"], (C, READY, b"int a;\r\n", 0))
+        self.assertEqual(apps()["Web Dash"], (WEB, READY, b"<p>hi</p>\r\n", 0))
+        self.assertEqual(load("Self Test"), OK)
+        self.assertEqual(load("Web Dash"), OK)
+        self.assertEqual(LIB.t_as_save(slot_of("Self Test")), OK)
+        self.assertEqual(LIB.t_as_save(slot_of("Web Dash")), OK)
+
     def test_first_lines_that_are_not_ours(self):
         for first, why in ((b"// llm.asm app: \n", "no name"), (b"// llm.asm app: " + b"n" * 32 + b"\n", "name too long"),
                            (b"// llm.asm app: no line end", "no line end"), (b"// llm.asm app: a\tb\n", "control character"),

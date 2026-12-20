@@ -3385,6 +3385,7 @@ agent_exec_tool:
     xor esi,esi
     call ag_log_tool_ui
     pop rdi
+    jmp .finish
 
 ; --- Tool 9: http_get ---
 ; Fetches for the person at the console only: a remote API caller could

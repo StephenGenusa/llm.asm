@@ -254,8 +254,8 @@ while (( $# )); do
         --diag) DIAG=1 ;;
         --build-only) BUILD_ONLY=1 ;;
         --data-mib) shift
-                    [[ ${1:-} =~ ^[0-9]+$ ]] && (( 10#$1 == 0 || (10#$1 >= 16 && 10#$1 <= 2097152) )) \
-                        || die "--data-mib takes 0 or a whole number of MiB from 16 up"
+                    [[ ${1:-} =~ ^[0-9]+$ ]] && (( 10#$1 == 0 || (10#$1 >= 16 && 10#$1 <= 2097048) )) \
+                        || die "--data-mib takes 0 or a whole number of MiB from 16 to 2097048"
                     DATA_MIB=$((10#$1)) ;;
         --yes|-y) YES=1 ;;
         --list|-l) list_all; exit 0 ;;

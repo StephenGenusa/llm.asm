@@ -221,8 +221,17 @@ fat_mount:
     cmp ecx,edx
     jae .nofs
     mov [fat_root_clus],ecx
-    movzx ecx,word [rbx+48]             ; (any sector of the volume: it is believed
-    mov [fat_fsinfo],ecx                ; only with its three signatures)
+    movzx ecx,word [rbx+48]             ; BPB_FSInfo: usable only inside reserved sectors [1, BPB_RsvdSecCnt)
+    cmp cx,0xFFFF
+    je .no_fsinfo
+    cmp ecx,1
+    jb .no_fsinfo
+    cmp ecx,[fat_fat_lba]
+    jb .fsinfo_ok
+.no_fsinfo:
+    xor ecx,ecx
+.fsinfo_ok:
+    mov [fat_fsinfo],ecx
     mov ecx,7                           ; 128 entries in a sector
     jmp .cover
 .fat16:
@@ -794,10 +803,17 @@ fat_dir_add:
     push rdx
     mov eax,edx
     call fat_zero_cluster               ; empty before the directory has it
+    jnz .grow_pop
+    call fat_sync                       ; zeroed cluster durable before linking into dir chain
+.grow_pop:
     pop rdx
     jnz .out
     mov eax,r12d
     call fat_set
+    jnz .out
+    call fat_fflush
+    jnz .out
+    call fat_sync                       ; dir chain extension durable before writing entry into it
     jnz .out
     mov byte [fat_free_end],0
 .slot:
@@ -820,6 +836,8 @@ fat_dir_add:
     je .put
     mov byte [rsi],0
     call fat_dsec_write
+    jnz .out
+    call fat_sync                       ; trailing end-of-dir sentinel durable before overwriting old one
     jnz .out
 .put:
     mov eax,ebx
@@ -960,6 +978,16 @@ fat_begin:
 .ret:
     ret
 
+; fat_sync() -> eax, ZF: checked durability barrier via msc_flush
+fat_sync:
+    call msc_flush
+    test eax,eax
+    jz .ret
+    mov eax,FAT_E_IO
+    test eax,eax
+.ret:
+    ret
+
 ; fat_end(edi = how the call went) -> eax: that, or what then went wrong
 ; writing out the FAT and FSInfo
 fat_end:
@@ -1033,13 +1061,14 @@ fat_cd:
     jnz .undo
     call fat_fflush
     jnz .undo
+    call fat_sync                       ; '.'/'..' and cluster EOC durable before publishing dir entry
+    jnz .undo
     mov al,0x10
     mov edx,ebx
     xor ecx,ecx
     call fat_mkent
     call fat_dir_add
     jnz .undo
-    mov [fat_dir],ebx
     jmp .end
 .undo:
     cmp eax,FAT_E_IO                    ; did a write that failed reach the disk? Not known:
@@ -1053,6 +1082,9 @@ fat_cd:
 .end:
     mov edi,eax
     call fat_end
+    test eax,eax                        ; publish the new working dir only after fat_end succeeds
+    jnz .ret
+    mov [fat_dir],ebx
 .ret:
     pop r12
     pop rbx
@@ -1165,6 +1197,8 @@ fat_write:
 .written:
     call fat_fflush
     jnz .undo
+    call fat_sync                       ; file data + new FAT chain durable before publishing dir entry
+    jnz .undo
     cmp r14d,-1
     je .new
     mov eax,r14d                        ; the entry names the new chain; then the old one goes
@@ -1175,6 +1209,8 @@ fat_write:
     mov edx,ebx
     call fat_ent_set
     call fat_dsec_write
+    jnz .end
+    call fat_sync                       ; updated dir entry durable before reclaiming old chain
     jnz .end
     mov eax,[fat_old_clus]
     call fat_free_chain
@@ -1362,6 +1398,8 @@ fat_delete:
     call fat_dsec_write
     jnz .end
 .chain:
+    call fat_sync                       ; tombstone dir entry durable before freeing file clusters
+    jnz .end
     mov eax,ebx
     call fat_free_chain
 .end:

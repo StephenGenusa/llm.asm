@@ -328,7 +328,16 @@ app_store_parse:
     jne .name_web
 .name_c_or_lib:
     cmp sil,10
+    je .name_c_lf
+    cmp sil,13
     jne .name_char
+    lea r8d,[rax+2]
+    cmp r8d,ecx
+    ja .unnamed
+    cmp byte [rdi+rax+1],10
+    jne .unnamed
+    jmp .named
+.name_c_lf:
     lea r8d,[rax+1]
     jmp .named
 .name_web:
@@ -338,6 +347,13 @@ app_store_parse:
     cmp dword [rdi+rax],' -->'
     jne .name_char
     cmp byte [rdi+rax+4],10
+    je .named
+    cmp byte [rdi+rax+4],13
+    jne .name_char
+    lea r8d,[rax+6]
+    cmp r8d,ecx
+    ja .name_char
+    cmp byte [rdi+rax+5],10
     je .named
 .name_char:
     cmp sil,0x20
