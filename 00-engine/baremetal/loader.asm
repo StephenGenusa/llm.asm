@@ -56,6 +56,13 @@ entry:
     mov rax,[rdx+88]                    ; EFI_RUNTIME_SERVICES (SetVariable for bmlog)
     mov [bmlog_rt],rax
     mov dword [bmlog_cap],BMLOG_CAP_BIG
+    ; Disable the UEFI 5-minute boot watchdog so slow media (e.g. Qwen4 GGUF +
+    ; PLE over USB 2.0) or pausing at the model menu cannot trigger a reset.
+    xor edi,edi
+    xor esi,esi
+    xor edx,edx
+    xor ecx,ecx
+    boot_call 256                       ; SetWatchdogTimer(0, 0, 0, NULL)
     ; Detect hypervisor (CPUID.1:ECX[31]) so bare-metal hardware skips VM-only paths
     push rbx
     mov eax,1
