@@ -372,6 +372,42 @@ class FilesFromElsewhere(Case):
         self.assertEqual(apps()["myprog~1"][2], b"int v2;\n")
         self.assertEqual(apps()["My Fancy App"][2], b"int new;\n")
 
+    def test_unsupported_filename_beside_supported_apps(self):
+        # An externally copied valid FAT short name outside fat_read's subset (e.g. '$')
+        # must be skipped per-entry by app_store_scan without blocking saves or loads of
+        # unrelated apps, while real I/O errors during the scan still propagate.
+        img = self.volume({
+            "DRAFT$.C": b"int draft;\n",
+            "MYPROG~1.C": b"int v1;\n",
+        })
+        d = self.disk(img.bytes())
+        put("calc", b"int a;\n", C)
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        self.assertEqual(load("myprog~1"), OK)
+        self.assertEqual(apps()["myprog~1"][2], b"int v1;\n")
+        put("myprog~1", b"int v2;\n", C)
+        self.assertEqual(LIB.t_as_save(slot_of("myprog~1")), OK)
+        self.assertEqual(
+            self.clean(d).names("LLMASM"),
+            sorted(["DRAFT$.C", "CALC.C", file_of("myprog~1", C)]),
+        )
+        # Reboot: DRAFT$.C is counted as not loaded while both supported apps load cleanly.
+        d = self.reboot(d)
+        self.assertEqual(load_all(), (2, 1))
+        self.assertEqual(apps()["calc"][2], b"int a;\n")
+        self.assertEqual(apps()["myprog~1"][2], b"int v2;\n")
+        # Real I/O error during save scan still propagates as E_IO.
+        vol = d.vol()
+        put("calc", b"int a2;\n", C)
+        d = self.disk(vol)
+        r0 = LIB.t_get(T.S_READS)
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        reads = LIB.t_get(T.S_READS) - r0
+        for n in range(1, reads + 1):
+            d = self.disk(vol)
+            LIB.t_set(T.S_RFAIL, n)
+            self.assertEqual(LIB.t_as_save(slot_of("calc")), E_IO, n)
+
     def test_first_lines_that_are_not_ours(self):
         for first, why in ((b"// llm.asm app: \n", "no name"), (b"// llm.asm app: " + b"n" * 32 + b"\n", "name too long"),
                            (b"// llm.asm app: no line end", "no line end"), (b"// llm.asm app: a\tb\n", "control character"),

@@ -408,6 +408,8 @@ app_store_scan:
     je .next
     cmp eax,FAT_E_NOTFOUND
     je .next
+    cmp eax,FAT_E_NAME
+    je .next
     test eax,eax
     jnz .out
     lea rsi,[app_store_fname]
