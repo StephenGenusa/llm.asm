@@ -25,7 +25,7 @@ ENV = dict(os.environ, MTOOLS_SKIP_CHECK="1")
 
 (OK, E_IO, E_NOFS, E_CORRUPT, E_NOTFOUND, E_FULL, E_NAME, E_BIG, E_TYPE, E_DIRFULL, E_WP,
  E_NOTMOUNTED) = range(12)
-S_BUDGET, S_RFAIL, S_WFAIL, S_VIOL, S_READS, S_WBLOCKS, S_FLUSHES, S_WP, S_WCALLS, S_WLAND, S_FFAIL = range(2, 13)
+S_BUDGET, S_RFAIL, S_WFAIL, S_VIOL, S_READS, S_WBLOCKS, S_FLUSHES, S_WP, S_WCALLS, S_WLAND, S_FFAIL, S_FFAIL_AT, S_LOG_PTR, S_LOG_CAP, S_LOG_LEN = range(2, 17)
 LEAD, TAIL = 2048, 64                   # blocks in front of and behind the partition
 
 LIB.t_setup.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
@@ -567,22 +567,145 @@ class OthersReadWhatItWrote(Case):
             self.assertEqual(out.get("A.TXT"), b"old")
 
     def test_a_flush_that_fails_is_an_error(self):
-        # The drive took the blocks and then could not say they are safe: the call must not say so either.
+        # The drive took the blocks and then could not say they are safe: the call must not say so either,
+        # and pre-publish barriers stop new/replaced entries from becoming visible when flush fails.
         d = self.disk(Img(F16()).put(b"old", "A.TXT").put(b"gone", "B.TXT").bytes())
         LIB.t_set(S_FFAIL, 1)
         self.assertEqual(d.write("A.TXT", b"new"), E_IO)
         self.assertEqual(d.write("N.TXT", b"new"), E_IO)
         self.assertEqual(d.delete("B.TXT"), E_IO)
         self.assertEqual(d.cd("D", True), E_IO)
-        self.assertEqual(d.cd(None), OK)                        # reading asks for no flush
-        self.assertEqual(d.read("A.TXT"), (OK, b"new"))
+        # Failed fat_cd(create=True) must leave the current directory at root (without calling cd(None)).
+        self.assertEqual(d.read("A.TXT"), (OK, b"old"))
         LIB.t_set(S_WP, 1)                                      # the first error is the one reported
         self.assertEqual(d.write("W.TXT", b"x"), E_WP)
         LIB.t_set(S_WP, 0)
         LIB.t_set(S_FFAIL, 0)
         self.assertEqual(d.write("A.TXT", b"newer"), OK)
-        out = self.clean(d)
-        self.assertEqual(out.names(), ["A.TXT", "D", "N.TXT"])
+        self.assertEqual(d.cd("D", True), OK)
+        self.assertEqual(d.cd(None), OK)
+        self.assertEqual(d.write("N.TXT", b"new"), OK)
+        # Also verify failing specifically on fat_cd's final fat_end flush still leaves root selected.
+        flushes_before = LIB.t_get(S_FLUSHES)
+        self.assertEqual(d.cd("D2", True), OK)
+        flushes_for_mkdir = LIB.t_get(S_FLUSHES) - flushes_before
+        self.assertEqual(d.cd(None), OK)
+        LIB.t_set(S_FFAIL_AT, flushes_for_mkdir)                # fail the final fat_end flush of mkdir
+        self.assertEqual(d.cd("D3", True), E_IO)
+        LIB.t_set(S_FFAIL_AT, 0)
+        rc, listing = d.ls()                                    # must still be in root, NOT D3!
+        self.assertEqual(rc, OK)
+        self.assertIn("A.TXT", listing)
+        out = d.img()
+        self.assertTrue(d.kept_inside())
+        self.assertEqual(damage(out.fsck()[1]), [])
+        self.assertEqual(out.names(), ["A.TXT", "D", "D2", "D3", "N.TXT"])
+        self.assertEqual(out.get("A.TXT"), b"newer")
+
+    def test_reordered_writeback_cache_power_cut(self):
+        # Model a volatile write-back disk cache that reorders writes freely between msc_flush barriers:
+        # within any unflushed epoch, persisting only the later writes (dropping earlier ones) must still
+        # leave every file whole (old or new) and never expose uninitialized or reclaimed clusters.
+        REC_SZ = 520
+        MAX_RECS = 4096
+        log_buf = (ctypes.c_ubyte * (REC_SZ * MAX_RECS))()
+        log_addr = ctypes.addressof(log_buf)
+
+        def trace_and_check(start_vol, op_fn, check_fn):
+            d = self.disk(start_vol)
+            base_disk = bytes(d.mem)
+            LIB.t_set(S_LOG_PTR, log_addr)
+            LIB.t_set(S_LOG_CAP, MAX_RECS)
+            LIB.t_set(S_LOG_LEN, 0)
+            rc = op_fn(d)
+            nrecs = LIB.t_get(S_LOG_LEN)
+            LIB.t_set(S_LOG_PTR, 0)
+            self.assertEqual(rc, OK)
+            # Split trace into epochs separated by flush barriers (lba == 0xFFFFFFFFFFFFFFFF).
+            epochs, cur = [], []
+            raw = bytes(log_buf[:nrecs * REC_SZ])
+            for i in range(nrecs):
+                lba = struct.unpack_from("<Q", raw, i * REC_SZ)[0]
+                if lba == 0xFFFFFFFFFFFFFFFF:
+                    if cur:
+                        epochs.append(cur)
+                        cur = []
+                else:
+                    cur.append((lba, raw[i * REC_SZ + 8:(i + 1) * REC_SZ]))
+            self.assertFalse(cur, "operation left unflushed writes after returning OK")
+            # For every epoch, apply all prior epochs cleanly, then test reverse-order suffixes of this epoch
+            # (worst-case write-back reordering: metadata/later writes land while earlier writes are lost).
+            durable = bytearray(base_disk)
+            for ep_idx, ep in enumerate(epochs):
+                for cut in range(1, len(ep)):
+                    cand = bytearray(durable)
+                    for lba, blk in ep[cut:]:
+                        cand[lba * 512:(lba + 1) * 512] = blk
+                    vol = bytes(cand[LEAD * 512:(LEAD + d.blocks) * 512])
+                    ctx = f"epoch={ep_idx} suffix_from={cut}/{len(ep)}"
+                    self.assertEqual(damage(Img(vol).fsck()[1]), [], ctx)
+                    check_fn(vol, ctx)
+                for lba, blk in ep:
+                    durable[lba * 512:(lba + 1) * 512] = blk
+
+        for label, make in (("FAT16", F16), ("FAT32", F32)):
+            # 1. New file: either absent or whole new payload (never visible with zeroed/stale clusters).
+            new_data = blob(6000)
+            def chk_new(vol, ctx):
+                img = Img(vol)
+                if "NEW.BIN" in img.names():
+                    self.assertEqual(img.get("NEW.BIN"), new_data, f"{label} new {ctx}")
+            trace_and_check(Img(make()).put(b"keep", "KEEP.TXT").bytes(),
+                            lambda d: d.write("NEW.BIN", new_data), chk_new)
+
+            # 2. Replace file: always either whole old payload or whole new payload (never reclaimed/uninit).
+            old_data, rep_data = blob(5000), blob(7000)
+            def chk_rep(vol, ctx):
+                img = Img(vol)
+                self.assertIn("REP.BIN", img.names(), f"{label} replace missing {ctx}")
+                got = img.get("REP.BIN")
+                self.assertIn(got, (old_data, rep_data), f"{label} replace corrupt {ctx}")
+            trace_and_check(Img(make()).put(old_data, "REP.BIN").bytes(),
+                            lambda d: d.write("REP.BIN", rep_data), chk_rep)
+
+            # 3. Delete file: either absent or whole old payload (never entry pointing to freed clusters).
+            del_data = blob(5000)
+            def chk_del(vol, ctx):
+                img = Img(vol)
+                if "DEL.BIN" in img.names():
+                    self.assertEqual(img.get("DEL.BIN"), del_data, f"{label} delete {ctx}")
+            trace_and_check(Img(make()).put(del_data, "DEL.BIN").bytes(),
+                            lambda d: d.delete("DEL.BIN"), chk_del)
+
+            # 4. mkdir: if D is visible in root, listing D must succeed ('.' and '..' already durable).
+            def chk_mkdir(vol, ctx):
+                img = Img(vol)
+                if "D" in img.names():
+                    d2 = self.disk(vol)
+                    self.assertEqual(d2.cd("D"), OK, f"{label} mkdir cd {ctx}")
+                    self.assertEqual(d2.ls(), (OK, {}), f"{label} mkdir ls {ctx}")
+            trace_and_check(make(), lambda d: d.cd("D", True), chk_mkdir)
+
+            # 5. Directory growth (fill 1 cluster of a subdir, then add one more file that grows the subdir):
+            #    newly linked subdir cluster must already be zeroed so no garbage entries ever appear.
+            seed = Img(make())
+            d_seed = self.disk(seed.bytes())
+            self.assertEqual(d_seed.cd("SUB", True), OK)
+            # Fill entries until the subdir cluster is full (32B entries: '.' + '..' + 14 files = 512B for 1-sec cluster;
+            # use 64 files to be sure we cross at least one cluster boundary on F16/F32).
+            nfill = 62
+            for i in range(nfill):
+                self.assertEqual(d_seed.write(f"F{i:03d}.T", b"x"), OK)
+            grown_vol = d_seed.vol()
+            grow_data = blob(2000)
+            def chk_grow(vol, ctx):
+                d2 = self.disk(vol)
+                self.assertEqual(d2.cd("SUB"), OK, f"{label} grow cd {ctx}")
+                rc, ls = d2.ls()
+                self.assertEqual(rc, OK, f"{label} grow ls {ctx}")
+                if "GROW.BIN" in ls:
+                    self.assertEqual(d2.read("GROW.BIN"), (OK, grow_data), f"{label} grow read {ctx}")
+            trace_and_check(grown_vol, lambda d: (d.cd("SUB"), d.write("GROW.BIN", grow_data))[1], chk_grow)
 
     def test_is_on_the_disk_when_the_call_returns(self):
         d = self.disk(F16())
@@ -590,6 +713,30 @@ class OthersReadWhatItWrote(Case):
             flushes = LIB.t_get(S_FLUSHES)
             self.assertEqual(op(), OK)
             self.assertGreater(LIB.t_get(S_FLUSHES), flushes)
+
+    def test_fsinfo_outside_reserved_sectors_is_ignored(self):
+        # A crafted/out-of-range BPB_FSInfo (pointing into file data or 0xFFFF) must never let
+        # fat_fsinfo_sync overwrite sectors outside BPB_RsvdSecCnt.
+        fake_fsinfo = bytearray(512)
+        struct.pack_into("<I", fake_fsinfo, 0, 0x41615252)
+        struct.pack_into("<I", fake_fsinfo, 484, 0x61417272)
+        struct.pack_into("<II", fake_fsinfo, 488, 12345, 6789)
+        struct.pack_into("<I", fake_fsinfo, 508, 0xAA550000)
+        vol = bytearray(Img(F32()).put(bytes(fake_fsinfo), "PAYLOAD.BIN").bytes())
+        # Locate the data sector holding PAYLOAD.BIN (guaranteed >= BPB_RsvdSecCnt).
+        pos = vol.find(bytes(fake_fsinfo))
+        self.assertGreater(pos, 0)
+        self.assertEqual(pos % 512, 0)
+        payload_sec = pos // 512
+        rsvd = struct.unpack_from("<H", vol, 14)[0]
+        self.assertGreaterEqual(payload_sec, rsvd)
+        self.assertLess(payload_sec, 0xFFFF)
+        for bad_fsinfo in (payload_sec, 0xFFFF, 0):
+            v = bytearray(vol)
+            struct.pack_into("<H", v, 48, bad_fsinfo)
+            d = self.disk(bytes(v))
+            self.assertEqual(d.write("OTHER.TXT", b"hello"), OK)
+            self.assertEqual(d.read("PAYLOAD.BIN"), (OK, bytes(fake_fsinfo)))
 
 
 class Directories(Case):
