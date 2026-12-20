@@ -216,7 +216,27 @@ class SaveAndLoad(Case):
         img = self.clean(d)
         self.assertEqual(img.names("LLMASM"), ["CALC.C"])
         self.assertEqual(img.get("LLMASM/CALC.C"), header("calc") + b"int version_two;")
-        put("calc", b"<p>now a page</p>", WEB)                  # another language: another file
+        put("calc", b"<p>now a page</p>", WEB)                  # another language: retires the old file
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        self.assertEqual(self.clean(d).names("LLMASM"), ["CALC.HTM"])
+        put("calc", b"<p>changed in ram</p>", WEB)
+        self.assertEqual(load("calc"), OK)
+        self.assertEqual(apps()["calc"], (WEB, READY, b"<p>now a page</p>", 0))
+        d = self.reboot(d)
+        self.assertEqual(load_all(), (1, 0))
+        self.assertEqual(apps()["calc"], (WEB, READY, b"<p>now a page</p>", 0))
+        # Switch back to C: CALC.HTM is retired so reboot loads the C version.
+        put("calc", b"int back_to_c;", C)
+        self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
+        self.assertEqual(self.clean(d).names("LLMASM"), ["CALC.C"])
+        d = self.reboot(d)
+        self.assertEqual(load_all(), (1, 0))
+        self.assertEqual(apps()["calc"], (C, READY, b"int back_to_c;", 0))
+        # Alternate-language file owned by a DIFFERENT app must NOT be deleted.
+        img = d.img()
+        img.put(header("other app", WEB) + b"<p>keep me</p>", "LLMASM/CALC.HTM")
+        d = self.disk(img.bytes())
+        put("calc", b"int v3;", C)
         self.assertEqual(LIB.t_as_save(slot_of("calc")), OK)
         self.assertEqual(self.clean(d).names("LLMASM"), ["CALC.C", "CALC.HTM"])
 
@@ -295,6 +315,62 @@ class FilesFromElsewhere(Case):
         self.reboot(Case.disk(self, img.bytes()))
         self.assertEqual(load_all(), (1, 0))
         self.assertEqual(apps(), {"Snake Game 2": (C, READY, b"int edited_elsewhere;\n", 0)})
+
+    def test_crlf_headers_keep_app_identity(self):
+        d = self.disk(T.F16())
+        put("Self Test", b"int a = 1;\n", C)
+        put("Self Web", b"<p>hi</p>\n", WEB)
+        self.assertEqual(save_all(), (2, 0))
+        img = d.img()
+        fc = "LLMASM/" + file_of("Self Test", C)
+        fw = "LLMASM/" + file_of("Self Web", WEB)
+        img.put(img.get(fc).replace(b"\n", b"\r\n"), fc)
+        img.put(img.get(fw).replace(b"\n", b"\r\n"), fw)
+        d = self.reboot(Case.disk(self, img.bytes()))
+        self.assertEqual(load_all(), (2, 0))
+        self.assertEqual(apps(), {
+            "Self Test": (C, READY, b"int a = 1;\r\n", 0),
+            "Self Web": (WEB, READY, b"<p>hi</p>\r\n", 0),
+        })
+        put("Self Test", b"int modified;", C)
+        put("Self Web", b"<p>mod</p>", WEB)
+        self.assertEqual(load("Self Test"), OK)
+        self.assertEqual(load("Self Web"), OK)
+        self.assertEqual(apps()["Self Test"][2], b"int a = 1;\r\n")
+        self.assertEqual(apps()["Self Web"][2], b"<p>hi</p>\r\n")
+        # Re-saving over the CRLF-edited files must recognize ownership, not report a clash.
+        self.assertEqual(LIB.t_as_save(slot_of("Self Test")), OK)
+        self.assertEqual(LIB.t_as_save(slot_of("Self Web")), OK)
+
+    def test_imported_filename_roundtrip_load_and_save(self):
+        # Imported file whose 8.3 stem contains '~' (MYPROG~1.C) or a hand-named file with
+        # a header (CUSTOM.C for "My Fancy App") must be findable by app_load and retired
+        # when saved under its canonical filename so reboot never restores stale source.
+        img = self.volume({
+            "MYPROG~1.C": b"int v1;\n",
+            "CUSTOM.C": header("My Fancy App", C) + b"int old;\n",
+        })
+        d = self.disk(img.bytes())
+        self.assertEqual(load_all(), (2, 0))
+        self.assertEqual(apps()["myprog~1"], (C, READY, b"int v1;\n", 0))
+        self.assertEqual(apps()["My Fancy App"], (C, READY, b"int old;\n", 0))
+        # app_load must find both imported/hand-named files.
+        put("myprog~1", b"int ram_edit;", C)
+        put("My Fancy App", b"int ram_edit;", C)
+        self.assertEqual(load("myprog~1"), OK)
+        self.assertEqual(load("My Fancy App"), OK)
+        self.assertEqual(apps()["myprog~1"][2], b"int v1;\n")
+        self.assertEqual(apps()["My Fancy App"][2], b"int old;\n")
+        # Saving edits must retire MYPROG~1.C and CUSTOM.C so only canonical files remain.
+        put("myprog~1", b"int v2;\n", C)
+        put("My Fancy App", b"int new;\n", C)
+        self.assertEqual(LIB.t_as_save(slot_of("myprog~1")), OK)
+        self.assertEqual(LIB.t_as_save(slot_of("My Fancy App")), OK)
+        self.assertEqual(self.clean(d).names("LLMASM"), sorted([file_of("myprog~1", C), file_of("My Fancy App", C)]))
+        d = self.reboot(d)
+        self.assertEqual(load_all(), (2, 0))
+        self.assertEqual(apps()["myprog~1"][2], b"int v2;\n")
+        self.assertEqual(apps()["My Fancy App"][2], b"int new;\n")
 
     def test_first_lines_that_are_not_ours(self):
         for first, why in ((b"// llm.asm app: \n", "no name"), (b"// llm.asm app: " + b"n" * 32 + b"\n", "name too long"),

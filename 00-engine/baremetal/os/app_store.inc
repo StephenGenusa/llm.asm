@@ -254,9 +254,18 @@ app_store_parse:
     cmp ebx,APP_LANG_C
     jne .name_web
     cmp sil,10
-    jne .name_char
+    jne .name_c_cr
     lea r8d,[rax+1]
     jmp .named
+.name_c_cr:
+    cmp sil,13
+    jne .name_char
+    lea r8d,[rax+2]
+    cmp r8d,ecx
+    ja .unnamed
+    cmp byte [rdi+rax+1],10
+    je .named
+    jmp .unnamed
 .name_web:
     lea r8d,[rax+5]
     cmp r8d,ecx
@@ -264,6 +273,11 @@ app_store_parse:
     cmp dword [rdi+rax],' -->'
     jne .name_char
     cmp byte [rdi+rax+4],10
+    je .named
+    lea r8d,[rax+6]
+    cmp r8d,ecx
+    ja .name_char
+    cmp word [rdi+rax+4],0x0a0d         ; \r\n after ' -->'
     je .named
 .name_char:
     cmp sil,0x20
@@ -331,6 +345,99 @@ app_store_root:
     pop rax
     ret
 
+; app_store_scan(rsi = name, ecx = nlen, rdi = skip_fname or 0) -> eax = 0 (found),
+; FAT_E_NOTFOUND, or I/O error. When found: app_store_fname holds the matching file,
+; edx = parsed language, app_store_buf/src/slen hold its parsed contents.
+; Caller must already be inside /LLMASM.
+app_store_scan:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,24
+    mov [rsp+0],rsi                     ; target name
+    mov [rsp+8],ecx                     ; target nlen
+    mov [rsp+16],rdi                    ; optional skip_fname
+    xor r14d,r14d                       ; files listed so far
+.page:
+    lea rdi,[app_store_list]
+    mov ecx,APP_STORE_PAGE
+    mov esi,r14d
+    call fat_list
+    test eax,eax
+    jnz .out
+    mov ebp,edx
+    xor ebx,ebx
+.entry:
+    cmp ebx,ebp
+    jae .paged
+    mov eax,ebx
+    shl eax,4
+    lea r15,[app_store_list]
+    add r15,rax
+    mov rax,[r15]
+    mov [app_store_fname],rax
+    mov eax,[r15+8]
+    mov [app_store_fname+8],eax
+    lea rsi,[app_store_fname]
+    call app_store_ext
+    test eax,eax
+    jz .next
+    mov r13d,eax                        ; file's language
+    mov rdi,[rsp+16]
+    test rdi,rdi
+    jz .read
+    lea rsi,[app_store_fname]
+.sk_cmp:
+    mov al,[rsi]
+    cmp al,[rdi]
+    jne .read
+    test al,al
+    jz .next                            ; matches skip_fname: skip
+    inc rsi
+    inc rdi
+    jmp .sk_cmp
+.read:
+    lea rsi,[app_store_fname]
+    lea rdi,[app_store_buf]
+    mov edx,APP_STORE_CAP
+    call fat_read
+    cmp eax,FAT_E_BIG
+    je .next
+    cmp eax,FAT_E_NOTFOUND
+    je .next
+    test eax,eax
+    jnz .out
+    lea rsi,[app_store_fname]
+    call app_store_parse
+    mov r13d,eax
+    mov rsi,[rsp+0]
+    mov ecx,[rsp+8]
+    call app_store_same
+    jne .next
+    mov edx,r13d
+    xor eax,eax
+    jmp .out
+.next:
+    inc ebx
+    jmp .entry
+.paged:
+    add r14d,ebp
+    cmp ebp,APP_STORE_PAGE
+    je .page
+    mov eax,FAT_E_NOTFOUND
+.out:
+    add rsp,24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; ----------------------------------------------------------------------------
 ; app_store_save(edi = slot) -> eax
 ; ----------------------------------------------------------------------------
@@ -339,6 +446,8 @@ app_store_save:
     push r12
     push r13
     push r14
+    push r15
+    xor r15d,r15d                       ; 1 = retire alternate-language file after fat_write
     mov ebx,edi
     call app_meta_ptr
     mov r12,rax
@@ -380,6 +489,27 @@ app_store_save:
     call app_store_same
     jne .clash
 .build:
+    ; Check whether any other file in /LLMASM (alternate language or imported
+    ; filename like MYPROG~1.C) already owns this app name; remember to retire
+    ; it only after fat_write succeeds.
+    push qword [app_store_fname+8]
+    push qword [app_store_fname]
+    mov rsi,r12
+    mov ecx,r14d
+    mov rdi,rsp
+    call app_store_scan
+    cmp eax,FAT_E_NOTFOUND
+    je .alt_chk_done
+    test eax,eax
+    jz .alt_chk_found
+    pop qword [app_store_fname]
+    pop qword [app_store_fname+8]
+    jmp .back
+.alt_chk_found:
+    mov r15d,1                          ; stale file(s) owned by this app: retire after fat_write
+.alt_chk_done:
+    pop qword [app_store_fname]
+    pop qword [app_store_fname+8]
     lea rdi,[app_store_buf]
     lea rsi,[k_as_hdr_c]
     mov ecx,K_AS_HDR_C_LEN
@@ -412,9 +542,35 @@ app_store_save:
     lea rsi,[app_store_fname]
     mov rdi,rax
     call fat_write
+    test eax,eax
+    jnz .back
+    test r15d,r15d
+    jz .back
+    push qword [app_store_fname+8]
+    push qword [app_store_fname]
+.retire_lp:
+    mov rsi,r12
+    mov ecx,r14d
+    mov rdi,rsp
+    call app_store_scan
+    cmp eax,FAT_E_NOTFOUND
+    je .retire_ok
+    test eax,eax
+    jnz .retire_done
+    lea rsi,[app_store_fname]
+    call fat_delete
+    test eax,eax
+    jz .retire_lp
+    jmp .retire_done
+.retire_ok:
+    xor eax,eax
+.retire_done:
+    pop qword [app_store_fname]
+    pop qword [app_store_fname+8]
 .back:
     call app_store_root
 .out:
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -507,6 +663,7 @@ app_store_load:
     mov ecx,r13d
     call app_store_same
     jne .other                          ; another app's file
+.have_parsed:
     call app_store_root
     mov rdi,r12
     mov esi,r13d
@@ -522,9 +679,18 @@ app_store_load:
     jmp .out
 .other:
     cmp ebx,APP_LANG_WEB
-    je .none
+    je .scan_alt
     mov ebx,APP_LANG_WEB
     jmp .language
+.scan_alt:
+    mov rsi,r12
+    mov ecx,r13d
+    xor edi,edi
+    call app_store_scan
+    test eax,eax
+    jnz .back
+    mov ebx,edx
+    jmp .have_parsed
 .none:
     mov eax,FAT_E_NOTFOUND
 .back:
