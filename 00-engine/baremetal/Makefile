@@ -21,7 +21,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test usb-msc-ci fat-test app-store-test app-save-test media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img usb-msc-test usb-msc-ci fat-test app-store-test app-save-test app-save-ci media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -468,9 +468,14 @@ build/qemu_standin/manifest.inc: tests/make_qwen35_standin.py tests/test_bmload.
 build/qemu_standin/BOOTX64_USBMSC.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* drivers/usb_storage/*.inc tests/*.inc) $(NET_DEPS) $(OS_DEPS) qwen35/build/qwen35_bm.bin build/qemu_standin/manifest.inc build/nasm.flags
 	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(BAREMETAL_DEFINES) $(NASMFLAGS) -DUSB_MSC_SELFTEST -DMANIFEST_INC='"build/qemu_standin/manifest.inc"' -DGA102_BLOBS_INC='"build/qemu_standin/ga102_blobs.inc"' -f bin $< -o $@
 
-usb-msc-ci: build/qemu_standin/BOOTX64_USBMSC.EFI tests/usb_msc_qemu_test.py qwen35/pack_usb.sh
-	bash qwen35/pack_usb.sh build/qemu_standin/model.gguf build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI build/qemu_standin/GSP.DAT
+build/qemu_standin/usb_standin.img: build/qemu_standin/BOOTX64_USBMSC.EFI build/qemu_standin/manifest.inc qwen35/pack_usb.sh
+	bash qwen35/pack_usb.sh build/qemu_standin/model.gguf $@ build/qemu_standin/BOOTX64_USBMSC.EFI build/qemu_standin/GSP.DAT
+
+usb-msc-ci: build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI tests/usb_msc_qemu_test.py
 	python3 tests/usb_msc_qemu_test.py build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI build/u
+
+app-save-ci: build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI tests/app_store_qemu_test.py
+	python3 tests/app_store_qemu_test.py build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI build/a
 
 # Saved apps across reboots, in QEMU, through local console /save and /load (shell command apptest).
 app-save-test: build/usbmsc/BOOTX64.EFI tests/app_store_qemu_test.py
