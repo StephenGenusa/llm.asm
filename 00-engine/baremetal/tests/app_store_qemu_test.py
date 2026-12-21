@@ -82,6 +82,7 @@ def boot(name):
                 try: log += ser.recv(65536)
                 except socket.timeout: pass
                 if prompts and log.count(b"m0> ") >= prompts: return True
+                if prompts and b"M0 ERROR" in log: return False
             return False
         if not pump(240, 1): raise SystemExit(f"{name}: no shell prompt (see {out}/serial.log)")
         for ch in "apptest\r":
