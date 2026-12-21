@@ -968,11 +968,15 @@ xhci_kbd_init:
     cmp dword [r14+XS_PIPE_M+XP_SLOT],0
     je .port_next
     cmp dword [rsp],-2                  ; fallback pass: mouse found, no keyboard expected
+%ifdef USB_MSC
     je .kept_s
+%else
+    je .scan_end
+%endif
     cmp dword [r14+XS_PIPE_K+XP_SLOT],0
     je .port_next
-.kept_s:
 %ifdef USB_MSC
+.kept_s:
     cmp dword [r14+XS_S_SLOT],0         ; the other ports may have the drive
     je .port_next
 %endif
