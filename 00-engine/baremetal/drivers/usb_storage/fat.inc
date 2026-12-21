@@ -528,13 +528,20 @@ fat_alloc:
 
 ; fat_chain_len(eax = first cluster) -> eax, ZF; edx = clusters in use before the first free/non-cluster
 ; Used before replacing a file so reclaiming the old chain never walks into a newly allocated one.
+; Uses Brent's cycle detection so a cyclic chain stops in O(mu + lambda) FAT reads instead of fat_clusters.
 fat_chain_len:
     push rbx
+    push rbp
     push r12
     push r13
-    mov ebx,eax
+    push r14
+    push r15
+    mov ebx,eax                         ; current cluster (hare)
+    mov ebp,eax                         ; saved cluster (tortoise)
     mov r12d,[fat_clusters]
-    xor r13d,r13d
+    xor r13d,r13d                       ; count
+    mov r14d,1                          ; Brent power (1, 2, 4, ...)
+    xor r15d,r15d                       ; steps since last tortoise teleport
 .cluster:
     cmp ebx,2
     jb .done
@@ -549,14 +556,26 @@ fat_chain_len:
     jz .done
     inc r13d
     mov ebx,edx
+    cmp ebx,ebp                         ; cycle detected: every unique cluster in the loop is counted
+    je .done
+    inc r15d
+    cmp r15d,r14d
+    jne .next
+    mov ebp,ebx
+    shl r14d,1
+    xor r15d,r15d
+.next:
     dec r12d
     jnz .cluster
 .done:
     xor eax,eax
     mov edx,r13d
 .out:
+    pop r15
+    pop r14
     pop r13
     pop r12
+    pop rbp
     pop rbx
     ret
 
