@@ -194,3 +194,19 @@ Run `make test-kv-cover` on Linux x86-64 to check coverage and handle cleanup wi
 - **Zero-VRAM CPU `SuffixDrafter` (`suffix_draft.inc`):** Wired into Qwen4 `mtp_decode_step_and_head` (and reset in `qwen4_clear_state`). Performs a bounded 2..6-gram longest-match search with an O(1) continuation cursor over `sample_history` (4,096-token lookback, vocab-bounds checked, populated in both greedy and sampled decode). On a hit, the predicted token is fed straight into the MTP verification path without launching the GPU MTP head; misses fall back seamlessly to the GPU MTP head. Run `make test-suffix-draft` (7 unit tests) to verify without a GPU.
 - **Adaptive 120+-SM 4-warp decode (`host_qwen4.asm`, `host_graph.asm`):** When `gpu_sm_count >= 120` (e.g. RTX 4090 with 128 SMs), Qwen4 Hyper-Connection Q8_0 reads dispatch `k_gemv_q8_4w` and narrow Q6_K DP4A decode projections (`M <= 512`, `K >= 1024`) dispatch `k_matvec_q6_k_q8_1_4w`. GPUs with `< 120` SMs (including all RTX 30xx SKUs) remain on the original 1-warp kernels. Run `make test-sm89-opt` to verify numerical parity of `k_matvec_q6_k_q8_1_4w` in the SASS emulator.
 - **Prefill scratch aliasing (`host_graph.asm`):** On MoE models (`experts > 0`), `kq_fx` aliases `s_moe_out` whenever `s_moe_out_bytes >= KQ_FX_BYTES` (their lifetimes are disjoint during prefill), saving 8 MiB of VRAM.
+
+## Two-row Q6_K projection (SM86/89)
+
+Build with `-DQ4_BATCH_HEAD` to assemble `k_gemm_q6_k_q8_1_b2`.
+It uses the Q6_K matvec parameter layout with flags set to zero.
+Pass two contiguous Q8_1 activation rows and their scales, a shared Q6_K
+matrix, and space for two contiguous FP32 result rows. The input width
+must be divisible by 256. This adds the kernel only; single-request
+dispatch is unchanged.
+
+Check the output bounds and compare both rows bit for bit against separate
+matvec launches, including a zero input in either slot:
+
+```sh
+make test-batch-head
+```
