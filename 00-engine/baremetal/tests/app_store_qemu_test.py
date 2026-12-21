@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU proof that apps survive a reboot (os/app_store.inc, the app_save and app_load tools).
+"""QEMU proof that apps survive a reboot via manual console /save and /load (os/app_store.inc).
 
     app_store_qemu_test.py IMAGE EFI [WORKDIR]
 
@@ -7,13 +7,14 @@ IMAGE  a USB disk image from `make usb-img` (it is copied; the copy is written t
 EFI    BOOTX64_QWEN35.EFI built with -DUSB_MSC_SELFTEST (make app-save-test builds it)
 
 Boots the copy three times on q35 + OVMF + qemu-xhci with no GPU and runs the shell command
-`apptest`, which starts the app registry as the agent screen does and calls the agent's tools,
-printing what the model would be told. First boot: the app is written, compiled and saved.
-fsck.fat and mtools then read the file from the image. Second boot: the app is there before
-anything is asked, and app_load undoes a change made in RAM. Then the file is edited from here,
+`apptest`, which starts the app registry as the agent screen does, checks that `app_save`
+and `app_load` are not exposed as model tools, and runs the local console `/save` and `/load`
+commands. First boot: the app is written in RAM and saved via `/save <name>` and `/save`.
+fsck.fat and mtools then read the file from the image. Second boot: the app is reloaded at
+startup, modified in RAM, and restored via `/load <name>`. Then the file is edited from here,
 as on another computer, and the third boot runs the edited source.
 """
-import json, os, shutil, socket, subprocess, sys, time
+import json, os, shutil, socket, subprocess, sys, tempfile, time
 
 img, efi = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 work = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else "build/usbmsc/qemu_apps")
@@ -52,10 +53,12 @@ assert tool("mcopy", "-o", "-i", PART, efi, "::/EFI/BOOT/BOOTX64.EFI")[0] == 0
 def boot(name):
     """Boot, run apptest; -> the serial text and the tools' answers."""
     out = f"{work}/{name}"; os.makedirs(out); shutil.copy(OVMF_VARS, out + "/vars.fd")
+    sock_tmp = tempfile.mkdtemp(prefix="llm_a_", dir="/tmp") if len(os.fsencode(out + "/serial.sock")) >= 100 else None
+    sock_dir = sock_tmp or out
     q = subprocess.Popen(["qemu-system-x86_64", *QEMU_ACCEL, "-m", QEMU_RAM, "-smp", "2",
         "-display", "none", "-vga", "std", "-no-reboot",
-        "-chardev", f"socket,id=ser0,path={out}/serial.sock,server=on,wait=off,logfile={out}/serial.log", "-serial", "chardev:ser0",
-        "-monitor", f"unix:{out}/mon.sock,server,nowait",
+        "-chardev", f"socket,id=ser0,path={sock_dir}/serial.sock,server=on,wait=off,logfile={out}/serial.log", "-serial", "chardev:ser0",
+        "-monitor", f"unix:{sock_dir}/mon.sock,server,nowait",
         "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={OVMF_CODE}",
         "-drive", f"if=pflash,unit=1,format=raw,file={out}/vars.fd",
         "-drive", f"if=none,id=stick,format=raw,file={disk}",
@@ -69,7 +72,7 @@ def boot(name):
             except OSError: time.sleep(0.2)
         raise SystemExit(f"{name}: QEMU did not start: " + open(out + "/qemu.err").read())
     try:
-        ser, mon = conn(out + "/serial.sock"), conn(out + "/mon.sock"); log = b""
+        ser, mon = conn(sock_dir + "/serial.sock"), conn(sock_dir + "/mon.sock"); log = b""
         def pump(sec, prompts=0):                       # always read: an unread socket stalls the guest
             nonlocal log
             t = time.time()
@@ -85,6 +88,7 @@ def boot(name):
         mon.sendall(b"quit\n"); q.wait(timeout=10)
     finally:
         if q.poll() is None: q.kill()
+        if sock_tmp: shutil.rmtree(sock_tmp, ignore_errors=True)
     text = log.decode(errors="replace").replace("\r", "")
     text = text[text.index("apptest"):]
     return text, [json.loads(l) for l in text.split("\n") if l.startswith("{")]
@@ -100,8 +104,10 @@ check("before: nothing is saved on the image", on_drive() is None, "")
 t, r = boot("1-save")
 check("first boot: only the built-in app", len(r) == 4 and names(r[0]) == {"sysmon": ("c", "ready")}, t)
 check("first boot: the app compiles", r[1].get("ok") is True and r[1]["name"] == NAME, t)
-check("first boot: app_save names the file", r[2] == {"ok": True, "name": NAME, "file": "/LLMASM/" + FILE}, t)
-check("first boot: saving all saves it, and not the built-in app", r[3] == {"ok": True, "saved": 1, "not_saved": 0}, t)
+check("first boot: app_save is rejected as a model tool", r[2] == {"ok": False, "error": "Unknown tool"}, t)
+check("first boot: app_load is rejected as a model tool", r[3] == {"ok": False, "error": "Unknown tool"}, t)
+check("first boot: /save <name> names the file", f"Saved {NAME} -> /LLMASM/{FILE}" in t, t)
+check("first boot: /save saves all non-default apps", "Saving the apps to the boot drive... 1 saved in /LLMASM\n" in t, t)
 check("first boot: done", "APPTEST SAVED" in t, t)
 with open(disk, "rb") as f:
     f.seek(1048576); esp = f.read(100 << 20)
@@ -113,11 +119,11 @@ check("it is the source under its name", tool("mcopy", "-i", PART, "::/LLMASM/" 
 check("the loader is as it was", tool("mcopy", "-i", PART, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
 
 t, r = boot("2-load")
-check("second boot: the app is there when the registry starts", len(r) == 5 and names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready")}, t)
+check("second boot: the app is there when the registry starts", len(r) == 4 and names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready")}, t)
 check("second boot: with its source", r[1] == {"ok": True, "name": NAME, "lang": "c", "code": V1}, t)
 check("second boot: changed in RAM", r[2].get("ok") is True, t)
-check("second boot: app_load", r[3] == {"ok": True, "name": NAME}, t)
-check("second boot: brings the saved source back", r[4]["code"] == V1, t)
+check("second boot: /load <name>", f"Loaded {NAME} from /LLMASM" in t, t)
+check("second boot: brings the saved source back", r[3]["code"] == V1, t)
 check("second boot: done", "APPTEST LOADED" in t, t)
 
 open(work + "/edit.c", "w").write(f"// llm.asm app: {NAME}\n{V3}")      # edited on another computer
@@ -131,4 +137,4 @@ with open(disk, "rb") as f:
     f.seek(1048576); open(work + "/esp.img", "wb").write(f.read(100 << 20))
 rc, out = tool("fsck.fat", "-n", work + "/esp.img")
 check("the file system is still clean", rc == 0, out.decode())
-print("ok saved apps: written and saved, loaded at the next boot, app_load, edited elsewhere;", "/LLMASM/" + FILE)
+print("ok saved apps: written and saved via /save, loaded at boot and via /load, edited elsewhere;", "/LLMASM/" + FILE)

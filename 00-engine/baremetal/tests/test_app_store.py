@@ -344,7 +344,7 @@ class FilesFromElsewhere(Case):
 
     def test_imported_filename_roundtrip_load_and_save(self):
         # Imported file whose 8.3 stem contains '~' (MYPROG~1.C) or a hand-named file with
-        # a header (CUSTOM.C for "My Fancy App") must be findable by app_load and retired
+        # a header (CUSTOM.C for "My Fancy App") must be findable by app_store_load and retired
         # when saved under its canonical filename so reboot never restores stale source.
         img = self.volume({
             "MYPROG~1.C": b"int v1;\n",
@@ -354,7 +354,7 @@ class FilesFromElsewhere(Case):
         self.assertEqual(load_all(), (2, 0))
         self.assertEqual(apps()["myprog~1"], (C, READY, b"int v1;\n", 0))
         self.assertEqual(apps()["My Fancy App"], (C, READY, b"int old;\n", 0))
-        # app_load must find both imported/hand-named files.
+        # app_store_load must find both imported/hand-named files.
         put("myprog~1", b"int ram_edit;", C)
         put("My Fancy App", b"int ram_edit;", C)
         self.assertEqual(load("myprog~1"), OK)
