@@ -395,7 +395,6 @@ disktest_b:         resb 20*512
 xk_s_trace:         resb 8
 xk_s_log_n:         resd 1
 xk_s_log:           resb 64
-fattest_n:          resd 1
 fattest_list:       resb 4*16
 %endif
 %endif
