@@ -468,11 +468,19 @@ apptest_cmd:
     call .args
     lea rsi,[k_tn_app_write]
     call .tool
+    lea rdx,[k_at_name_sp]              ; distinct trailing-space app ("Self Test ")
+    mov ecx,K_AT_NAME_SP_LEN
+    lea rsi,[k_at_v2]
+    call .args_named
+    lea rsi,[k_tn_app_write]
+    call .tool
     lea rsi,[k_at_tn_save]              ; model tools must reject app_save / app_load
     call .tool
     lea rsi,[k_at_tn_load]
     call .tool
-    lea rdi,[k_at_cmd_save1]            ; local console /save <name>
+    lea rdi,[k_at_cmd_savesp]           ; local console /save Self Test  (exact trailing space)
+    call os_try_save_load
+    lea rdi,[k_at_cmd_save1]            ; local console /save Self Test
     call os_try_save_load
     lea rdi,[k_at_cmd_save]             ; local console /save (all non-default apps)
     call os_try_save_load
@@ -485,10 +493,30 @@ apptest_cmd:
     call .tool
     lea rsi,[k_at_v2]
     call .args
-    lea rsi,[k_tn_app_write]
+    lea rsi,[k_tn_app_write]            ; modify "Self Test" in RAM -> V2
     call .tool
-    lea rdi,[k_at_cmd_load1]            ; local console /load <name>
+    lea rdx,[k_at_name_sp]
+    mov ecx,K_AT_NAME_SP_LEN
+    lea rsi,[k_at_v1]
+    call .args_named
+    lea rsi,[k_tn_app_write]            ; modify "Self Test " in RAM -> V1
+    call .tool
+    lea rdi,[k_at_cmd_loadsp]           ; /load Self Test  must restore ONLY "Self Test " -> V2
     call os_try_save_load
+    xor esi,esi
+    call .args
+    lea rsi,[k_tn_app_read]             ; "Self Test" must still hold RAM edit V2
+    call .tool
+    lea rdx,[k_at_name_sp]
+    mov ecx,K_AT_NAME_SP_LEN
+    xor esi,esi
+    call .args_named
+    lea rsi,[k_tn_app_read]             ; "Self Test " must be restored to V2
+    call .tool
+    lea rdi,[k_at_cmd_load1]            ; /load Self Test restores "Self Test" -> V1
+    call os_try_save_load
+    xor esi,esi
+    call .args
     lea rsi,[k_tn_app_read]
     call .tool
     lea rdi,[k_at_loaded]
@@ -496,9 +524,12 @@ apptest_cmd:
     pop rbx
     ret
 .args:                                  ; rsi = the code, or 0
-    lea rdi,[ag_arg_name]
     lea rdx,[k_at_name]
-    mov ecx,K_AT_NAME_LEN+1
+    mov ecx,K_AT_NAME_LEN
+.args_named:                            ; rdx = name, ecx = name_len, rsi = code or 0
+    mov [ag_arg_name_len],ecx
+    lea rdi,[ag_arg_name]
+    inc ecx                             ; include NUL
 .name:
     mov al,[rdx]
     mov [rdi],al
@@ -506,7 +537,6 @@ apptest_cmd:
     inc rdi
     dec ecx
     jnz .name
-    mov dword [ag_arg_name_len],K_AT_NAME_LEN
     mov word [ag_arg_lang],'c'
     mov dword [ag_arg_lang_len],1
     mov dword [ag_arg_open],0

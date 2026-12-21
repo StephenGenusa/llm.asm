@@ -99,14 +99,18 @@ c_fattest:    db `fattest`,0
 c_apptest:    db `apptest`,0
 k_at_name:    db `Self Test`,0
 K_AT_NAME_LEN equ $-k_at_name-1
+k_at_name_sp: db `Self Test `,0
+K_AT_NAME_SP_LEN equ $-k_at_name_sp-1
 k_at_v1:      db `#include <os.h>\nint n = 1;\nvoid on_draw() { clear(0x102030); num(8, 8, n, 0xffffff); }\n`,0
 k_at_v2:      db `#include <os.h>\nint n = 2;\nvoid on_draw() { clear(0x302010); num(8, 8, n, 0xffffff); }\n`,0
 k_at_nl:      db `\r\n`,0
 k_at_tn_save: db `app_save`,0
 k_at_tn_load: db `app_load`,0
-k_at_cmd_save1: db `/save Self Test`,0
-k_at_cmd_save:  db `/save`,0
-k_at_cmd_load1: db `/load Self Test`,0
+k_at_cmd_save1:  db `/save Self Test`,0
+k_at_cmd_savesp: db `/save Self Test `,0
+k_at_cmd_save:   db `/save`,0
+k_at_cmd_load1:  db `/load Self Test`,0
+k_at_cmd_loadsp: db `/load Self Test `,0
 k_at_saved:   db `APPTEST SAVED\r\n`,0
 k_at_loaded:  db `APPTEST LOADED\r\n`,0
 k_ft_dir:     db `LLMTEST`,0
