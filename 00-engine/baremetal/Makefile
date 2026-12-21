@@ -423,6 +423,10 @@ build/test_tcp: tests/native_tcp.asm $(NET_DEPS) | build
 	nasm -Werror -f elf64 $< -o build/native_tcp.o
 	ld -z noexecstack -o $@ build/native_tcp.o
 
+build/test_tcpc: tests/native_tcpc.asm $(NET_DEPS) | build
+	nasm -Werror -f elf64 $< -o build/native_tcpc.o
+	ld -z noexecstack -o $@ build/native_tcpc.o
+
 build/test_dns: tests/native_dns.asm $(NET_DEPS) | build
 	nasm -Werror -f elf64 $< -o build/native_dns.o
 	ld -z noexecstack -o $@ build/native_dns.o
@@ -554,10 +558,11 @@ app-save-test: build/usbmsc/BOOTX64.EFI tests/app_store_qemu_test.py
 	@if [ -z "$(USB_IMG)" ]; then echo "Usage: make app-save-test USB_IMG=/path/to/usb.img (from make usb-img)"; exit 1; fi
 	python3 tests/app_store_qemu_test.py "$(USB_IMG)" build/usbmsc/BOOTX64.EFI build/usbmsc/qemu_apps
 
-test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_dns build/test_http_fetch
+test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_tcpc build/test_dns build/test_http_fetch
 	build/test_rtl8168h
 	build/test_arp
 	build/test_tcp
+	build/test_tcpc
 	build/test_dns
 	timeout 120 build/test_http_fetch
 

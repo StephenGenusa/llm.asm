@@ -16,6 +16,6 @@ tcpc_consumer: resq 1
 tcpc_place: resq 1
 tcpc_skip: resq 1
 tcpc_nranges: resd 1
-resd 1
+tcpc_snd_len: resd 1
 tcpc_ranges: resq 2 * TCPC_RANGES
 tcpc_seg_buf: resb 2048

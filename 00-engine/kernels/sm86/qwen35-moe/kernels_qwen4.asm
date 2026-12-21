@@ -441,45 +441,10 @@ KERNEL k_ple_gate_bcast
     S_BRA               .pg_dot_lp, PRED_PT, CTRL_ALU(5)
 
 .pg_reduce:
-    %assign _d 16
-    %rep 5
-        S_SHFL_BFLY     R14, R13, _d, CTRL_WR(0, 4)
-        S_FADD_R        R13, R13, R14, CTRL_WAIT(1, 6)
-        %assign _d (_d >> 1)
-    %endrep
-
-    S_ISETP_U32_I       CMP_EQ, P0, R2, 0, CTRL_YLD(13)
-    S_SHL_I             R14, R3, 2, CTRL_ALU(6)
-    S_STS               R14, 0, R13, CTRL_RD(RB120(5), 4), PRED_P0
-    S_BAR_SYNC          CTRL_WAIT(WB120(32), 6)         ; SM120: STS read R13/R14 (3.7)
-
-    S_LDS_128           R32, RZ, 0, CTRL_WR(0, 4)
-    S_FADD_R            R13, R32, R33, CTRL_WAIT(1, 1)
-    S_FADD_R            R14, R34, R35, CTRL_ALU(4)
-    S_LDS_128           R32, RZ, 16, CTRL_WR(0, 1)
-    S_FADD_R            R13, R13, R14, CTRL_ALU(4)
-    S_FADD_R            R14, R32, R33, CTRL_WAIT(1, 1)
-    S_FADD_R            R15, R34, R35, CTRL_ALU(4)
-    S_FADD_R            R14, R14, R15, CTRL_ALU(4)
-    S_FADD_R            R13, R13, R14, CTRL_ALU(4)      ; dot
+%include "stream_sum.inc"
     S_FMUL_R            R13, R13, R11, CTRL_ALU(6)      ; s = dot * inv_sqrt_dim
 
-    ; signed sqrt: mag = sqrt(max(|s|, 1e-6)), restore sign (0 if |s| == 0)
-    S_LOP3_I            R26, R13, 0x80000000, LOP3_AND, CTRL_ALU(1) ; sign_bit
-    S_LOP3_I            R27, R13, 0x7fffffff, LOP3_AND, CTRL_ALU(6) ; abs_s
-    S_ISETP_U32_I       CMP_EQ, P2, R27, 0, CTRL_ALU(1)
-    S_MOV_I             R28, 0x358637bd, CTRL_ALU(PAD120(4, 1)) ; 1e-6f (SM120: FMNMX reads R28 5 cycles on, 3.2)
-    S_FMAX_R            R28, R27, R28, CTRL_ALU(6)      ; clamped = max(|s|, 1e-6)
-    S_MUFU              MUFU_RSQ, R29, R28, CTRL_WR(0, 4)
-    S_FMUL_R            R28, R28, R29, CTRL_WAIT(1, 6)  ; sqrt(clamped)
-    S_LOP3_R            R28, R28, R26, LOP3_OR, CTRL_ALU(6) ; apply sign
-    S_SEL_R             R28, RZ, R28, P2, CTRL_ALU(6)   ; 0 if s == 0
-
-    ; g = sigmoid(R28)
-    S_FMUL_I            R28, R28, F32_NEG_LOG2E, CTRL_ALU(6)
-    S_MUFU              MUFU_EX2, R28, R28, CTRL_WR(0, 4)
-    S_FADD_I            R28, R28, F32_ONE, CTRL_WAIT(1, 6)
-    S_MUFU              MUFU_RCP, R28, R28, CTRL_WR(0, 4)
+%include "ple_sigmoid.inc"
 
     ; gated[stream_idx, d] = val[b, d] * g
     S_SHL_I             R15, R0, 2, CTRL_WAIT(1, 6)
@@ -498,6 +463,13 @@ KERNEL k_ple_gate_bcast
     S_BRA               .pg_wr_lp, PRED_PT, CTRL_ALU(5)
 .pg_done:
     FINISH
+
+%ifdef Q4_WIDE_PLE
+%ifdef SASS_SM120
+    %error "Q4_WIDE_PLE requires SM86"
+%endif
+%include "ple_rows.inc"
+%endif
 
 ; ============================================================================
 ; 7. k_ple_conv_add
@@ -1761,6 +1733,12 @@ KERNEL %1
     S_ISETP_U32_I       CMP_EQ, P2, R3, 8, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_GE, P3, R3, 8, CTRL_ALU(1)
 %endif
+%ifdef SASS_SM120
+    %assign _serial 1
+%else
+    %assign _serial %3
+%endif
+%if _serial
     ; Token 0 dot product (wait bar 3 & 4 = mask 24)
     S_FFMA_R            R44, R32, R16, R44, CTRL_WAIT(24, 4)
     S_FFMA_R            R44, R33, R17, R44, CTRL_ALU(4)
@@ -1821,6 +1799,36 @@ KERNEL %1
     S_FFMA_R            R47, R38, R22, R47, CTRL_ALU(4)
     S_FFMA_R            R47, R39, R23, R47, CTRL_ALU(4)
 %endif
+%else
+    ; The scale registers are dead. Reuse them for the first half
+    ; of the other token and R12:15 for its second half. Alternate
+    ; independent chains without reordering products in either sum.
+    %assign _pair 0
+    %rep %2/2
+%if _pair
+    S_LDG_E_128         R16, R50, 0, CTRL_WR_RD_WAIT(3, 0, 0, 1)
+    S_LDG_E_128         R20, R50, 128, CTRL_WR_RD_WAIT(4, 0, 0, 2)
+    S_IMAD_WIDE_U32_I   R50, R28, 1024, R50, CTRL_WAIT(1, 5)
+%endif
+    ; Drain both first-token loads before reusing write barriers 3/4.
+    ; The first FFMA then waits for both second-token loads.
+    S_NOP CTRL_WAIT(24, 6)
+    S_LDG_E_128         R24, (48+4*_pair), 0, CTRL_WR_RD_WAIT(3, 0, 0, 1)
+    S_LDG_E_128         R12, (48+4*_pair), 128, CTRL_WR_RD_WAIT(4, 0, 0, 2)
+    S_IMAD_WIDE_U32_I   (48+4*_pair), R28, 1024, (48+4*_pair), CTRL_WAIT(1, 2)
+    %assign _acc (44+2*_pair)
+    %assign _i 0
+    %rep 8
+        S_FFMA_R        _acc, (32+_i), (16+_i), _acc, CTRL_WAIT(24*(_i=0), 1)
+        S_FFMA_R        (_acc+1), (32+_i), (24+_i-16*(_i>>2)), (_acc+1), CTRL_ALU(3)
+        %assign _i _i+1
+    %endrep
+    %assign _pair _pair+1
+    %endrep
+    %undef _pair
+    %undef _acc
+%endif
+    %undef _serial
     S_BRA               %%lp, PRED_P1, CTRL_ALU(5)
 
     %assign _d 16

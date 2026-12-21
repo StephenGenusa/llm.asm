@@ -26,7 +26,7 @@ $(BUILD)/swiglu_q8.inc: $(BASE)/kernels_prefill_sm86.asm Makefile | $(BUILD)
 # The dense pack's K-quant IMMA prefill GEMM core and its GGUF-block loaders.
 $(BUILD)/kq_imma.inc: $(BASE)/q4k/kernels_kq_imma_sm86.inc $(BASE)/q4k/kernels_kq_gguf_sm86.inc $(BASE)/q4k/kernels_mv_gguf_sm86.inc Makefile | $(BUILD)
 	cat $(BASE)/q4k/kernels_kq_imma_sm86.inc $(BASE)/q4k/kernels_kq_gguf_sm86.inc $(BASE)/q4k/kernels_mv_gguf_sm86.inc | awk '{ if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" }' > $@
-$(BUILD)/kernels.o: kernels.asm resident_top2.inc $(BUILD)/sass.flags $(BUILD)/kq_imma.inc $(BUILD)/swiglu_q8.inc $(BUILD)/decode_quant.inc kernels_dp4a.asm $(BUILD)/q8_imma.inc kernels_decode.asm kernels_mtp_pair.asm conv4_output.inc kernels_prefill.asm kernels_attention.asm kernels_qwen4.asm kernels_sm120_prefill.asm kernels_sm120_decode.asm sass_qwen35_ext.inc p20_flags.inc $(BASE)/sass_sm86.inc | $(BUILD)
+$(BUILD)/kernels.o: kernels.asm stream_sum.inc ple_sigmoid.inc ple_rows.inc resident_top2.inc $(BUILD)/sass.flags $(BUILD)/kq_imma.inc $(BUILD)/swiglu_q8.inc $(BUILD)/decode_quant.inc kernels_dp4a.asm $(BUILD)/q8_imma.inc kernels_decode.asm kernels_mtp_pair.asm conv4_output.inc kernels_prefill.asm kernels_attention.asm kernels_qwen4.asm kernels_sm120_prefill.asm kernels_sm120_decode.asm sass_qwen35_ext.inc p20_flags.inc $(BASE)/sass_sm86.inc | $(BUILD)
 	$(ASM) -o $@ $<
 $(BUILD)/nvrm.o: $(BASE)/nvrm.asm $(BUILD)/sass.flags $(BASE)/nvrm_consts.inc $(BASE)/qmd_v5_table.inc | $(BUILD)
 	$(ASM) -o $@ $<
@@ -53,10 +53,22 @@ verify: $(BUILD)/qwen35
 	! readelf -l $(BUILD)/qwen35 | grep INTERP
 	wc -c $(BUILD)/sm86.bin $(BUILD)/qwen35
 
+.PHONY: test-ple-rows
+test-ple-rows: test_dir = $(BUILD)/ple-rows
+test-ple-rows:
+	$(MAKE) BUILD=$(test_dir) SASS_DEFINES="-DQ4_WIDE_PLE" $(test_dir)/qwen35
+	python3 -B tests/test_ple_rows.py $(test_dir)/kernels.o
+
 .PHONY: test-emu
 test-emu:
 	$(MAKE) -C ../dense build/kernels_sm86.o
 	python3 -B -m unittest -v tests/test_sass_emu.py
+ifeq ($(findstring -DSASS_SM120,$(SASS_DEFINES)),)
+	$(MAKE) $(BUILD)/kernels.o
+	python3 -B tests/test_stream_k_tail.py $(BUILD)/kernels.o
+	python3 -B tests/check_warp_router.py $(BUILD)/kernels.o
+	$(MAKE) test-ple-rows
+endif
 
 .PHONY: test-gguf-ple
 test-gguf-ple: tests/test_gguf_ple.asm gguf_qwen35.asm | $(BUILD)
@@ -64,6 +76,11 @@ test-gguf-ple: tests/test_gguf_ple.asm gguf_qwen35.asm | $(BUILD)
 	ld -z noexecstack $(BUILD)/gguf-ple.o -o $(BUILD)/gguf-ple
 	timeout 10 $(BUILD)/gguf-ple
 
+.PHONY: test-serve-replay
+test-serve-replay: $(BUILD)/syscalls.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
+	python3 -B tests/test_serve_replay.py $(BUILD)
+
+test-decode-checks: test-serve-replay
 .PHONY: test-decode-checks test-kv-cover
 test-kv-cover: tests/test_kv_cover.asm kv_cover.inc | $(BUILD)
 	$(ASM) -o $(BUILD)/kv-cover.o $<
@@ -112,7 +129,7 @@ test-sm89-opt: $(BUILD)/kernels.o tests/test_sm89_opt.py
 
 # GPU checks (need a GPU, so not in CI). Build with the same SASS_DEFINES as the target, e.g.
 #   make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL=qwen4.gguf PLE=qwen4-ple.gguf GPU=0
-# test-mtp checks MTP against --no-mtp on Qwen4; its parity fixes are SM120 only.
+# test-mtp checks MTP against --no-mtp on Qwen4 (SM86 or SM120).
 GPU ?= 0
 .PHONY: test-mtp test-long-prefill test-max-seq-hint
 test-mtp: $(BUILD)/qwen35

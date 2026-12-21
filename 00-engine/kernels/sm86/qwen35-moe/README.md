@@ -42,6 +42,20 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 
 Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
 
+## Prefill without generating a token
+
+With `--serve-abi`, send `BEGIN` with a zero token limit and the usual
+temperature and prompt. The engine tokenizes and prefills as usual, then
+returns `READY` with prompt and cached token counts. It skips the output
+head and leaves the sampler's random stream untouched. `NEXT` returns
+`END`. A new `BEGIN` can replace the request directly, or `CANCEL` can
+release it.
+
+Build with `-DSERVE_PREFIX` to warm the Qwen4 prompt checkpoint for a
+later request. Without a checkpoint, prefill alone does not enable KV
+reuse. This is a pipe operation; HTTP requires a positive token limit.
+Run `make test-serve-replay` on Linux x86-64 without a GPU.
+
 ## Greedy pipe lookahead
 
 Build with `SASS_DEFINES=-DABI_AHEAD`. The engine can submit one more
@@ -110,24 +124,38 @@ python3 tests/test_parity.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --dense "$D
 python3 tests/test_chat.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --long-tokens 8192
 python3 tests/test_sampling.py build/qwen35 "$MODEL" --gpu 1
 make test-long-prefill MODEL="$MODEL" GPU=1 [PLE="$PLE"]
+make test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 ```
 
 `--tokenize` emits decimal IDs. Token-ID files use little-endian unsigned 32-bit integers. `--tokens` prints generated IDs and `--dump-logits` writes the final full-vocabulary FP32 vector. Tokenization and detokenization run on the host. `--bench` times prompt processing at 128 and 512 tokens and generation at 64 and 128 tokens after warmup. The report includes the commands for hardware timestamps and pinned CUDA reference checks.
 
+Add `--check-repeat` to `tests/test_long_prefill.py` to require bit-identical logits
+across three fresh runs with the default chunk before comparing chunk sizes.
+
+For Qwen4-35B-A3B on SM86, `make SASS_DEFINES=-DQ4_WIDE_PLE`
+batches the two BF16 PLE projections and fuses the gate with normalization
+during two-row MTP verification. Ordinary prefill keeps its own arithmetic,
+even for two rows. Run `make test-ple-rows` to compare projection, gate and
+convolution inputs against the per-row path on CPU.
+
 ## Qwen4 resident prompt checkpoint
 
 Build with `make BUILD=build/prefix SASS_DEFINES=-DSERVE_PREFIX` and launch
 `build/prefix/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --serve-abi`.
-The last successful BEGIN owns one checkpoint. NEXT and CANCEL preserve it.
-READY reports the reused token count. An identical prompt skips prefill;
-an extension reuses the previous prompt only if it ended at a prefill chunk
-boundary. Other inputs take the cold path to preserve reduction order.
+BEGIN retains up to two checkpoints on one token path: the latest prompt
+and its most recently extended chunk-aligned ancestor. READY reports the
+longest reusable token count. An exact match skips prefill. A divergent
+suffix can reuse the ancestor without changing prefill chunk boundaries.
+Returning to the ancestor invalidates its old child before decode can
+overwrite the shared KV rows. NEXT and CANCEL preserve the remaining path.
 
-The checkpoint keeps the original KV rows in place. It requires an extra
+Both endpoints share the original KV rows. Each checkpoint requires an extra
 `nlinear * (conv_bytes + ssm_bytes) + 40 * hc_dim` bytes of VRAM before
 allocator rounding for DeltaNet, PLE history and the final residual.
-Allocation failure disables reuse. The engine still runs the head on a hit.
+The second allocation is lazy: if it fails, only the latest prompt is
+saved. Failure of the first disables reuse. A hit runs the head only for
+a positive token limit.
 Use one process per trust boundary: timings and cached counts reveal reuse.
 
 Run the controller test without a GPU:
@@ -148,12 +176,15 @@ context and prefill options.
 
 Build with `SASS_DEFINES=-DPAGED_KV` and run with `--no-mtp`. Reserve the
 full virtual address range but populate K and V in 1 MiB increments before
-issuing a graph. The last mapping is rounded to 4 KiB. Chat /stats includes
+issuing a graph. Cover a known multi-chunk prompt before its first
+chunk, mapping up to eight increments per plane at once. Decode still
+grows the cache on demand. Only a backing allocation rejected before mapping
+is retried in 1 MiB pieces. The last mapping is rounded to 4 KiB. Chat /stats includes
 the mapped KV bytes. Mappings are retained across /clear; no eviction or
 cross-request sharing. Only active when MTP is **off**. With MTP the engine
 allocates the full cache at startup. Demand backing can instead run out of
 VRAM during prefill or generation: `fail_gpu` terminates the process before
-launching the next graph. The 1 MiB chunks use 4 KiB GPU pages, even for
+launching the next graph. These runs use 4 KiB GPU pages, even for
 long contexts where eager allocation can use 2 MiB pages.
 
 Run `make test-kv-cover` on Linux x86-64 to check coverage and handle cleanup without a GPU.

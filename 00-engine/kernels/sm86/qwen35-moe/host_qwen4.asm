@@ -969,6 +969,62 @@ emit_hc_write:
 emit_ple_block:
     cmp qword [ple_table_base],0
     je .skip
+%ifdef Q4_WIDE_PLE
+    ; MTP verification uses the scalar decode reduction order. Ordinary
+    ; prefill can choose different GEMV/GEMM paths even for short chunks.
+    cmp byte [mtp_verify_snap],0
+    je .scalar
+    cmp qword [dim],2048
+    jne .scalar
+    cmp qword [hc_dim],8192
+    jne .scalar
+    cmp qword [batch],2
+    jne .scalar
+%macro PLE_MATRIX 2
+    mov rdx,[%1]
+    cmp dword [rdx+tensor.type],30
+    jne .scalar
+    cmp dword [rdx+tensor.k],2048
+    jne .scalar
+    cmp dword [rdx+tensor.n],%2
+    jne .scalar
+    cmp qword [rdx+tensor.row],4096
+    jne .scalar
+%endmacro
+    PLE_MATRIX ple_key_t,8192
+    PLE_MATRIX ple_val_t,2048
+%unmacro PLE_MATRIX 2
+
+    extern k_q4_ple_bf16, k_q4_ple_gate
+    WEIGHT_VA 0x00,[ple_key_t]
+    WEIGHT_VA 0x08,[ple_val_t]
+    ARG64_AT 0x10,[s_ple_key]
+    ARG64_AT 0x18,[s_ple_val]
+    ARG64_AT 0x20,[s_ple_emb]
+    ARG32_AT 0x28,[batch]
+    mov ecx,[batch]
+    add ecx,3
+    shr ecx,2
+    mov [grid_y],ecx
+    mov dword [grid_z],1
+    OP_EX k_q4_ple_bf16,2560,128,34,1024
+
+    ARG64_AT 0x00,[s_ple_key]
+    ARG64_AT 0x08,[sR]
+    ARG64_AT 0x10,[s_ple_val]
+    WEIGHT_VA 0x18,[ple_nk_t]
+    WEIGHT_VA 0x20,[ple_nq_t]
+    WEIGHT_VA 0x28,[ple_nc_t]
+    ARG64_AT 0x30,[s_ple_gated]
+    ARG64_AT 0x38,[s_ple_norm]
+    ARG32_AT 0x40,[epsilon]
+    ARG32_AT 0x44,[q4_inv_sqrt_dim]
+    mov eax,[batch]
+    mov [grid_y],eax
+    OP_EX k_q4_ple_gate,4,256,50,1024
+    jmp .conv
+.scalar:
+%endif
     ; 1. s_ple_key = ple_key @ s_ple_emb (BF16, 2048 -> 8192)
     mov rdi,[ple_key_t]
     mov rsi,[s_ple_emb]
@@ -1017,6 +1073,9 @@ emit_ple_block:
     mov rdx,[s_ple_norm]
     call emit_hc_norm4
 
+%ifdef Q4_WIDE_PLE
+.conv:
+%endif
     ; 7. sR += s_ple_gated + silu(dilated_conv(s_ple_hist, s_ple_norm, ple_conv1d)) & shift hist
     cmp byte [mtp_verify_snap],0
     jne .ple_snap_loop
@@ -1650,7 +1709,7 @@ build_mtp_draft_graphs:
     push r13
     push r14
     push qword [batch]
-    cmp qword [mtp_pos],STRIPE_POSITION
+    cmp qword [mtp_pos],DECODE_LONG_POSITION
     setae byte [mtp_draft_long]
 
     ; Helper inline: bake draft0 (R_in = s_mtp_R_last) then draft1 (R_in = sR)
@@ -1759,7 +1818,7 @@ build_mtp_draft_graphs:
 build_mtp_verify_graph:
     push rbx
     push qword [batch]
-    cmp qword [position],STRIPE_POSITION
+    cmp qword [position],DECODE_LONG_POSITION
     setae byte [mtp_verify_long]
     mov rax,[mtp_verify_pool]
     mov [target_pool],rax
@@ -1768,9 +1827,6 @@ build_mtp_verify_graph:
     mov byte [mtp_verify_snap],1
     mov rdi,[token_ids_va]
     call emit_forward_layers
-%ifndef SASS_SM120
-    mov byte [mtp_verify_snap],0
-%endif
     mov rdi,[s_mtp_R_snap]
     mov rsi,[sR]
     mov edx,[hc_dim]
@@ -1791,9 +1847,7 @@ build_mtp_verify_graph:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
-%ifdef SASS_SM120
-    mov byte [mtp_verify_snap],0    ; after the head GEMV: it takes the verify path too
-%endif
+    mov byte [mtp_verify_snap],0    ; the output head must use decode arithmetic too
     xor ebx,ebx
 .bmg_am:
     mov rsi,[vocab]
@@ -1821,7 +1875,7 @@ build_mtp_graphs:
     push rbx
     push qword [batch]
 
-    ; 1. Bake mtp_verify_pool (batch=4 trunk + snapshots + R_snap + batched head + 4 argmaxes)
+    ; 1. Bake mtp_verify_pool (K + 1 tokens, snapshots, batched head and argmaxes)
     call build_mtp_verify_graph
 
     ; 2. Bake mtp_rst_pools[0..2] (restore snap[slot]) and mtp_rst_pools[3] (sR[3] -> s_mtp_R_last)
@@ -1870,8 +1924,8 @@ mtp_run_static_draft:
     push qword [batch]
     mov ebx,edx
     mov r12,rsi
-    ; Rebake draft pools once if kv_pos crosses 512
-    cmp r12,STRIPE_POSITION
+    ; Rebake draft pools when kv_pos crosses the decode boundary.
+    cmp r12,DECODE_LONG_POSITION
     setae al
     cmp al,[mtp_draft_long]
     je .msd_ready
@@ -1935,16 +1989,14 @@ mtp_decode_step_and_head:
     add rax,MTP_K+2
     cmp rax,[max_seq]
     ja .mtp_single_fb
-%ifdef SASS_SM120
     ; One verify batch cannot mix the two attention kernels.
     mov rax,[position]
-    cmp rax,STRIPE_POSITION
+    cmp rax,DECODE_LONG_POSITION
     jae .mtp_round
     add rax,MTP_K
-    cmp rax,STRIPE_POSITION
+    cmp rax,DECODE_LONG_POSITION
     jae .mtp_single_fb
 .mtp_round:
-%endif
 
     push rbx
     push rbp
@@ -2022,9 +2074,9 @@ mtp_decode_step_and_head:
     mov edx,MTP_K+1
     call qwen4_ple_stage
 
-    ; 4. Trunk verify batch = K + 1 (= 4) via pre-baked mtp_verify_pool (ONE doorbell ring!)
-    ; Rebake verify pool once if position crosses 512 (activates 8-way split-K stripes!)
-    cmp qword [position],STRIPE_POSITION
+    ; 4. Trunk verify batch = K + 1 via the pre-baked mtp_verify_pool.
+    ; Match the persistent decode graph when it switches to striped attention.
+    cmp qword [position],DECODE_LONG_POSITION
     setae al
     cmp al,[mtp_verify_long]
     je .mtp_ver_ready
