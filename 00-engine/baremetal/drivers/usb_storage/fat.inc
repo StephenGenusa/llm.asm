@@ -524,13 +524,52 @@ fat_alloc:
     pop rbx
     ret
 
+; fat_chain_len(eax = first cluster) -> eax, ZF; edx = clusters in use before the first free/non-cluster
+; Used before replacing a file so reclaiming the old chain never walks into a newly allocated one.
+fat_chain_len:
+    push rbx
+    push r12
+    push r13
+    mov ebx,eax
+    mov r12d,[fat_clusters]
+    xor r13d,r13d
+.cluster:
+    cmp ebx,2
+    jb .done
+    mov ecx,[fat_clusters]
+    add ecx,2
+    cmp ebx,ecx
+    jae .done
+    mov eax,ebx
+    call fat_get
+    jnz .out
+    test edx,edx
+    jz .done
+    inc r13d
+    mov ebx,edx
+    dec r12d
+    jnz .cluster
+.done:
+    xor eax,eax
+    mov edx,r13d
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; fat_free_chain(eax = first cluster, or what a directory entry holds) -> eax, ZF
-; Ends at the first thing that is no cluster in use.
+; fat_free_chain_n(eax = first cluster, edx = at most this many clusters) -> eax, ZF
+; Ends at the first thing that is no cluster in use, or when the limit runs out.
 fat_free_chain:
+    mov edx,[fat_clusters]
+fat_free_chain_n:
     push rbx
     push r12
     mov ebx,eax
-    mov r12d,[fat_clusters]
+    mov r12d,edx
+    test r12d,r12d
+    jz .done
 .cluster:
     cmp ebx,2
     jb .done
@@ -1123,6 +1162,9 @@ fat_write:
     mov r14d,[fat_found_idx]
     call fat_ent_clus
     mov [fat_old_clus],eax
+    call fat_chain_len
+    jnz .ret
+    mov [fat_old_len],edx
     jmp .chain
 .missing:
     cmp eax,FAT_E_NOTFOUND
@@ -1203,7 +1245,8 @@ fat_write:
     call fat_sync                       ; updated dir entry durable before reclaiming old chain
     jnz .end
     mov eax,[fat_old_clus]
-    call fat_free_chain
+    mov edx,[fat_old_len]
+    call fat_free_chain_n
     jmp .end
 .new:
     mov al,0x20

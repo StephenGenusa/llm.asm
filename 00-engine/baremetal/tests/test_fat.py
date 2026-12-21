@@ -1135,6 +1135,19 @@ class DamagedVolumes(Case):
                     g.put(v, a + 1, bad)
                     d = self.disk(bytes(v))
                     self.assertEqual(d.read("A.BIN"), (E_CORRUPT, 0))
+            for offset, what in ((0, "starts at"), (1, "runs into")):
+                with self.subTest(volume=label, what=f"replacing a file whose old chain {what} a free cluster"):
+                    v = bytearray(vol)
+                    g.put(v, a + offset, 0)
+                    d = self.disk(bytes(v))
+                    want = blob(4000, 9 + offset)
+                    self.assertEqual(d.write("A.BIN", want), OK)
+                    self.assertEqual(d.write("C.BIN", blob(4000, 20 + offset)), OK)
+                    self.assertEqual(d.read("A.BIN"), (OK, want))
+                    out = d.img()
+                    self.assertEqual(out.get("A.BIN"), want)
+                    self.assertEqual(out.get("C.BIN"), blob(4000, 20 + offset))
+                    self.assertEqual(out.get("B.BIN"), blob(3000, 2))
             with self.subTest(volume=label, what="file starts outside the volume"):
                 v = bytearray(vol)
                 struct.pack_into("<H", v, g.entry(v, b"A       BIN") + 26, 1)

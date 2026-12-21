@@ -30,6 +30,7 @@ fat_found_idx:      resd 1              ; the entry's number in the directory
 fat_free_idx:       resd 1              ; the first entry that can be taken, -1 = none
 fat_dir_ents:       resd 1              ; entries looked at
 fat_old_clus:       resd 1
+fat_old_len:        resd 1
 fat_io_sec:         resd 1
 fat_io_left:        resd 1
 fat_ok:             resb 1              ; fat_mount succeeded
