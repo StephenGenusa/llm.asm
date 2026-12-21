@@ -31,6 +31,7 @@ USE_KVM = (ACCEL_MODE == "kvm") or (ACCEL_MODE == "auto" and os.access("/dev/kvm
 QEMU_ACCEL = ["-machine", "q35,accel=kvm", "-cpu", "host"] if USE_KVM else ["-machine", "q35,accel=tcg", "-cpu", "max"]
 QEMU_RAM = "2G" if os.path.getsize(img) < (512 << 20) else "4G"
 NAME = "Self Test"
+NAME_SP = "Self Test "
 V1 = "#include <os.h>\nint n = 1;\nvoid on_draw() { clear(0x102030); num(8, 8, n, 0xffffff); }\n"
 V2 = V1.replace("n = 1", "n = 2").replace("0x102030", "0x302010")
 V3 = V1.replace("n = 1", "n = 3")
@@ -40,6 +41,7 @@ def fnv16(name):
     for b in name.encode(): h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
     return (h ^ h >> 16) & 0xFFFF
 FILE = f"SELF{fnv16(NAME):04X}.C"
+FILE_SP = f"SELF{fnv16(NAME_SP):04X}.C"
 
 shutil.rmtree(work, ignore_errors=True); os.makedirs(work)
 disk = work + "/disk.img"
@@ -102,28 +104,34 @@ def on_drive():
 
 check("before: nothing is saved on the image", on_drive() is None, "")
 t, r = boot("1-save")
-check("first boot: only the built-in app", len(r) == 4 and names(r[0]) == {"sysmon": ("c", "ready")}, t)
+check("first boot: only the built-in app", len(r) == 5 and names(r[0]) == {"sysmon": ("c", "ready")}, t)
 check("first boot: the app compiles", r[1].get("ok") is True and r[1]["name"] == NAME, t)
-check("first boot: app_save is rejected as a model tool", r[2] == {"ok": False, "error": "Unknown tool"}, t)
-check("first boot: app_load is rejected as a model tool", r[3] == {"ok": False, "error": "Unknown tool"}, t)
+check("first boot: the trailing-space app compiles", r[2].get("ok") is True and r[2]["name"] == NAME_SP, t)
+check("first boot: app_save is rejected as a model tool", r[3] == {"ok": False, "error": "Unknown tool"}, t)
+check("first boot: app_load is rejected as a model tool", r[4] == {"ok": False, "error": "Unknown tool"}, t)
+check("first boot: /save <name > preserves trailing space", f"Saved {NAME_SP} -> /LLMASM/{FILE_SP}" in t, t)
 check("first boot: /save <name> names the file", f"Saved {NAME} -> /LLMASM/{FILE}" in t, t)
-check("first boot: /save saves all non-default apps", "Saving the apps to the boot drive... 1 saved in /LLMASM\n" in t, t)
+check("first boot: /save saves all non-default apps", "Saving the apps to the boot drive... 2 saved in /LLMASM\n" in t, t)
 check("first boot: done", "APPTEST SAVED" in t, t)
 with open(disk, "rb") as f:
     f.seek(1048576); esp = f.read(100 << 20)
 open(work + "/esp.img", "wb").write(esp)
 rc, out = tool("fsck.fat", "-n", work + "/esp.img")
 check("the file system is clean", rc == 0, out.decode())
-check("one file, in /LLMASM", on_drive() == ["::/LLMASM/" + FILE], str(on_drive()))
+check("two distinct files, in /LLMASM", on_drive() == sorted(["::/LLMASM/" + FILE, "::/LLMASM/" + FILE_SP]), str(on_drive()))
 check("it is the source under its name", tool("mcopy", "-i", PART, "::/LLMASM/" + FILE, "-") == (0, f"// llm.asm app: {NAME}\n{V1}".encode()), t)
+check("trailing-space app saved under its own file", tool("mcopy", "-i", PART, "::/LLMASM/" + FILE_SP, "-") == (0, f"// llm.asm app: {NAME_SP}\n{V2}".encode()), t)
 check("the loader is as it was", tool("mcopy", "-i", PART, "::/EFI/BOOT/BOOTX64.EFI", "-") == (0, open(efi, "rb").read()), t)
 
 t, r = boot("2-load")
-check("second boot: the app is there when the registry starts", len(r) == 4 and names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready")}, t)
+check("second boot: both saved apps are there when the registry starts", len(r) == 7 and names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready"), NAME_SP: ("c", "ready")}, t)
 check("second boot: with its source", r[1] == {"ok": True, "name": NAME, "lang": "c", "code": V1}, t)
-check("second boot: changed in RAM", r[2].get("ok") is True, t)
+check("second boot: changed in RAM", r[2].get("ok") is True and r[3].get("ok") is True, t)
+check("second boot: /load <name > preserves trailing space", f"Loaded {NAME_SP} from /LLMASM" in t, t)
+check("second boot: /load <name > does not touch <name>", r[4]["code"] == V2, t)
+check("second boot: /load <name > brings back its own source", r[5]["code"] == V2, t)
 check("second boot: /load <name>", f"Loaded {NAME} from /LLMASM" in t, t)
-check("second boot: brings the saved source back", r[3]["code"] == V1, t)
+check("second boot: brings the saved source back", r[6]["code"] == V1, t)
 check("second boot: done", "APPTEST LOADED" in t, t)
 
 open(work + "/edit.c", "w").write(f"// llm.asm app: {NAME}\n{V3}")      # edited on another computer
@@ -131,7 +139,7 @@ assert tool("mcopy", "-o", "-i", PART, work + "/edit.c", "::/LLMASM/" + FILE)[0]
 open(work + "/hand.c", "w").write(V2)                                   # and one written there
 assert tool("mcopy", "-i", PART, work + "/hand.c", "::/LLMASM/HAND.C")[0] == 0
 t, r = boot("3-edited")
-check("third boot: both are apps", names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready"), "hand": ("c", "ready")}, t)
+check("third boot: all saved apps load", names(r[0]) == {"sysmon": ("c", "ready"), NAME: ("c", "ready"), NAME_SP: ("c", "ready"), "hand": ("c", "ready")}, t)
 check("third boot: the edited source runs", r[1]["code"] == V3, t)
 with open(disk, "rb") as f:
     f.seek(1048576); open(work + "/esp.img", "wb").write(f.read(100 << 20))

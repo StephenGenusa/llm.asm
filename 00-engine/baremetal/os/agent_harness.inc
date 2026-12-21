@@ -3151,7 +3151,7 @@ os_try_save_load:
     cmp al,' '
     jne .not_ours
 .is_save:
-    call .trim_arg                      ; r13 = arg ptr, r14d = arg len
+    call .exact_arg                     ; r13 = exact arg ptr, r14d = exact arg len
     call .set_muted
     cmp byte [fat_ok],0
     jne .save_mounted
@@ -3229,7 +3229,7 @@ os_try_save_load:
     cmp al,' '
     jne .not_ours
 .is_load:
-    call .trim_arg                      ; r13 = arg ptr, r14d = arg len
+    call .exact_arg                     ; r13 = exact arg ptr, r14d = exact arg len
     call .set_muted
     test r14d,r14d
     jnz .load_have_name
@@ -3294,29 +3294,21 @@ os_try_save_load:
     pop rbx
     ret
 
-; Trim leading and trailing spaces from r12+5 -> r13 = start, r14d = length
-.trim_arg:
-    lea r13,[r12+5]
-.ta_lead:
-    cmp byte [r13],' '
-    jne .ta_len
-    inc r13
-    jmp .ta_lead
-.ta_len:
+; Exact argument after the single delimiter space (preserves leading/trailing spaces
+; in app names, matching app_fs_write and app_store_file):
+;   "/save" or "/save " -> r14d = 0
+;   "/save <name>"      -> r13 = r12+6, r14d = exact length to NUL
+.exact_arg:
     xor r14d,r14d
-.ta_scan:
+    cmp byte [r12+5],0
+    je .ea_done
+    lea r13,[r12+6]
+.ea_scan:
     cmp byte [r13+r14],0
-    je .ta_trail
+    je .ea_done
     inc r14d
-    jmp .ta_scan
-.ta_trail:
-    test r14d,r14d
-    jz .ta_done
-    cmp byte [r13+r14-1],' '
-    jne .ta_done
-    dec r14d
-    jmp .ta_trail
-.ta_done:
+    jmp .ea_scan
+.ea_done:
     ret
 
 .set_muted:
