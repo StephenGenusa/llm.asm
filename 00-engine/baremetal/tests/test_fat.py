@@ -1179,6 +1179,20 @@ class DamagedVolumes(Case):
                     self.assertEqual(struct.unpack_from("<I", d.vol(), 512 + 488)[0],
                                      struct.unpack_from("<I", vol, 512 + 488)[0] + 4)
                 self.assertEqual(out.get("B.BIN"), blob(3000, 2))
+            with self.subTest(volume=label, what="replacing a file whose old chain is a cross-sector loop"):
+                v = bytearray(vol)
+                far = a + 300                                   # different FAT sector on both FAT16 and FAT32
+                g.put(v, a, far)
+                g.put(v, far, a)
+                d = self.disk(bytes(v))
+                reads0 = LIB.t_get(S_READS)
+                want = blob(2000, 31)
+                self.assertEqual(d.write("A.BIN", want), OK)
+                self.assertLess(LIB.t_get(S_READS) - reads0, 64)
+                self.assertEqual(d.read("A.BIN"), (OK, want))
+                self.assertEqual(d.img().get("A.BIN"), want)
+                self.assertEqual((g.get(d.vol(), a), g.get(d.vol(), far)), (0, 0))
+                self.assertEqual(d.img().get("B.BIN"), blob(3000, 2))
 
     def test_every_end_of_chain_mark(self):
         for label, make, marks in (("FAT16", F16, (0xFFF8, 0xFFFB, 0xFFFF)),
