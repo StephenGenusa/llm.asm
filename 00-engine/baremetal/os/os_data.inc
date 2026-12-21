@@ -379,10 +379,6 @@ db '- app_list(): list apps in RAM-FS.',10
 db '- app_read(name): read source code of an app.',10
 db '- app_write(name, code, lang="c", open=true): save, compile & hot-reload C app live in Right Pane (or lang="web" HTML at /apps/<name>).',10
 db '- app_run(name): open an existing app in Right Pane.',10
-%ifdef USB_MSC
-db '- app_save(name): save an app to the boot drive, so it is still there after a reboot. Without a name: all apps.',10
-db '- app_load(name, open=true): bring back the saved version of an app.',10
-%endif
 db '- read_web_ui(): read the editable :8080/preview HTML.',10
 db '- patch_web_ui(find, replace) or patch_web_ui(html): edit the sandboxed :8080/preview page.',10
 db 'Standard C <os.h> API for lang="c" apps (464x664 canvas, colors 0xRRGGBB):',10
@@ -424,19 +420,21 @@ k_tn_app_run:      db 'app_run',0
 k_tn_read_webui:   db 'read_web_ui',0
 k_tn_patch_webui:  db 'patch_web_ui',0
 %ifdef USB_MSC
-k_tn_app_save:     db 'app_save',0
-k_tn_app_load:     db 'app_load',0
-k_ar_sv_file:      db '","file":"/LLMASM/',0
-k_ar_sv_all:       db '{"ok":true,"saved":',0
-k_ar_sv_not:       db ',"not_saved":',0
-k_ar_sv_noname:    db 'app_load needs the name of the app',0
 k_os_c_save:       db '/save',0
+k_os_c_load:       db '/load',0
 k_os_save_0:       db 'Saving the apps to the boot drive... ',0
 k_os_save_1:       db ' saved in /LLMASM',0
 k_os_save_2:       db ', ',0
-k_os_save_3:       db ' could not be saved (ask for app_save of one app to see why)',0
+k_os_save_3:       db ' could not be saved (try /save <name> to see why)',0
+k_os_save_one_0:   db 'Saved ',0
+k_os_save_one_1:   db ' -> /LLMASM/',0
+k_os_save_nf:      db 'app not found',0
 k_os_save_nl:      db 10,0
 k_os_save_none:    db 'not saved: ',0
+k_os_load_0:       db 'Loaded ',0
+k_os_load_1:       db ' from /LLMASM',0
+k_os_load_none:    db 'not loaded: ',0
+k_os_load_usage:   db 'Usage: /load <name>',10,0
 %endif
 
 k_aj_name:         db 'name',0
@@ -565,7 +563,7 @@ k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(sto
                    db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs or the hints at the bottom to switch, an app in the launcher to run it; wheel scrolls the chat',10
                    db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10
 %ifdef USB_MSC
-                   db '      /save (the apps, to the boot drive: they are loaded again at every boot)',10
+                   db '      /save [name] /load <name> (save apps to the boot drive, or reload one from /LLMASM)',10
 %endif
                    db 0
 

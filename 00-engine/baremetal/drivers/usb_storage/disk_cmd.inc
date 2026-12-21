@@ -445,11 +445,12 @@ disktest_cmd:
 .rb_ret:
     ret
 ; ----------------------------------------------------------------------------
-; apptest_cmd() - shell command "apptest": saved apps, through the agent's own
-; tools (os/app_store.inc), each answer printed as the model would get it.
-; Starts the app registry as a boot does, which loads what is saved. If the
-; app "Self Test" did not come from the drive it is written and saved (APPTEST
-; SAVED); if it did, it is changed in RAM and loaded back (APPTEST LOADED).
+; apptest_cmd() - shell command "apptest": saved apps via local console /save
+; and /load (os/app_store.inc), also verifying that app_save and app_load are
+; rejected as model tools. Starts the app registry as a boot does, which loads
+; what is saved. If the app "Self Test" did not come from the drive it is
+; written in RAM and saved via /save <name> and /save (APPTEST SAVED); if it
+; did, it is changed in RAM and reloaded via /load <name> (APPTEST LOADED).
 ; ----------------------------------------------------------------------------
 apptest_cmd:
     push rbx
@@ -467,11 +468,14 @@ apptest_cmd:
     call .args
     lea rsi,[k_tn_app_write]
     call .tool
-    lea rsi,[k_tn_app_save]
+    lea rsi,[k_at_tn_save]              ; model tools must reject app_save / app_load
     call .tool
-    mov dword [ag_arg_name_len],0       ; and all of them
-    lea rsi,[k_tn_app_save]
+    lea rsi,[k_at_tn_load]
     call .tool
+    lea rdi,[k_at_cmd_save1]            ; local console /save <name>
+    call os_try_save_load
+    lea rdi,[k_at_cmd_save]             ; local console /save (all non-default apps)
+    call os_try_save_load
     lea rdi,[k_at_saved]
     call puts
     pop rbx
@@ -483,8 +487,8 @@ apptest_cmd:
     call .args
     lea rsi,[k_tn_app_write]
     call .tool
-    lea rsi,[k_tn_app_load]
-    call .tool
+    lea rdi,[k_at_cmd_load1]            ; local console /load <name>
+    call os_try_save_load
     lea rsi,[k_tn_app_read]
     call .tool
     lea rdi,[k_at_loaded]

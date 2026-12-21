@@ -861,25 +861,6 @@ agent_exec_tool:
     test eax,eax
     jnz .t_patch_webui
 
-%ifdef USB_MSC
-    ; 9. app_save, 10. app_load (os/app_store.inc)
-    push rdi
-    lea rdi,[ag_tool_name]
-    mov esi,[ag_tool_name_len]
-    lea rdx,[k_tn_app_save]
-    call http_slice_eq
-    pop rdi
-    test eax,eax
-    jnz .t_app_save
-    push rdi
-    lea rdi,[ag_tool_name]
-    mov esi,[ag_tool_name_len]
-    lea rdx,[k_tn_app_load]
-    call http_slice_eq
-    pop rdi
-    test eax,eax
-    jnz .t_app_load
-%endif
     lea rsi,[k_ar_unknown_tool]
     call http_buf_puts
     push rdi
@@ -1416,127 +1397,6 @@ agent_exec_tool:
     lea rsi,[k_ar_close_q]
     call http_buf_puts
     jmp .finish
-
-%ifdef USB_MSC
-; --- Tool 9: app_save ---
-.t_app_save:
-    mov eax,FAT_E_NOTMOUNTED
-    cmp byte [fat_ok],0
-    je .as_fail
-    cmp dword [ag_arg_name_len],0
-    jne .sv_one
-    push rdi                            ; no name: all of them
-    call app_store_save_all
-    pop rdi
-    mov r12d,eax
-    mov r13d,edx
-    lea rsi,[k_ar_sv_all]
-    call http_buf_puts
-    mov eax,r12d
-    call http_buf_u64
-    lea rsi,[k_ar_sv_not]
-    call http_buf_puts
-    mov eax,r13d
-    call http_buf_u64
-    lea rsi,[k_ar_close]
-    call http_buf_puts
-    jmp .as_logged
-.sv_one:
-    push rdi
-    lea rdi,[ag_arg_name]
-    mov esi,[ag_arg_name_len]
-    call app_fs_find
-    pop rdi
-    cmp eax,0
-    jl .as_none
-    push rdi
-    mov edi,eax
-    call app_store_save
-    pop rdi
-    test eax,eax
-    jnz .as_fail
-    lea rsi,[k_ar_rd_0]
-    call http_buf_puts
-    lea rsi,[ag_arg_name]
-    mov edx,[ag_arg_name_len]
-    call json_escape_append
-    lea rsi,[k_ar_sv_file]
-    call http_buf_puts
-    lea rsi,[app_store_fname]
-    call http_buf_puts
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
-    jmp .as_logged
-
-; --- Tool 10: app_load ---
-.t_app_load:
-    mov eax,FAT_E_NOTMOUNTED
-    cmp byte [fat_ok],0
-    je .as_fail
-    lea r12,[k_ar_sv_noname]
-    cmp dword [ag_arg_name_len],0
-    je .as_fail_text
-    push rdi
-    lea rsi,[ag_arg_name]
-    mov ecx,[ag_arg_name_len]
-    mov r9d,[ag_arg_open]
-    call app_store_load
-    pop rdi
-    test eax,eax
-    jnz .as_fail
-    lea rsi,[k_ar_rd_0]
-    call http_buf_puts
-    lea rsi,[ag_arg_name]
-    mov edx,[ag_arg_name_len]
-    call json_escape_append
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
-.as_logged:
-    push rdi
-    mov edi,1
-    xor esi,esi
-    call ag_log_tool_ui
-    pop rdi
-    jmp .finish
-.as_none:
-    lea rsi,[k_ar_not_found]
-    call http_buf_puts
-    push rdi
-    xor edi,edi
-    lea rsi,[k_ar_not_found]
-    call ag_log_tool_ui
-    pop rdi
-    jmp .finish
-.as_fail:                               ; eax = FAT_E_* or APP_E_*
-    lea r12,[app_last_err]              ; the compiler's own words, when it has any
-    cmp eax,APP_E_COMPILE
-    jne .as_text
-    cmp byte [r12],0
-    jne .as_fail_text
-.as_text:
-    push rdi
-    call app_store_err_text
-    pop rdi
-    mov r12,rsi
-.as_fail_text:                          ; r12 = the sentence
-    lea rsi,[k_ar_ok_false]
-    call http_buf_puts
-    push rdi
-    mov rdi,r12
-    call ag_zlen
-    mov edx,eax
-    pop rdi
-    mov rsi,r12
-    call json_escape_append
-    lea rsi,[k_ar_close_q]
-    call http_buf_puts
-    push rdi
-    xor edi,edi
-    mov rsi,r12
-    call ag_log_tool_ui
-    pop rdi
-    jmp .finish
-%endif
 
 ; --- Tool 7: read_web_ui ---
 .t_read_webui:
@@ -3229,43 +3089,9 @@ os_main_run:
 .chk_reboot:
     lea rdi,[agent_input_buf]
 %ifdef USB_MSC
-    lea rsi,[k_os_c_save]
-    call tc_streq
+    call os_try_save_load
     test eax,eax
-    jz .chk_reboot_cmd2
-    mov edi,CTAG_MUTED
-    call wm_chat_set_tag
-    cmp byte [fat_ok],0
-    jne .save_go
-    lea rdi,[k_os_save_none]
-    call wm_chat_puts
-    mov eax,FAT_E_NOTMOUNTED
-    call app_store_err_text
-    mov rdi,rsi
-    call wm_chat_puts
-    jmp .save_nl
-.save_go:
-    lea rdi,[k_os_save_0]
-    call wm_chat_puts
-    call app_store_save_all
-    mov ebx,edx
-    mov edi,eax
-    call wm_chat_print_u64
-    lea rdi,[k_os_save_1]
-    call wm_chat_puts
-    test ebx,ebx
-    jz .save_nl
-    lea rdi,[k_os_save_2]
-    call wm_chat_puts
-    mov edi,ebx
-    call wm_chat_print_u64
-    lea rdi,[k_os_save_3]
-    call wm_chat_puts
-.save_nl:
-    lea rdi,[k_os_save_nl]
-    call wm_chat_puts
-    jmp .os_lp
-.chk_reboot_cmd2:
+    jnz .os_lp
     lea rdi,[agent_input_buf]
 %endif
     lea rsi,[k_os_c_reboot]
@@ -3295,3 +3121,239 @@ os_main_run:
     pop r12
     pop rbx
     ret
+
+%ifdef USB_MSC
+; ----------------------------------------------------------------------------
+; os_try_save_load(rdi = NUL-terminated console line) -> eax = 1 handled, 0 no
+; Local console persistence commands only (never exposed to model tools):
+;   /save          - save all non-default RAM apps to /LLMASM
+;   /save <name>   - save one RAM app to /LLMASM
+;   /load <name>   - reload one saved app from /LLMASM into RAM
+; ----------------------------------------------------------------------------
+os_try_save_load:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,64                          ; scratch for NUL-terminated name copy
+    mov r12,rdi
+
+    ; Check "/save"
+    lea rsi,[k_os_c_save]
+    mov ecx,5
+    call http_istarts
+    test eax,eax
+    jz .try_load
+    mov al,[r12+5]
+    test al,al
+    jz .is_save
+    cmp al,' '
+    jne .not_ours
+.is_save:
+    call .trim_arg                      ; r13 = arg ptr, r14d = arg len
+    call .set_muted
+    cmp byte [fat_ok],0
+    jne .save_mounted
+    lea rdi,[k_os_save_none]
+    call .out_str
+    mov eax,FAT_E_NOTMOUNTED
+    call app_store_err_text
+    mov rdi,rsi
+    call .out_str
+    jmp .done_nl
+.save_mounted:
+    test r14d,r14d
+    jnz .save_one
+    lea rdi,[k_os_save_0]
+    call .out_str
+    call app_store_save_all
+    mov ebx,edx
+    mov edi,eax
+    call .out_u64
+    lea rdi,[k_os_save_1]
+    call .out_str
+    test ebx,ebx
+    jz .done_nl
+    lea rdi,[k_os_save_2]
+    call .out_str
+    mov edi,ebx
+    call .out_u64
+    lea rdi,[k_os_save_3]
+    call .out_str
+    jmp .done_nl
+.save_one:
+    mov rdi,r13
+    mov esi,r14d
+    call app_fs_find
+    cmp eax,0
+    jl .save_nf
+    mov edi,eax
+    call app_store_save
+    test eax,eax
+    jnz .save_err
+    lea rdi,[k_os_save_one_0]
+    call .out_str
+    call .out_arg
+    lea rdi,[k_os_save_one_1]
+    call .out_str
+    lea rdi,[app_store_fname]
+    call .out_str
+    jmp .done_nl
+.save_nf:
+    lea rdi,[k_os_save_none]
+    call .out_str
+    lea rdi,[k_os_save_nf]
+    call .out_str
+    jmp .done_nl
+.save_err:
+    push rax
+    lea rdi,[k_os_save_none]
+    call .out_str
+    pop rax
+    call app_store_err_text
+    mov rdi,rsi
+    call .out_str
+    jmp .done_nl
+
+.try_load:
+    mov rdi,r12
+    lea rsi,[k_os_c_load]
+    mov ecx,5
+    call http_istarts
+    test eax,eax
+    jz .not_ours
+    mov al,[r12+5]
+    test al,al
+    jz .is_load
+    cmp al,' '
+    jne .not_ours
+.is_load:
+    call .trim_arg                      ; r13 = arg ptr, r14d = arg len
+    call .set_muted
+    test r14d,r14d
+    jnz .load_have_name
+    lea rdi,[k_os_load_usage]
+    call .out_str
+    jmp .handled
+.load_have_name:
+    cmp byte [fat_ok],0
+    jne .load_mounted
+    lea rdi,[k_os_load_none]
+    call .out_str
+    mov eax,FAT_E_NOTMOUNTED
+    call app_store_err_text
+    mov rdi,rsi
+    call .out_str
+    jmp .done_nl
+.load_mounted:
+    mov rsi,r13
+    mov ecx,r14d
+    xor r9d,r9d
+    cmp byte [tui_active],0
+    setnz r9b
+    call app_store_load
+    test eax,eax
+    jnz .load_err
+    lea rdi,[k_os_load_0]
+    call .out_str
+    call .out_arg
+    lea rdi,[k_os_load_1]
+    call .out_str
+    jmp .done_nl
+.load_err:
+    push rax
+    lea rdi,[k_os_load_none]
+    call .out_str
+    pop rax
+    cmp eax,APP_E_COMPILE
+    jne .load_err_text
+    cmp byte [app_last_err],0
+    je .load_err_text
+    lea rdi,[app_last_err]
+    call .out_str
+    jmp .done_nl
+.load_err_text:
+    call app_store_err_text
+    mov rdi,rsi
+    call .out_str
+.done_nl:
+    lea rdi,[k_os_save_nl]
+    call .out_str
+.handled:
+    mov eax,1
+    jmp .ret
+.not_ours:
+    xor eax,eax
+.ret:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Trim leading and trailing spaces from r12+5 -> r13 = start, r14d = length
+.trim_arg:
+    lea r13,[r12+5]
+.ta_lead:
+    cmp byte [r13],' '
+    jne .ta_len
+    inc r13
+    jmp .ta_lead
+.ta_len:
+    xor r14d,r14d
+.ta_scan:
+    cmp byte [r13+r14],0
+    je .ta_trail
+    inc r14d
+    jmp .ta_scan
+.ta_trail:
+    test r14d,r14d
+    jz .ta_done
+    cmp byte [r13+r14-1],' '
+    jne .ta_done
+    dec r14d
+    jmp .ta_trail
+.ta_done:
+    ret
+
+.set_muted:
+    cmp byte [tui_active],0
+    je .sm_ret
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+.sm_ret:
+    ret
+
+.out_str:
+    cmp byte [tui_active],0
+    je .os_con
+    jmp wm_chat_puts
+.os_con:
+    jmp puts
+
+.out_u64:
+    cmp byte [tui_active],0
+    je .ou_con
+    jmp wm_chat_print_u64
+.ou_con:
+    mov rax,rdi
+    jmp print_dec
+
+; Print (r13, r14d) via a stack copy (capped at 63 bytes) so r12 is never mutated.
+.out_arg:
+    mov ecx,r14d
+    cmp ecx,63
+    jbe .oa_cp
+    mov ecx,63
+.oa_cp:
+    lea rdi,[rsp+8]                     ; +8 for this call's return address
+    mov rsi,r13
+    mov eax,ecx
+    rep movsb
+    mov byte [rdi],0
+    lea rdi,[rsp+8]
+    jmp .out_str
+%endif

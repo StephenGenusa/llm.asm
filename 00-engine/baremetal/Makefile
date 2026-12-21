@@ -472,7 +472,7 @@ usb-msc-ci: build/qemu_standin/BOOTX64_USBMSC.EFI tests/usb_msc_qemu_test.py qwe
 	bash qwen35/pack_usb.sh build/qemu_standin/model.gguf build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI build/qemu_standin/GSP.DAT
 	python3 tests/usb_msc_qemu_test.py build/qemu_standin/usb_standin.img build/qemu_standin/BOOTX64_USBMSC.EFI build/u
 
-# Saved apps across reboots, in QEMU, through the agent's tools (shell command apptest).
+# Saved apps across reboots, in QEMU, through local console /save and /load (shell command apptest).
 app-save-test: build/usbmsc/BOOTX64.EFI tests/app_store_qemu_test.py
 	@if [ -z "$(USB_IMG)" ]; then echo "Usage: make app-save-test USB_IMG=/path/to/usb.img (from make usb-img)"; exit 1; fi
 	python3 tests/app_store_qemu_test.py "$(USB_IMG)" build/usbmsc/BOOTX64.EFI build/usbmsc/qemu_apps
