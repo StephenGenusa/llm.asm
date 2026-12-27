@@ -88,7 +88,7 @@ build/nasm.flags: build/nasm.flags.force | build
 
 # The flat EFI loader uses intentional absolute relocations, including in its PE fixups.
 # -w-unknown-warning keeps -Wall -Werror compatible with distro NASM versions lacking [warning push/pop].
-EFI_RELOC_FLAGS := $(shell nasm -h | awk '$$1 ~ /^reloc-abs-(dword|qword)$$/ { print "-w-" $$1 }') -w-unknown-warning
+EFI_RELOC_FLAGS := -w-reloc-abs-dword -w-reloc-abs-qword -w-unknown-warning
 
 ifneq ($(GPU_DRIVER),amd_polaris10)
 build/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) build/manifest.inc build/ga102_blobs.inc build/nasm.flags
