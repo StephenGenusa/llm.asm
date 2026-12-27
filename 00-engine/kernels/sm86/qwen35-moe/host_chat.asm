@@ -60,8 +60,17 @@ build_turn:
     PUSH_ID tok_start
     LITERAL user_role,5
 .content:
+%ifdef Q4_MIXED
+    ; BEGIN carries a counted byte string in both slot protocols.
+    mov eax,[slot_req+8]
+    cmp byte [slots_on],0
+    jne .have_length
+%endif
     mov rdi,[prompt_text]
     call str_len
+%ifdef Q4_MIXED
+.have_length:
+%endif
     cmp rax,TEXT_CAP-32
     ja bad_vocab
     mov rdx,rax
@@ -299,6 +308,9 @@ chat_loop:
     add rdi,[conv_bytes]
     imul rdi,[nlinear]
     add rdi,r12
+%ifndef SASS_SM120
+    add rdi,[q4_idx_state_bytes]
+%endif
     call sys_print_u64
     cmp byte [mtp_ready],0
     je .stats_nl

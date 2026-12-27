@@ -33,6 +33,16 @@ DECLARE_TYPES k_gemv
 DECLARE_TYPES k_embed
 DECLARE_TYPES k_moe_expert_gate_up_swiglu
 DECLARE_TYPES k_moe_expert_down_accum
+extern k_idx_store_and_pool_b1,k_idx_store_raw_f16,k_idx_pool_norm_rope,k_idx_q_norm_rope
+extern k_idx_score_vec,k_idx_score_tile,k_idx_topk_512,k_idx_topk_512_bitonic,k_idx_group_union
+%ifdef GSQ_MMQ
+%macro DECLARE_IQ 1
+extern %1 %+ _iq2xxs,%1 %+ _iq2xs,%1 %+ _iq3xxs,%1 %+ _iq3s,%1 %+ _iq2s,%1 %+ _iq1m
+%endmacro
+DECLARE_IQ k_moe_expert_gate_up_swiglu
+DECLARE_IQ k_moe_expert_down_accum
+extern k_gsq_dense
+%endif
 extern k_argmax_tiles,k_argmax_token,k_l2_128,k_norm,k_add,k_swiglu,k_attn_gate,k_shared_gate,k_conv4,k_delta128
 extern k_moe_router_topk_sm86,k_rope,k_attn128,k_attn256
 extern k_embed_q8_fast,k_gemv_q8_1w,k_gemv_q8_4w,k_gemv_q8_swiglu_1w,k_gemv_q8_swiglu_4w
@@ -60,6 +70,9 @@ extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
 extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
 extern k_gemv_q5k_1w,k_mtp_pack_eh,k_vram_copy_128
 extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gemv_q6k_b2
+%ifndef NO_DELTA_WY
+extern k_delta_gates_log_precompute,k_delta_chunk_prep,k_delta_chunk_state
+%endif
 
 ; Bare-metal environment table passed by BOOTX64.EFI in RDI
 %define ENV_GGUF_BASE       0
@@ -204,10 +217,28 @@ bm_qwen35_entry:
     jz .bm_no_ple
     call gg_parse_ple_mem
 .bm_no_ple:
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],1
+    jne bad_shape
+    cmp qword [ple_table_base],0
+    je fail_gguf
+%ifdef MTP_K
+    mov byte [gsq_mtp],1
+    mov dword [temperature],0           ; graph_init validates greedy MTP
+%endif
+%endif
 
     lea rdi,[k_bm_init]
     call sys_write_str
     call graph_init
+%ifdef GSQ_MMQ
+%ifdef MTP_K
+    cmp byte [q4_has_indexer],1
+    jne bad_shape
+    cmp byte [mtp_ready],1
+    jne bad_shape
+%endif
+%endif
     call bm_extract_gguf_meta
 
     ; Auto-size max_seq (64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
@@ -244,7 +275,11 @@ bm_qwen35_entry:
     mov rax,r9
     shl rax,2
     imul rax,[kvwidth]                  ; rax = bytes_per_tok_fp16
+%ifdef GSQ_MMQ
+    mov ecx,8192                        ; leave room for QSA caches and MTP snapshots
+%else
     mov rcx,65536
+%endif
 .ctx_try_fp16:
     mov rdx,rax
     imul rdx,rcx
@@ -256,8 +291,12 @@ bm_qwen35_entry:
     mov ecx,2048
 .ctx_got_fp16:
     mov r10,rcx                         ; r10 = best FP16 max_seq
+%ifdef GSQ_MMQ
+    jmp .ctx_pick_fp16                  ; GSQ-RCO/MTP uses FP16 KV (capped at 8192)
+%else
     cmp r10,65536
     je .ctx_pick_fp16                   ; 64K already fits in FP16 -> keep exact FP16
+%endif
     ; Tight VRAM: check Q8_0 KV bytes_per_token = full_layers * 2 * ((kvwidth * 9) >> 3)
     mov rax,[kvwidth]
     shr rax,3

@@ -77,6 +77,23 @@ k_quant_q8_1_vec:
     ; d_x (R12) = amax / 127, s_x8 (R13) = sum * 0.125f, inv_d (R20) = (amax>0) ? 127/amax : 0
     S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(1)
     S_FMUL_I            R13, R17, F32_EIGHTH,  CTRL_ALU(1)
+%ifdef GSQ_MMQ
+    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_YLD(13)
+    XU MUFU_RCP,R20,R12
+    S_FSEL_R            R20, R20, RZ, P2, CTRL_ALU(6)
+    S_FMUL_R            R14, R14, R20, CTRL_ALU(6)
+    GSQ_ROUNDF R14,R18,R19,1
+    ; DS4: independently round d and d*sum(q) before applying the
+    ; correction. The legacy consumer stores the latter divided by 8.
+    TOFLOAT R17,R14
+    REDUCE R17,R18,S_FADD_R
+    S_FMUL_R            R13,R17,R12,CTRL_ALU(6)
+    S_F32_TO_F16_PACK   R21,R13,R12,CTRL_ALU(6)
+    S_F16_TO_F32_H0     R12,R21,CTRL_ALU(1)
+    S_F16_TO_F32_H1     R13,R21,CTRL_ALU(6)
+    S_FMUL_I            R13,R13,F32_EIGHTH,CTRL_ALU(6)
+    S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1
+%else
     S_MUFU              MUFU_RCP, R20, R16, CTRL_WR(2, 1)
     S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
     S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1    ; store {d_x, s_x8}
@@ -87,6 +104,7 @@ k_quant_q8_1_vec:
     S_F2I_S32_RN        R14, R14, CTRL_WR(0, 4)
     S_IMIN_S32_I        R14, R14, 127, CTRL_WAIT(1, 6)
     S_IMAX_S32_I        R14, R14, -127, CTRL_ALU(6)
+%endif
     S_STG_E_U8          R4, 0, R14, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
@@ -690,7 +708,7 @@ k_matvec_swiglu_q4_k_q8_1:
 %endmacro
 
 ; EMIT_Q6K_DP4A_COMPUTE ql_lo, ql_hi, qh_lo, qh_hi, sc_lo, sc_hi, d_reg, w_wait_mask
-%macro EMIT_Q6K_DP4A_COMPUTE 8
+%macro EMIT_Q6K_DP4A_COMPUTE 8-9 0
     ; Wait W (%8): pack ql (R38) & qh (R39), shift qh>>2 if g==1 (P4), convert sc & d!
     S_PRMT_I            R38, %1, 0x5410, %2, CTRL_WAIT(%8, 1) ; ql4
     S_PRMT_I            R39, %3, 0x5410, %4, CTRL_ALU(1)      ; qh4
@@ -715,6 +733,7 @@ k_matvec_swiglu_q4_k_q8_1:
     S_LOP3_3I           R40, R40, 0x1f1f1f1f, R38, LOP3_AB_OR_C, CTRL_ALU(1) ; q6_lo - 32 (s8)
     S_LOP3_3I           R41, R41, 0x1f1f1f1f, R39, LOP3_AB_OR_C, CTRL_ALU(6) ; q6_hi - 32 (s8)
 
+%if !%9
 %ifdef Q6K_PAIR
     ; Reuse the decoded weights and scales before row 0 overwrites R40..43.
     S_IDP4A_S8          R44, R40, R44, RZ, CTRL_WAIT(8, 1)
@@ -739,6 +758,7 @@ k_matvec_swiglu_q4_k_q8_1:
     S_FMUL_R            R40, R40, R42, CTRL_ALU(6)          ; dot_lo * sc_lo * dx_lo
     S_FFMA_R            R40, R41, R43, R40, CTRL_ALU(6)     ; + dot_hi * sc_hi * dx_hi
     S_FFMA_R            R29, %7,  R40, R29, CTRL_ALU(3)     ; acc += d * (...)
+%endif
 %endmacro
 
 %macro EMIT_Q6K_DP4A_LOOP 3
@@ -774,9 +794,16 @@ k_matvec_swiglu_q4_k_q8_1:
     %assign q6_variants 2
 %endif
 %endif
+%assign q6_width 0
+%ifdef Q4_BATCH_WIDE
+    %assign q6_variants 4
+%endif
 %rep q6_variants
 align 256
-%ifdef Q6K_PAIR
+%if q6_width
+global k_gemm_q6_wide_b %+ q6_width
+k_gemm_q6_wide_b %+ q6_width:
+%elifdef Q6K_PAIR
 ; Two independent rows, flags = 0, 56 registers. Same reduction as the single head.
 global k_gemm_q6_k_q8_1_b2
 k_gemm_q6_k_q8_1_b2:
@@ -834,6 +861,9 @@ k_matvec_q6_k_q8_1:
     S_IMAD_I            R20, R16, 4,   R17, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R22, R20, 8,   R22, CTRL_ALU(2)
 
+%if q6_width
+    WIDE_Q6 q6_width
+%else
 %ifdef Q6K_PAIR
     ; Quantizing 2*K contiguous values places row 1 at Xq+K and Xds+K/4.
     S_SHF_R_U32_I       R4, R3, 2, CTRL_ALU(1)
@@ -876,8 +906,18 @@ k_matvec_q6_k_q8_1:
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
     S_Q4K_PAD_256
+%endif
+%ifdef Q4_BATCH_WIDE
+%if q6_width
+    %assign q6_width q6_width*2
+%else
+    %assign q6_width 4
+%endif
+%else
     %define Q6K_PAIR
+%endif
 %endrep
+%undef q6_width
 %undef Q6K_PAIR
 %undef q6_variants
 

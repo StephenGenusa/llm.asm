@@ -136,6 +136,12 @@
     dq (%4)
 %endmacro
 
+; S_HMMA_16816_F16 Rd, Ra, Rb, Rc, ctrl [, pred]
+%macro S_HMMA_16816_F16 5-6 PRED_PT
+    dq (0x023c | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000000800 | ((%4) & 255) | (%5))
+%endmacro
+
 ; S_LDG_E_U8 Rd, Ra64, imm24, ctrl [, pred]
 %macro S_LDG_E_U8 4-5 PRED_PT
 %ifdef SASS_SM120_L2POL
@@ -199,6 +205,17 @@
         S_SHFL_BFLY %2,%1,qwen_distance,WRITE0
         %3 %1,%1,%2,READY
         %assign qwen_distance qwen_distance/2
+    %endrep
+%endmacro
+; Interleave the XOR butterflies without reassociating either sum.
+%macro REDUCE_FP32_PAIR 4
+    %assign %%d 16
+    %rep 5
+        S_SHFL_BFLY %3, %1, %%d, CTRL_WR(1, 1)
+        S_SHFL_BFLY %4, %2, %%d, CTRL_WR(2, 4)
+        S_FADD_R %1, %1, %3, CTRL_WAIT(2, 1)
+        S_FADD_R %2, %2, %4, CTRL_WAIT(4, 6)
+        %assign %%d (%%d >> 1)
     %endrep
 %endmacro
 %macro SIGMOID 2

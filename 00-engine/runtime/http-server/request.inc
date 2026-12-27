@@ -33,10 +33,17 @@ ten: dq 10.0
 two: dq 2.0
 section .text
 schedule_request:
+%ifdef Q4_HTTP
+    cmp dword [outstanding], 0
+    jne .wait
+    call q4_available
+    jc .wait
+%else
     cmp qword [active], 0
     jne .ret
     cmp dword [engine_busy], 0
     jne .ret
+%endif
     mov edi, clients
     call oldest_queued
     cmp qword [queue_timeout_ns], 0
@@ -51,7 +58,14 @@ schedule_request:
 .dispatch:
     test rbx, rbx
     jz .ret
+%ifdef Q4_HTTP
+    cmp dword [q4_max_overtakes], 0
+    je .selected
+    call q4_select
+.selected:
+%else
     mov [active], rbx
+%endif
     mov dword [rbx+Client.state], INFERRING
     cmp qword [rbx+Client.route], 4
     sete al
@@ -65,6 +79,11 @@ schedule_request:
     jz .bad
     cmp byte [rax+J_TYPE], '{'
     jne .bad
+%ifdef Q4_HTTP
+    call q4_validate
+    test eax, eax
+    jnz .error
+%endif
     call parameters
     test eax, eax
     jnz .error
@@ -75,6 +94,10 @@ schedule_request:
     call http_error
     jmp schedule_request
 .ret:
+%ifdef Q4_HTTP
+    jmp q4_step
+.wait:
+%endif
     ret
 
 oldest_queued:
@@ -98,8 +121,29 @@ oldest_queued:
     mov esi, %2
     call field
 %endmacro
+; Invalid limits sort after valid ones and fail validation at dispatch.
+token_budget:
+    getkey nodes,k_max
+    test rax, rax
+    jnz .number
+    mov eax, 64
+    ret
+.number:
+    cmp byte [rax+J_TYPE], '#'
+    jne .bad
+    mov rdi, [rax+J_DATA]
+    mov rsi, [rax+J_LEN]
+    call unsigned
+    test eax, eax
+    jz .bad
+    cmp eax, MAX_GEN
+    jbe .ret
+.bad:
+    mov eax, MAX_GEN+1
+.ret:
+    ret
+
 parameters:
-    mov dword [max_tokens], 64
     mov dword [temperature], 0x3f800000
     mov dword [streaming], 0
     mov dword [include_usage], 0
@@ -117,20 +161,10 @@ parameters:
     repe cmpsb
     jne .model_error
 .max:
-    getkey nodes,k_max
-    test rax, rax
-    jz .temp
-    cmp byte [rax+J_TYPE], '#'
-    jne .bad
-    mov rdi, [rax+J_DATA]
-    mov rsi, [rax+J_LEN]
-    call unsigned
-    test rax, rax
-    jz .bad
-    cmp rax, MAX_GEN
+    call token_budget
+    cmp eax, MAX_GEN
     ja .bad
     mov [max_tokens], eax
-.temp:
     getkey nodes,k_temperature
     test rax, rax
     jz .stream

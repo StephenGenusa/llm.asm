@@ -13,6 +13,8 @@
 %define USB_MSC 1                       ; the USB drive the machine booted from (drivers/usb_storage)
 %define RTC_CLOCK 1                     ; UEFI RTC timestamps for saved FAT files (drivers/usb_storage/rtc.inc)
 %endif
+%define Q35_ARENA_PAGES (40 * 256)      ; 40 MiB including BSS, see qwen35/bm_qwen35.ld
+%define Q35_ARENA_END (0x400000 + Q35_ARENA_PAGES * 4096)
 
 ; rax = firmware function, remaining arguments in SysV order.
 efi_call:
@@ -72,7 +74,7 @@ entry:
     mov [is_hypervisor],al
     pop rbx
     call serial_init
-    ; On real hardware (or when COM1 is absent), mirror pre-EBS logs to UEFI ConOut.
+    ; On real hardware (or when COM1 is absent), mirror logs to UEFI ConOut until the GOP takes over.
     ; Under OVMF with COM1, ConOut already mirrors to serial, so skip to avoid duplicates.
     cmp byte [is_hypervisor],0
     je .en_conout
@@ -80,6 +82,13 @@ entry:
     jne .skip_conout
 .en_conout:
     mov byte [efi_conout_en],1
+    ; The firmware may have left its cursor anywhere, such as at the right edge
+    mov rax,[system_table]
+    mov rdi,[rax+64]                    ; ConOut
+    test rdi,rdi
+    jz .skip_conout
+    mov rax,[rdi+48]                    ; ClearScreen
+    call efi_call
 .skip_conout:
     say welcome
     lea rax,[entry]
@@ -238,9 +247,9 @@ entry:
     mov [stride],edx
     cmp edx,[width]
     jb fail
-    cmp dword [width],8
+    cmp dword [width],320               ; room for the log's margins and LOG_SCROLL
     jb fail
-    cmp dword [height],8
+    cmp dword [height],400
     jb fail
     mov eax,[height]
     mul rdx
@@ -250,13 +259,11 @@ entry:
     shl rax,2
     cmp rax,rcx
     ja fail
-%ifdef GPU_TARGET_POLARIS
-    ; Real boards rarely have COM1 wired: draw the log on the GOP from here on,
-    ; so pre-ExitBootServices failures are visible too.
+    ; Draw the log on the GOP from here on. The firmware's console may still be laid
+    ; out for the mode before SetMode, which garbles its text or hides it.
+    mov byte [efi_conout_en],0
     call clear_screen
     mov byte [draw_enabled],1
-    say welcome
-%endif
     call discover_acpi
     call scan_pci
     call read_bar_resources
@@ -332,7 +339,6 @@ entry:
     call rtc_init_from_efi
 .no_rtc:
 %endif
-    mov byte [efi_conout_en],0          ; Stop UEFI ConOut before final GetMemoryMap/ExitBootServices
 .retry:
     mov rax,[map_capacity]
     mov [map_len],rax
@@ -377,10 +383,6 @@ entry:
     call report_acpi
     call report_gop
     call init_allocator
-%ifndef GPU_TARGET_POLARIS
-    call clear_screen
-%endif
-    mov byte [draw_enabled],1
     say console_ready
     call xhci_kbd_init
     cmp byte [xhci_active],0

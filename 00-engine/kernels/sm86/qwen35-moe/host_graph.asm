@@ -12,6 +12,11 @@
 %endif
 %define MAX_WIDTH 32768
 %ifndef SASS_SM120
+extern k_flash256_qsa, k_flash256_qsa_sparse
+%ifndef SASS_SM120
+extern k_flash256_qsa_gqa8, k_flash256_qsa_sparse_gqa8
+%endif
+extern k_flash256_dec_gqa8, k_flash256_dec_gqa8_sparse
 ; Pack prefill GEMM table entries (kernels.asm, pack_prefill_gemm_tab)
 %define PFE_LAYOUT  4
 %define PFE_KERNEL  8
@@ -29,6 +34,9 @@
 %define PFL_GGUF    1
 %define KQ_MIN_BATCH 16
 %define KQ_FX_BYTES (256 * 128 * 64 * 4) ; stream-K partial tiles (<= 256 CTAs)
+%ifdef Q4_DOWN_PAIR
+extern k_q4_down_pair
+%endif
 extern pack_prefill_gemm_tab, pack_prefill_gemm_n
 extern k_swiglu_quant_q8_batch
 extern k_mv_q4kg, k_mv_q5kg, k_swiglu_q8_1_vec, k_quant_q8_xs_batch, k_swiglu_quant_q8_xs_batch
@@ -105,15 +113,25 @@ seq_err: db 'Maximum sequence length exceeded',10,0
 emb_name: db 'token_embd.weight',0
 lm_name: db 'output.weight',0
 final_norm_name: db 'output_norm.weight',0
-%macro TABLE 1
+%macro TABLE 1-2 0
     dq %1 %+ _f32,%1 %+ _f16,0,0,0,0,0,0,%1 %+ _q8,0,0,0
     dq %1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k
+%if %2
+    dq 0,%1 %+ _iq2xxs,%1 %+ _iq2xs,%1 %+ _iq3xxs,0,0,%1 %+ _iq3s,%1 %+ _iq2s
+    dq %1 %+ _iq4xs,0,0,0,0,0,%1 %+ _iq1m,%1 %+ _bf16
+%else
     dq 0,0,0,0,0,0,0,0,%1 %+ _iq4xs,0,0,0,0,0,0,%1 %+ _bf16
+%endif
 %endmacro
 gemv_types: TABLE k_gemv
 embed_types: TABLE k_embed
+%ifdef QWEN4_GSQ
+expert_gate_up_types: TABLE k_moe_expert_gate_up_swiglu,1
+expert_down_types: TABLE k_moe_expert_down_accum,1
+%else
 expert_gate_up_types: TABLE k_moe_expert_gate_up_swiglu
 expert_down_types: TABLE k_moe_expert_down_accum
+%endif
 section .bss
 nlayer: resq 1
 nlinear: resq 1
@@ -204,12 +222,12 @@ kq_ldy: resd 1                      ; Y row stride for kq_pack_gemm (0: the rows
 kq_cur_m: resd 1
 kq_cur_ldy: resd 1
 ab_src: resq 1                      ; alpha | beta GEMM rows for k_delta_gates_precompute
+delta_ws: resq 1
 %ifdef SASS_SM120
 sk_part: resq 1
 sk_ctr: resq 1
 bk_hist: resq 1                     ; P22: router block histogram [32, 256] u32
 bk_fused: resd 1                    ; P22: this layer's router built bk_hist
-delta_ws: resq 1
 sab: resq 1                         ; P20: [CHUNK, 2 Hv] f32 alpha | beta GEMM output
 pair_tensor: resb tensor_size       ; P20: stacked two-tensor view for emit_fast_gemv
 p20_force: resb 1                   ; P20: 1 = IMMA 16x16 split-K tile, 2 = IMMA, any tile
@@ -462,7 +480,7 @@ graph_init:
 .q4_meta:
     call qwen4_init_meta
 .meta_done:
-%macro SHAPE 4-5 0
+%macro SHAPE 4-6 0,gemv_types
     mov rdi,%1
     test rdi,rdi
     jz bad_shape
@@ -480,12 +498,25 @@ graph_init:
         test eax,eax
         jnz bad_shape
     %else
-        cmp qword [gemv_types+rax*8],0
+        cmp qword [%6+rax*8],0
         je bad_shape
     %endif
 %endmacro
     SHAPE [embed],[dim],[vocab],1
     SHAPE [lm_head],[dim],[vocab],1
+%ifdef GSQ_MMQ
+    cmp byte [gsq_mtp],0
+    je .mtp_checked
+    cmp byte [mtp_ready],1
+    jne bad_shape
+    SHAPE [mtp_enorm_t],[dim],1,1,1
+    SHAPE [mtp_hnorm_t],[hc_dim],1,1,1
+    SHAPE [mtp_eh_t],4096,[dim],1
+    SHAPE [mtp_hcn_t],[hc_dim],1,1,1
+    SHAPE [mtp_hcd_t],[hc_dim],[hc_lr],1
+    SHAPE [mtp_hcu_t],[hc_lr],[hc_dim],1
+.mtp_checked:
+%endif
     cmp byte [is_qwen4],0
     jne .skip_fnorm_shape
     SHAPE [final_norm],[dim],1,1,1
@@ -561,6 +592,10 @@ section .text
     %xdefine HC_FD (8*33)
     %xdefine HC_FI (8*34)
     %xdefine HC_FU (8*35)
+    %xdefine IDX_KQ (8*36)
+    %xdefine IDX_KK (8*37)
+    %xdefine IDX_QN (8*38)
+    %xdefine IDX_KN (8*39)
     cmp byte [is_qwen4],0
     je .no_q4_layer
     call qwen4_init_layer
@@ -620,9 +655,23 @@ section .text
     cmp qword [experts],0
     je .ff_dense
     SHAPE [r13+ROUTER],[dim],[experts],1
-    SHAPE [r13+EG],[dim],[ffwidth],[experts]
-    SHAPE [r13+EU],[dim],[ffwidth],[experts]
-    SHAPE [r13+ED],[ffwidth],[dim],[experts]
+    SHAPE [r13+EG],[dim],[ffwidth],[experts],0,expert_gate_up_types
+    SHAPE [r13+EU],[dim],[ffwidth],[experts],0,expert_gate_up_types
+    SHAPE [r13+ED],[ffwidth],[dim],[experts],0,expert_down_types
+%ifdef QWEN4_GSQ
+    ; Mixed layouts use two plain GEMVs. Never dispatch those on IQ experts.
+    mov rdi,[r13+EG]
+    mov rsi,[r13+EU]
+    mov eax,[rdi+tensor.type]
+    mov ecx,[rsi+tensor.type]
+    cmp eax,ecx
+    je .same_format
+    cmp qword [gemv_types+rax*8],0
+    je bad_shape
+    cmp qword [gemv_types+rcx*8],0
+    je bad_shape
+.same_format:
+%endif
     SHAPE [r13+SG],[dim],[sharedwidth],1
     SHAPE [r13+SU],[dim],[sharedwidth],1
     SHAPE [r13+SD],[sharedwidth],[dim],1
@@ -682,9 +731,14 @@ alloc_state:
 %else
 %ifdef PAGED_KV
     jne .ok
+%ifdef PAGED_MTP
+    ; The eager fit estimate counts every base plane as resident.
+    jmp fail_gpu
+%else
     cmp byte [mtp_ready],0
     je fail_gpu
     jmp fail_state
+%endif
 .ok:
 %else
     jz fail_state
@@ -1021,10 +1075,31 @@ graph_alloc:
     call router_f16_weights
 .no_router_f16:
 %endif
+%else
+    mov rax,[ctrl]
+    add rax,0x3000
+    mov [state_va],rax
+    add rax,0x100
+    mov [token_ids_va],rax
+%endif
 %ifndef NO_DELTA_WY
     ; Chunkwise WY DeltaNet workspace: log2 g [CHUNK x Hv] f32, then Hv x CHUNK/32
     ; chunk records (17.9 MB at Hv = 32). A failed allocation leaves delta_ws = 0
-    ; and the layers on k_delta128_prefill_c2.
+    ; and the layers on k_delta128_prefill(_c2).
+    ; On non-SM120 builds, default-enable on Ada (SM89: 0xC9C0 / GPU_TARGET_AD10X)
+    ; until verified on real Ampere (SM86) hardware (-DDELTA_WY_SM86 opts in).
+%ifndef SASS_SM120
+%ifndef DELTA_WY_SM86
+%ifdef BAREMETAL_BRIDGE
+%ifndef GPU_TARGET_AD10X
+    jmp .no_delta_ws
+%endif
+%else
+    cmp dword [g_gpu+GPU_COMPUTE_CLASS],ADA_COMPUTE_A
+    jne .no_delta_ws
+%endif
+%endif
+%endif
     cmp qword [nlayer],0
     je .no_delta_ws
     imul rdi,[hvalue],CHUNK*4+(CHUNK/32)*DWY_REC_BYTES
@@ -1033,24 +1108,37 @@ graph_alloc:
     mov [delta_ws],rax
 .no_delta_ws:
 %endif
-%else
-    mov rax,[ctrl]
-    add rax,0x3000
-    mov [state_va],rax
-    add rax,0x100
-    mov [token_ids_va],rax
-%endif
     mov edi,CHUNK*1024
     mov esi,2|16                    ; BAR-mapped WC VRAM for fast GPU RoPE reads + NT burst writes
     call alloc_checked
     mov [rope_va],rax
+%ifdef Q4_MIXED
+    call allocate_history
+    jmp graph_alloc_frequencies
+allocate_history:
+%endif
+%ifdef Q4_BLOCKS
+%ifdef SASS_SM120
+    %error Q4_BLOCKS requires SM86/89
+%endif
+%ifdef PAGED_KV
+    %error Choose one KV allocator
+%endif
+    call kv_setup
+%endif
     xor r12d,r12d
     lea r13,[layers]
     lea r14,[state_ptrs]
 .layer:
 %ifdef PAGED_KV
+%ifdef PAGED_MTP
+    ; The independent draft cursor can run ahead. Back its layer eagerly.
+    cmp r12,[nlayer]
+    jae .eager
+%else
     cmp byte [mtp_ready],0
     jne .eager
+%endif
     cmp qword [r13+QKV],0
     jne .eager
     mov rdi,[kv_bytes]
@@ -1064,6 +1152,19 @@ graph_alloc:
     mov [r14+8],rax
     jmp .allocated
 .eager:
+%elifdef Q4_BLOCKS
+    cmp qword [r13+QKV],0
+    jne .recurrent
+    call kv_slot
+    mov rdx,[kv_table+rax*8]
+    mov rax,r12
+    shl rax,12
+    add rax,rdx
+    mov [r14],rax
+    add rax,2048
+    mov [r14+8],rax
+    jmp .allocated
+.recurrent:
 %endif
     mov rdi,[kv_bytes]
     mov r15,rdi
@@ -1079,6 +1180,8 @@ graph_alloc:
     mov [r14+8],rax
 %ifdef PAGED_KV
 .allocated:
+%elifdef Q4_BLOCKS
+.allocated:
 %endif
     inc r12
     add r13,320
@@ -1088,7 +1191,14 @@ graph_alloc:
     add rax,rcx
     cmp r12,rax
     jb .layer
+%ifdef Q4_MIXED
+    ret
+graph_alloc_frequencies:
+%endif
     ; Cache inverse frequencies for partial RoPE.
+    ; The minimum rope_dim=2 has only pair 0. Its exponent is zero:
+    ; use a positive unit step instead of leaving freq[1] unset for LG2.
+    mov dword [rope_freq+4],0x3f800000
     xor ecx,ecx
 .freq:
     cvtsi2ss xmm0,ecx
@@ -1115,11 +1225,19 @@ graph_alloc:
     cmp rax,[rope_dim]
     jb .freq
     call precompute_rope_cache
+%ifdef GSQ_MMQ
+    call gsq_stream_init
+%endif
     call clear_state
     ; Build the persistent graph for the initial context length.
     jmp build_decode_graph
 
 clear_state:
+%ifdef Q4_BLOCKS
+    call kv_slot
+    mov edi,eax
+    call kv_release
+%endif
     mov qword [position],0
     mov rdi,[stage]
     xor eax,eax
@@ -1207,6 +1325,17 @@ clear_state:
     mov rsi,%2
     call launch_ex
 %endmacro
+%macro OP_EX_PF 6
+    ; %1=sym, %2=grid_x, %3=block_x, %4=regs, %5=shmem, %6=prefetch_bytes
+    mov dword [k_block_x],%3
+    mov dword [k_regs],%4
+    mov dword [k_shmem],%5
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],%6
+    mov edi,%1
+    mov rsi,%2
+    call launch_ex
+%endmacro
 
 ; D8 Cut 1 (-DNO_D8_ROUTER_FAST): the rank-free BF16 router with the post-attention norm
 ; runs as k_router_norm_bf16_c130 (CTA 129 publishes sx_norm). RSI = 129 on entry.
@@ -1246,11 +1375,69 @@ clear_state:
     %endif
     ARG 8,%5
     ARG 9,%6
+%ifdef QWEN4_GSQ
+    ARG 11,[iq_va]
+    mov eax,[batch]
+%ifdef GSQ_MMQ
+    ; Arg 12 selects the reduction tree, not the launch geometry.
+    ; Decode rounds FMUL before FADD; batched prompt MMVQ uses FFMA.
+    cmp byte [mtp_verify_snap],0
+    je %%ordinary_batch
+    mov eax,1
+    jmp %%arg12_ok
+%%ordinary_batch:
+    cmp byte [gsq_force_mmq],0
+    je %%arg12_ok
+    mov eax,7
+%%arg12_ok:
+%endif
+    mov [args+96],rax
+%endif
     mov ecx,[rdx+tensor.type]
     mov edi,[%7+rcx*8]
     test edi,edi
     jz bad_shape
+%ifdef QWEN4_GSQ
+    %ifidni %7,expert_gate_up_types
+        %define GSQ_INDEXED 1
+    %elifidni %7,expert_down_types
+        %define GSQ_INDEXED 1
+    %endif
+    %ifdef GSQ_INDEXED
+%ifdef GSQ_MMQ
+        mov eax,(1<<16)|(1<<17)|(1<<18)|(1<<21)|(1<<22)
+        bt eax,ecx
+        jnc %%ordinary
+        mov rax,[args+8]
+        cmp rax,[s_moe_out]
+        jne %%ordinary
+        %ifidni %7,expert_gate_up_types
+            mov edi,[gsq_dp_gu_table+rcx*4-16*4]
+        %else
+            mov edi,[gsq_dp_down_table+rcx*4-16*4]
+        %endif
+%%ordinary:
+%endif
+        ; The six native IQ kernels assign four independent rows to a CTA.
+        mov eax,(1<<16)|(1<<17)|(1<<18)|(1<<21)|(1<<22)|(1<<29)
+        bt eax,ecx
+        jnc %%legacy
+        add esi,3
+        shr esi,2
+        mov eax,1024
+        mov edx,(1<<16)|(1<<17)|(1<<18)|(1<<21)|(1<<22)
+        bt edx,ecx
+        jnc %%iq_smem
+        mov eax,3072
+%%iq_smem:
+        OP_EX edi,rsi,128,64,eax
+        jmp %%launched
+%%legacy:
+        %undef GSQ_INDEXED
+    %endif
+%endif
     call launch
+%%launched:
     mov dword [grid_z],1
 %endmacro
 
@@ -2094,6 +2281,65 @@ kq_pack_gemm:
     mov eax,[rbx+tensor.n]
 .m_set:
     mov [kq_cur_m],eax
+%ifdef GSQ_MMQ
+    ; Only full, contiguous B16 tiles, no epilogue, no stacked views.
+    cmp byte [gsq_iq],0
+    je .wide_kq
+    cmp qword [batch],16
+    jne .wide_kq
+    test r14d,r14d
+    jnz .wide_kq
+    cmp dword [kq_m],0
+    jne .wide_kq
+    cmp dword [kq_ldy],0
+    jne .wide_kq
+    cmp dword [rbx+tensor.k],2048
+    je .few_kq
+    cmp dword [rbx+tensor.k],4096
+    jne .wide_kq
+.few_kq:
+    extern k_gsq_ds4,k_gsq_q4_2048,k_gsq_q4_4096,k_gsq_q5_2048,k_gsq_q5_4096,k_gsq_q6_2048,k_gsq_q6_4096
+    ; Do not expose packed half2 DS4 as a cached FP32 scale view.
+    mov qword [imma_input],0
+    mov qword [kq_ss_input],0
+    mov [args],r12
+    ARG64_AT 8,[imma_q]
+    ARG64_AT 16,[imma_sc]
+    mov esi,[rbx+tensor.k]
+    shr esi,4
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov edi,k_gsq_ds4
+    mov eax,k_gsq_dense
+    cmp dword [rbx+tensor.type],14
+    cmove edi,eax
+    OP_EX edi,rsi,32,32,1024
+    mov [args],r13
+    mov rax,[rbx+tensor.offset]
+    add rax,[weights]
+    mov [args+8],rax
+    ARG64_AT 16,[imma_q]
+    ARG64_AT 24,[imma_sc]
+    ARG32_AT 32,[kq_cur_m]
+    mov esi,[kq_cur_m]
+    shr esi,4
+    mov edi,k_gsq_q4_2048
+    mov eax,k_gsq_q4_4096
+    cmp dword [rbx+tensor.type],12
+    je .pick_width
+    mov edi,k_gsq_q5_2048
+    mov eax,k_gsq_q5_4096
+    cmp dword [rbx+tensor.type],13
+    je .pick_width
+    mov edi,k_gsq_q6_2048
+    mov eax,k_gsq_q6_4096
+.pick_width:
+    cmp dword [rbx+tensor.k],4096
+    cmove edi,eax
+    OP_EX edi,rsi,128,128,4096
+    jmp .done
+.wide_kq:
+%endif
     mov edx,[kq_ldy]
     test edx,edx
     cmovz edx,eax
@@ -2426,12 +2672,30 @@ kq_mv_gguf:
     add rdx,[weights]
     test edx,15
     jnz .no
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    mov edi,k_mv_q4k_mmvq
+    cmp dword [rbx+tensor.type],12
+    je .go
+    mov edi,k_mv_q5k_mmvq
+    cmp dword [rbx+tensor.type],13
+    jne .no
+%else
     mov edi,k_mv_q4kg
     cmp dword [rbx+tensor.type],12
     je .go
     mov edi,k_mv_q5kg
     cmp dword [rbx+tensor.type],13
     jne .no
+%endif
+%else
+    mov edi,k_mv_q4kg
+    cmp dword [rbx+tensor.type],12
+    je .go
+    mov edi,k_mv_q5kg
+    cmp dword [rbx+tensor.type],13
+    jne .no
+%endif
 .go:
     cmp qword [batch],2
     jne .quant
@@ -2468,9 +2732,19 @@ kq_mv_gguf:
     mov [args+0x2c],eax             ; add_res
     mov dword [grid_y],1
     mov dword [grid_z],1
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    OP_EX edi,rsi,128,48,1024
+%else
     add esi,3
     shr esi,2
     OP_EX edi,rsi,128,96,1024
+%endif
+%else
+    add esi,3
+    shr esi,2
+    OP_EX edi,rsi,128,96,1024
+%endif
     mov eax,[batch]
     mov [grid_y],eax
     mov eax,1
@@ -2727,11 +3001,982 @@ ab_pack_gemm:
     ret
 %endif
 
+%ifdef GSQ_MMQ
+%include "host_gsq_stream.inc"
+extern k_gsq_qact, k_gsq_bf16
+extern k_gsq_pack
+extern k_moe_expert_gate_up_swiglu_iq2xxs_dp,k_moe_expert_down_accum_iq2xxs_dp
+extern k_moe_expert_gate_up_swiglu_iq2xs_dp,k_moe_expert_down_accum_iq2xs_dp
+extern k_moe_expert_gate_up_swiglu_iq3xxs_dp,k_moe_expert_down_accum_iq3xxs_dp
+extern k_moe_expert_gate_up_swiglu_iq3s_dp,k_moe_expert_down_accum_iq3s_dp
+extern k_moe_expert_gate_up_swiglu_iq2s_dp,k_moe_expert_down_accum_iq2s_dp
+extern k_gsq_bucket16,k_gsq_gu16,k_gsq_down16,k_gsq_down16_iq3xxs,k_gsq_down16_iq2s,k_gsq_sum8
+extern k_gsq_bucket128,k_gsq_gu_wide_iq3s,k_gsq_down_wide_iq3s
+%ifndef SASS_SM120
+extern k_gsq_moe_mmq_gu_iq3s,k_gsq_moe_mmq_down_iq3s
+extern k_gsq_moe_mmq_gu_iq3xxs,k_gsq_moe_mmq_down_iq3xxs
+extern k_gsq_moe_mmq_gu_iq2xxs,k_gsq_moe_mmq_gu_iq2xs
+extern k_gsq_moe_mmq_gu_iq2s,k_gsq_moe_mmq_down_iq2s
+%endif
+extern k_gsq_gu16_iq3xxs,k_gsq_gu16_iq2xxs,k_gsq_gu16_iq2xs,k_gsq_gu16_iq2s,k_gsq_gu16_iq1m,k_gsq_gu16_iq1m_hmma,k_gsq_srouter2048,k_gsq_srouter2048_cublas
+extern k_gsq_hc_joint,k_gsq_hc_join
+extern k_gemv_q8_mmvq,k_gemv_q8_mmvq_small,k_gemv_iq4xs_mmvq,k_mv_q4k_mmvq,k_mv_q5k_mmvq,k_mv_q6k_mmvq
+section .bss
+alignb 8
+gsq_hc_view: resq 1
+gsq_hc_ready: resq 1
+gsq_mmvq_nw2: resb 1
+gsq_force_mmq: resb 1
+section .rodata
+extern k_gsq_verify_iq2xxs_gu,k_gsq_verify_iq2xs_gu,k_gsq_verify_iq3xxs_gu,k_gsq_verify_iq3s_gu,k_gsq_verify_iq2s_gu
+extern k_gsq_verify_iq3xxs_down,k_gsq_verify_iq3s_down,k_gsq_verify_iq2s_down
+gsq_verify_gu: dd k_gsq_verify_iq2xxs_gu,k_gsq_verify_iq2xs_gu,k_gsq_verify_iq3xxs_gu,0,0,k_gsq_verify_iq3s_gu,k_gsq_verify_iq2s_gu
+gsq_verify_down: dd 0,0,k_gsq_verify_iq3xxs_down,0,0,k_gsq_verify_iq3s_down,k_gsq_verify_iq2s_down
+gsq_gu_table: dd k_gsq_gu16_iq2xxs,k_gsq_gu16_iq2xs,k_gsq_gu16_iq3xxs,0,0,k_gsq_gu16,k_gsq_gu16_iq2s
+gsq_down_table: dd 0,0,k_gsq_down16_iq3xxs,0,0,k_gsq_down16,k_gsq_down16_iq2s
+%ifndef SASS_SM120
+gsq_moe_mmq_gu_table: dd k_gsq_moe_mmq_gu_iq2xxs,k_gsq_moe_mmq_gu_iq2xs,k_gsq_moe_mmq_gu_iq3xxs,0,0,k_gsq_moe_mmq_gu_iq3s,k_gsq_moe_mmq_gu_iq2s
+gsq_moe_mmq_down_table: dd 0,0,k_gsq_moe_mmq_down_iq3xxs,0,0,k_gsq_moe_mmq_down_iq3s,k_gsq_moe_mmq_down_iq2s
+%endif
+gsq_dp_gu_table: dd k_moe_expert_gate_up_swiglu_iq2xxs_dp,k_moe_expert_gate_up_swiglu_iq2xs_dp,k_moe_expert_gate_up_swiglu_iq3xxs_dp,0,0,k_moe_expert_gate_up_swiglu_iq3s_dp,k_moe_expert_gate_up_swiglu_iq2s_dp
+gsq_dp_down_table: dd k_moe_expert_down_accum_iq2xxs_dp,k_moe_expert_down_accum_iq2xs_dp,k_moe_expert_down_accum_iq3xxs_dp,0,0,k_moe_expert_down_accum_iq3s_dp,k_moe_expert_down_accum_iq2s_dp
+section .text
+
+; Only the fixed top-8 shape has the row pitches used by GSQ_GROUP.
+; For each projection keep the existing indexed path as the fallback.
+gsq_can_group:
+    xor eax,eax
+%ifndef GSQ_INDEX_ONLY
+    cmp byte [gsq_iq],0
+    je .no
+    cmp qword [batch],2
+    jb .no
+    cmp qword [batch],512
+    ja .no
+    cmp qword [batch],16
+    jbe .group_shape
+    cmp byte [gsq_wide],0
+    je .no
+.group_shape:
+    cmp qword [experts],256
+    jne .no
+    cmp qword [topk],8
+    jne .no
+    cmp qword [dim],2048
+    jne .no
+    cmp qword [ffwidth],512
+    jne .no
+    inc eax
+.no:
+%endif
+    ret
+
+gsq_bucket:
+    ARG 0,[sids]
+    ARG 1,[s_sorted_tok]
+    ARG 2,[s_sorted_slot]
+    imul eax,[batch],8
+    mov [args+24],eax
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    cmp qword [batch],16
+    jbe .short
+    ; Slot list (<=512 KiB) lives in sconv (idle during MoE), leaving all 32 MiB of s_moe_out free.
+    mov rax,[sconv]
+    mov [args+16],rax
+    mov eax,512
+    mov r8d,2048
+    cmp qword [batch],128
+    cmova eax,r8d
+    mov [args+32],eax
+    OP_EX k_gsq_bucket128,256,32,32,1024
+    ret
+.short:
+    OP_EX k_gsq_bucket16,64,128,32,1024
+    ret
+
+gsq_slot_args:
+    ARG 3,[s_sorted_tok]
+    ARG 4,[s_sorted_slot]
+    mov dword [args+72],64
+    imul eax,[batch],8
+    cmp qword [batch],16
+    jbe .set
+    mov rax,[sconv]
+    mov [args+32],rax
+    mov eax,512
+    mov r8d,2048
+    cmp qword [batch],128
+    cmova eax,r8d
+    mov [args+72],eax
+    mov eax,256
+.set:
+    mov [grid_y],eax
+    ret
+
+; RDX = expert matrix; RSI = activation; ECX = elements/token.
+gsq_group_args:
+    mov r10d,k_gsq_pack
+    cmp byte [mtp_verify_snap],0
+    je .prompt
+    mov r11d,1                      ; MMVQ rounds the activation scale to FP16
+    call gsq_qact.with_mode
+    jmp .ready
+.prompt:
+    call gsq_qact.with_kernel
+.ready:
+    WEIGHT_VA 0,rdx
+    mov [args+8],rsi
+    call gsq_slot_args
+    ARG 5,[iq_va]
+    mov dword [grid_z],1
+    ret
+
+gsq_group_gu:
+    mov rdx,[r13+EG]
+%ifndef SASS_SM120
+    mov eax,[rdx+tensor.type]
+    mov rcx,[r13+EU]
+    cmp eax,[rcx+tensor.type]
+    jne .not_mmq_gu
+    sub eax,16
+    cmp eax,6
+    ja .not_mmq_gu
+    mov edi,[gsq_moe_mmq_gu_table+rax*4]
+    test edi,edi
+    jz .not_mmq_gu
+    cmp qword [batch],32
+    jb .not_mmq_gu
+    cmp qword [imma_q],0
+    je .not_mmq_gu
+    cmp qword [dim],2048
+    jne .not_mmq_gu
+    cmp qword [ffwidth],512
+    jne .not_mmq_gu
+    push rdi
+    mov qword [imma_input],0
+    mov qword [kq_ss_input],0
+    mov qword [decode_q_input],0
+    ARG 0,[sx_norm]
+    ARG64_AT 8,[imma_q]
+    ARG64_AT 16,[imma_sc]
+    mov esi,[batch]
+    shl esi,3
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gsq_dense,rsi,32,32,1024
+    WEIGHT_VA 0,[r13+EG]
+    ARG64_AT 8,[imma_q]
+    ARG 2,[sgate]
+    call gsq_slot_args
+    ARG 5,[iq_va]
+    WEIGHT_VA 48,[r13+EU]
+    ARG 7,[sup]
+    ARG64_AT 64,[imma_sc]
+    mov dword [grid_z],2
+    mov dword [k_block_x],256
+    mov dword [k_regs],128
+    mov dword [k_shmem],0x6700
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],12288
+    pop rdi
+    mov esi,8
+    call launch_ex
+    mov dword [k_smem_cfg],9
+    jmp .gu_done
+.not_mmq_gu:
+%endif
+    mov rsi,[sx_norm]
+    mov ecx,2048
+    call gsq_group_args
+    ARG 2,[sgate]
+    WEIGHT_VA 48,[r13+EU]
+    ARG 7,[sup]
+    mov dword [grid_z],2
+    mov eax,[rdx+tensor.type]
+    mov edi,[gsq_gu_table+rax*4-16*4]
+    cmp byte [mtp_verify_snap],0
+    je .prompt_gu
+    mov edi,[gsq_verify_gu+rax*4-16*4]
+    jmp .launch
+.prompt_gu:
+    cmp eax,21
+    jne .launch
+    cmp qword [batch],24
+    jbe .launch
+    mov edi,k_gsq_gu_wide_iq3s
+.launch:
+    OP_EX_PF edi,128,128,96,3072,8192
+.gu_done:
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    VECTOR k_swiglu,[sup],[sgate],[sup],4096,4096
+    ret
+
+gsq_group_iq1m:
+    ARG 0,[sx_norm]
+    ARG 1,[s_moe_out]
+    mov dword [args+16],1
+    mov esi,[batch]
+    shl esi,3
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gsq_pack,rsi,32,32,1024
+    WEIGHT_VA 0,[r13+EG]
+    ARG 1,[s_moe_out]
+    ARG 2,[sgate]
+    call gsq_slot_args
+    ARG 5,[iq_va]
+    WEIGHT_VA 48,[r13+EU]
+    ARG 7,[sup]
+    ARG 8,[sx_norm]
+    ; Arg 10: 1 iff B in [2..8] (mul_mat_vec_q_moe 1-warp FFMA); 0 for B=1 and B>=9 (mul_mat_vec_q SMEM FADD).
+    xor eax,eax
+    cmp byte [mtp_verify_snap],0
+    jne .iq1m_ffma_set
+    cmp qword [batch],2
+    jb .iq1m_ffma_set
+    cmp qword [batch],8
+    ja .iq1m_ffma_set
+    mov eax,1
+.iq1m_ffma_set:
+    mov [args+80],eax
+    mov dword [grid_z],2
+    OP_EX_PF k_gsq_gu16_iq1m,128,128,96,1024,12288
+    cmp qword [batch],8
+    jbe .iq1m_no_hmma
+    mov eax,[batch]
+    add eax,15
+    shr eax,4
+    add eax,eax
+    mov [grid_z],eax
+    OP_EX_PF k_gsq_gu16_iq1m_hmma,8,128,64,1024,8192
+.iq1m_no_hmma:
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    VECTOR k_swiglu,[sup],[sgate],[sup],4096,4096
+    ret
+
+gsq_group_down:
+%ifndef SASS_SM120
+    ; Full-batch IMMA MMQ down (B = 32..512): reuses existing sconv slot list (no re-bucket)
+    ; and writes all [B, 8, 2048] f32 directly into the 32 MiB s_moe_out (no 4x B=128 slicing!).
+    mov rdx,[r13+ED]
+    mov eax,[rdx+tensor.type]
+    sub eax,16
+    cmp eax,6
+    ja .legacy_down_check
+    mov edi,[gsq_moe_mmq_down_table+rax*4]
+    test edi,edi
+    jz .legacy_down_check
+    cmp qword [batch],32
+    jb .legacy_down_check
+    cmp qword [imma_q],0
+    je .legacy_down_check
+    cmp qword [dim],2048
+    jne .legacy_down_check
+    cmp qword [ffwidth],512
+    jne .legacy_down_check
+    push rdi
+    mov qword [imma_input],0
+    mov qword [kq_ss_input],0
+    mov qword [decode_q_input],0
+    ARG 0,[sup]
+    ARG64_AT 8,[imma_q]
+    ARG64_AT 16,[imma_sc]
+    mov esi,[batch]
+    shl esi,4
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gsq_dense,rsi,32,32,1024
+    WEIGHT_VA 0,[r13+ED]
+    ARG64_AT 8,[imma_q]
+    mov rax,[s_moe_out]
+    push rax
+    mov [args+16],rax
+    call gsq_slot_args
+    ARG 5,[iq_va]
+    ARG64_AT 64,[imma_sc]
+    mov dword [grid_z],1
+    mov dword [k_block_x],256
+    mov dword [k_regs],128
+    mov dword [k_shmem],0x6700
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],12288
+    pop rax                         ; s_moe_out
+    pop rdi                         ; kernel symbol
+    push rax                        ; keep s_moe_out for .down_sum
+    mov esi,32
+    call launch_ex
+    mov dword [k_smem_cfg],9
+    jmp .down_sum
+.legacy_down_check:
+%endif
+    cmp qword [batch],128
+    jbe .one
+    ; For B > 128 non-MMQ fallback, run exact token-independent down+sum8 in <=128-token slices.
+    push rbx
+    push r12
+    push r14
+    push r15
+    push qword [batch]
+    push qword [sids]
+    push qword [sup]
+    push qword [sprob]
+    push qword [sx]
+    mov r12,[batch]                 ; remaining tokens
+.slice:
+    mov r14,r12
+    cmp r14,128
+    jbe .cur_ok
+    mov r14,128
+    cmp r12,152
+    ja .cur_ok
+    mov r14,r12
+    shr r14,1                       ; keep both slices in [64, 76] (>24 wide IQ3_S)
+.cur_ok:
+    mov [batch],r14
+    call gsq_bucket
+    call .one
+    mov rax,r14
+    shl rax,5                       ; cur * 8 * 4 (sids, sprob)
+    add [sids],rax
+    add [sprob],rax
+    mov rax,r14
+    shl rax,14                      ; cur * 4096 * 4 (sup)
+    add [sup],rax
+    mov rax,r14
+    shl rax,13                      ; cur * 2048 * 4 (sx)
+    add [sx],rax
+    sub r12,r14
+    jnz .slice
+    pop qword [sx]
+    pop qword [sprob]
+    pop qword [sup]
+    pop qword [sids]
+    pop qword [batch]
+    mov eax,[batch]
+    mov [grid_y],eax
+    pop r15
+    pop r14
+    pop r12
+    pop rbx
+    ret
+.one:
+    mov rdx,[r13+ED]
+    mov rsi,[sup]
+    mov ecx,4096
+    call gsq_group_args
+    ; Keep the short layout for the standalone probes. In the wide path
+    ; reserve a full MiB for the 128 x 4096 packed activations.
+    mov rax,[s_moe_out]
+    add rax,131072
+    cmp qword [batch],16
+    jbe .dst
+    add rax,(1<<20)-131072
+.dst:
+    push rax
+    mov [args+16],rax
+    mov eax,[rdx+tensor.type]
+    mov edi,[gsq_down_table+rax*4-16*4]
+    cmp byte [mtp_verify_snap],0
+    je .prompt_down
+    mov edi,[gsq_verify_down+rax*4-16*4]
+    jmp .launch
+.prompt_down:
+    cmp eax,21
+    jne .launch
+    cmp qword [batch],24
+    jbe .launch
+    mov edi,k_gsq_down_wide_iq3s
+.launch:
+    OP_EX_PF edi,128,128,96,3072,8192
+.down_sum:
+    pop rax
+    mov [args],rax
+    ARG 1,[sprob]
+    ARG 2,[sx]
+    mov eax,[batch]
+    mov [grid_y],eax
+    OP_EX k_gsq_sum8,8,256,32,1024
+    ret
+
+gsq_expert_input:
+    mov eax,[rdx+tensor.type]
+    cmp eax,31
+    ja .mmvq_qact
+    mov r10d,(1<<16)|(1<<17)|(1<<18)|(1<<21)|(1<<22)
+    bt r10d,eax
+    jnc .mmvq_qact
+    mov r10d,k_gsq_pack
+    cmp byte [gsq_force_mmq],0
+    jne gsq_qact.with_kernel
+    ; Match llama.cpp SM86 MMVQ->MMQ threshold: FP16 d (mode=1) for B<=thr, FP32 d above.
+    mov r11d,8
+    cmp eax,21
+    je .thr_6
+    cmp eax,18
+    je .thr_7
+    cmp eax,22
+    jne .chk_thr
+.thr_7:
+    mov r11d,7
+    jmp .chk_thr
+.thr_6:
+    mov r11d,6
+.chk_thr:
+    cmp [batch],r11
+    ja gsq_qact.with_kernel
+    mov r11d,1
+    jmp gsq_qact.with_mode
+.mmvq_qact:
+    mov r10d,k_gsq_qact
+    mov r11d,1
+    jmp gsq_qact.with_mode
+; RSI = FP32 input, ECX = elements/token. Return an independent rounded
+; view in RSI, never mutate a shared norm or residual. The lazy MoE path
+; is mutually exclusive with grouped scatter, so its output is scratch.
+gsq_qact:
+    mov r10d,k_gsq_qact
+.with_kernel:
+    mov r11d,[batch]
+.with_mode:
+    cmp byte [gsq_iq],0
+    je .done
+    test ecx,255
+    jnz .done
+    mov eax,[dim]
+    imul eax,[topk]
+    cmp ecx,eax
+    ja .done
+    push rdi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    mov [args],rsi
+    ARG64_AT 0x08,[s_moe_out]
+    mov [args+0x10],r11d
+    mov esi,ecx
+    imul esi,[batch]
+    shr esi,8
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    cmp r10d,k_gsq_pack
+    jne .float
+    OP_EX r10d,rsi,32,32,1024
+    jmp .rounded
+.float:
+    OP_EX r10d,rsi,256,32,1024
+.rounded:
+    mov rsi,[s_moe_out]
+    mov qword [imma_input],0
+    mov qword [decode_q_input],0
+    mov eax,[batch]
+    mov [grid_y],eax
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rdi
+.done:
+    ret
+%endif
 ; Fast single-matrix GEMV dispatcher:
 ;   RDI = tensor ptr, RSI = x_va, RDX = y_va, ECX = flags (bit0=add_res, bit1=mul_sig),
 ;   R8  = scale_va (for bit1), R9D = prefer_4w (1 = use 4w when K>=1024 & Q8_0)
 ; Uses turbo 128-thread Zero-I2FP kernels for Q8_0, Q4_K, Q6_K, F32; fallback otherwise.
 emit_fast_gemv:
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .normal
+    cmp qword [batch],1
+    ja emit_body_projection
+.normal:
+%endif
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    ; For 9..15 columns CUDA selects the same two groups of eight as
+    ; B=16. Only round a row-independent projection, never the sequence,
+    ; the router histogram, the recurrence or the cache update. Activation
+    ; slots have CHUNK rows; no padded column contributes to a live one.
+    cmp byte [gsq_wide],0
+    je .dispatch_real
+    cmp qword [batch],2
+    jb .dispatch_real
+    cmp qword [batch],8
+    ja .not_b2_8
+    ; Verify against decode, not the prompt-batch MMF/MMQ thresholds.
+    cmp byte [mtp_verify_snap],0
+    je .prompt_batch
+    cmp qword [batch],4
+    ja .b2_8_per_tok
+    cmp byte [use_imma],0
+    je .b2_8_per_tok
+    cmp byte [gsq_iq],0
+    je .b2_8_per_tok
+    mov eax,[rdi+tensor.k]
+    test eax,255
+    jnz .b2_8_per_tok
+    cmp eax,MAX_WIDTH
+    ja .b2_8_per_tok
+    cmp dword [rdi+tensor.type],8
+    je .verify_q8_shape
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp dword [rdi+tensor.type],30
+    je .verify_bf16_shape
+    cmp dword [rdi+tensor.type],14
+    je .verify_batch
+    cmp dword [rdi+tensor.type],23
+    je .verify_batch
+    cmp byte [kq_gemm_off],0
+    jne .b2_8_per_tok
+    mov eax,[rdi+tensor.type]
+    sub eax,12
+    cmp eax,1
+    ja .b2_8_per_tok
+    mov rax,[rdi+tensor.offset]
+    add rax,[weights]
+    test eax,15
+    jnz .b2_8_per_tok
+    jmp .verify_batch
+.verify_q8_shape:
+    cmp qword [rdi+tensor.imma],0
+    je .b2_8_per_tok
+    test ecx,ecx
+    jnz .verify_shared
+    cmp eax,256
+    je .verify_batch
+    test eax,1023
+    jnz .b2_8_per_tok
+    jmp .verify_batch
+.verify_shared:
+    cmp ecx,3
+    jne .b2_8_per_tok
+    cmp eax,512
+    jne .b2_8_per_tok
+    ; Scaled shared down first rounds its FP32 input just as B=1 does.
+    mov ecx,512
+    mov r10d,k_gsq_qact
+    mov r11d,1
+    call gsq_qact.with_mode
+    jmp .verify_batch
+
+; symbol, threads, shared bytes, register limits for B=2,3,4.
+; Each limit includes the two registers reserved by the native SM86 QMD.
+%macro VERIFY_OP 6
+    extern %1 %+ _b2,%1 %+ _b3,%1 %+ _b4
+    mov edi,%1 %+ _b2
+    mov ecx,%4
+    mov eax,%1 %+ _b3
+    cmp qword [batch],3
+    cmove edi,eax
+    mov eax,%5
+    cmove ecx,eax
+    mov eax,%1 %+ _b4
+    cmova edi,eax
+    mov eax,%6
+    cmova ecx,eax
+    OP_EX edi,rsi,%2,ecx,%3
+    jmp .verify_done
+%endmacro
+.verify_bf16_shape:
+    cmp eax,2048
+    jne .b2_8_per_tok
+    cmp dword [rdi+tensor.row],4096
+    jne .b2_8_per_tok
+    push rbx
+    mov rbx,rdi
+    WEIGHT_VA 0,rbx
+    mov [args+8],rsi
+    mov [args+16],rdx
+    mov esi,[rbx+tensor.n]
+    mov [args+24],esi
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    VERIFY_OP k_gsq_verify_bf16,256,1024,56,64,72
+.verify_batch:
+    ; All B rows are contiguous. A hit skips the quantizer, so the launch
+    ; must explicitly reset both grid dimensions. Invalidate at producers,
+    ; not between consumers of the same norm (Q/K/V, shared GU).
+    push rbx
+    push rdx
+    push r8
+    mov rbx,rdi
+    mov rdi,rsi
+    mov ecx,[rbx+tensor.k]
+    imul ecx,[batch]
+    call emit_decode_quant
+    pop r8
+    pop rdx
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov esi,[rbx+tensor.n]
+    cmp dword [rbx+tensor.type],8
+    jne .verify_k
+    ARG64_AT 0,[rbx+tensor.imma]
+    mov [args+0x10],rdx
+    mov [args+0x18],esi
+    ARG32_AT 0x1c,[rbx+tensor.k]
+    ARG32_AT 0x20,[rbx+tensor.row]
+    mov [args+0x28],r8
+    ARG64_AT 0x70,[imma_q]
+    ARG64_AT 0x78,[imma_sc]
+    cmp dword [rbx+tensor.k],512
+    jbe .verify_short
+    VERIFY_OP k_gsq_verify_q8,128,2048,64,64,72
+.verify_short:
+    add esi,3
+    shr esi,2
+    cmp dword [rbx+tensor.k],256
+    jne .verify_sd
+    VERIFY_OP k_gsq_verify_hc,128,1024,48,56,64
+.verify_sd:
+    VERIFY_OP k_gsq_verify_sd,128,1024,56,64,72
+.verify_k:
+    cmp dword [rbx+tensor.type],23
+    jne .verify_k_block
+    WEIGHT_VA 0,rbx
+    ARG64_AT 8,[imma_q]
+    ARG64_AT 0x10,[imma_sc]
+    mov [args+0x18],rdx
+    ARG64_AT 0x20,[iq_va]
+    mov [args+0x28],esi
+    ARG32_AT 0x2c,[rbx+tensor.k]
+    ARG32_AT 0x30,[rbx+tensor.row]
+    mov dword [args+0x34],0
+    VERIFY_OP k_gsq_verify_xs,128,2048,96,96,96
+.verify_k_block:
+    mov [args],rdx
+    WEIGHT_VA 8,rbx
+    ARG64_AT 0x10,[imma_q]
+    ARG64_AT 0x18,[imma_sc]
+    mov [args+0x20],esi
+    mov eax,[rbx+tensor.k]
+    shr eax,8
+    mov [args+0x24],eax
+    ARG32_AT 0x28,[rbx+tensor.row]
+    mov dword [args+0x2c],0
+    cmp dword [rbx+tensor.type],14
+    jne .verify_k45
+    VERIFY_OP k_gsq_verify_q6,128,2048,72,80,80
+.verify_k45:
+    cmp dword [rbx+tensor.type],13
+    jne .verify_k4
+    VERIFY_OP k_gsq_verify_q5k,128,2048,88,88,96
+.verify_k4:
+    VERIFY_OP k_gsq_verify_q4k,128,2048,88,88,96
+.verify_done:
+    pop rbx
+    mov eax,[batch]
+    mov [grid_y],eax
+    ret
+.prompt_batch:
+    ; B = 2..8: match llama.cpp MMF (F32 M=256 from B=4; BF16 M>=512 from B=2,
+    ; M=32/64 alpha/beta from B=6), mmq_few (Q5K>=3, Q4K/Q6K>=4, Q8>=5, IQ4XS>=6),
+    ; and per-token MMVQ/MMVF for the rest.
+    cmp dword [rdi+tensor.type],0
+    jne .b2_8_not_f32
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp qword [batch],4
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jne .b2_8_per_tok
+    cmp dword [rdi+tensor.n],256
+    je .round_b16
+    cmp dword [rdi+tensor.n],1
+    jne .b2_8_per_tok
+    cmp dword [rdi+tensor.row],8192
+    jne .b2_8_per_tok
+    mov rax,[rdi+tensor.offset]
+    add rax,[weights]
+    mov [args+0x00],rax
+    mov [args+0x08],rsi
+    mov [args+0x10],rdx
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov eax,[batch]
+    OP_EX k_gsq_srouter2048_cublas,rax,256,32,1024
+    mov eax,[batch]
+    mov [grid_y],eax
+    ret
+.b2_8_not_f32:
+    cmp dword [rdi+tensor.type],30
+    jne .b2_8_not_bf16
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jne .b2_8_per_tok
+    cmp dword [rdi+tensor.row],4096
+    jne .b2_8_per_tok
+    cmp dword [rdi+tensor.n],512
+    jae .round_b16
+    cmp qword [batch],6
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.n],32
+    jae .round_b16
+    jmp .b2_8_per_tok
+.b2_8_not_bf16:
+    cmp byte [use_imma],0
+    je .b2_8_per_tok
+    cmp byte [kq_gemm_off],0
+    jne .b2_8_per_tok
+    test dword [rdi+tensor.k],255
+    jnz .b2_8_per_tok
+    mov eax,[rdi+tensor.type]
+    cmp eax,13                      ; Q5_K: mmq_few from B=3 (K>=2048)
+    jne .b2_8_not_q5k
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp qword [batch],3
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jae gsq_stream_q8
+    jmp .b2_8_per_tok
+.b2_8_not_q5k:
+    cmp eax,12                      ; Q4_K: mmq_few from B=4 (K>=2048)
+    jne .b2_8_not_q4k
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp qword [batch],4
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jae gsq_stream_q8
+    jmp .b2_8_per_tok
+.b2_8_not_q4k:
+    cmp eax,14                      ; Q6_K: mmq_few from B=4 (K>=2048)
+    jne .b2_8_not_q6k
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp qword [batch],4
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jae gsq_stream_q8
+    jmp .b2_8_per_tok
+.b2_8_not_q6k:
+    cmp eax,8                       ; Q8_0: mmq_few from B=5 (K>=2048, planar)
+    jne .b2_8_not_q8
+    cmp qword [rdi+tensor.imma],0
+    je .b2_8_per_tok
+    cmp qword [batch],5
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jb .b2_8_per_tok
+    cmp ecx,3
+    je gsq_stream_q8
+    test ecx,ecx
+    jz gsq_stream_q8
+    jmp .b2_8_per_tok
+.b2_8_not_q8:
+    cmp eax,23                      ; IQ4_XS: mmq_few from B=6 (K>=2048)
+    jne .b2_8_per_tok
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp qword [batch],6
+    jb .b2_8_per_tok
+    cmp dword [rdi+tensor.k],2048
+    jb .b2_8_per_tok
+    jmp .xs_check_shape
+.b2_8_per_tok:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rdi
+    mov r12,rsi
+    mov r13,rdx
+    mov r14d,ecx
+    mov r15,r8
+    push qword [batch]
+    cmp qword [batch],5
+    setae byte [gsq_mmvq_nw2]
+    xor ebp,ebp
+    mov qword [batch],1
+.b2_8_tok_lp:
+    mov rdi,rbx
+    mov rsi,r12
+    mov rdx,r13
+    mov ecx,r14d
+    mov r8,r15
+    xor r9d,r9d
+    call emit_fast_gemv
+    mov eax,[rbx+tensor.k]
+    lea r12,[r12+rax*4]
+    mov eax,[rbx+tensor.n]
+    lea r13,[r13+rax*4]
+    test r15,r15
+    jz .b2_8_no_sc
+    add r15,4
+.b2_8_no_sc:
+    inc rbp
+    cmp rbp,[rsp]
+    jb .b2_8_tok_lp
+    mov byte [gsq_mmvq_nw2],0
+    pop qword [batch]
+    mov qword [decode_q_input],0
+    mov qword [imma_input],0
+    mov eax,[batch]
+    mov [grid_y],eax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.not_b2_8:
+    cmp qword [batch],16
+    jae .dispatch_real
+.round_b16:
+    push qword [batch]
+    mov qword [batch],16
+    call .dispatch_real
+    pop qword [batch]
+    mov eax,[batch]
+    mov [grid_y],eax
+    ret
+.dispatch_real:
+%endif
+    ; The joint HC projection has already written this exact view.
+    cmp rdi,[gsq_hc_ready]
+    jne .not_ready
+    mov qword [gsq_hc_ready],0
+    ret
+.not_ready:
+    ; The expanded projection must fit the scatter workspace and the
+    ; complete tiles must not consume padding from the next activation.
+    cmp dword [rdi+tensor.type],23
+    jne .not_xs
+    cmp byte [gsq_iq],0
+    je .not_xs
+    cmp byte [use_imma],0
+    je .not_xs
+    test ecx,ecx
+    jnz .not_xs
+    cmp byte [gsq_wide],0
+    je .xs_check_tile
+    cmp qword [batch],16
+    jbe .xs_check_tile
+    cmp qword [batch],512
+    jbe .xs_check_shape
+.xs_check_tile:
+    test dword [batch],15
+    jnz .not_xs
+.xs_check_shape:
+    test dword [rdi+tensor.k],1023
+    jnz .not_xs
+    test dword [rdi+tensor.n],15
+    jnz .not_xs
+    mov eax,[rdi+tensor.k]
+    cmp eax,MAX_WIDTH
+    ja .not_xs
+    shr eax,3
+    imul eax,9
+    mov r10d,[rdi+tensor.n]
+    imul r10,rax
+    mov r11,[dim]
+    imul r11,[topk]
+    imul r11,CHUNK*4
+    cmp r10,r11
+    ja .not_xs
+    jmp gsq_xs_tile
+.not_xs:
+    cmp dword [rdi+tensor.type],23
+    jne .not_xs_q
+%ifndef SASS_SM120
+    cmp qword [batch],1
+    jne .round_x
+    cmp byte [gsq_iq],0
+    je .round_x
+    cmp ecx,1
+    ja .round_x
+    test dword [rdi+tensor.k],255
+    jz .unmodified
+%endif
+    jmp .round_x
+.not_xs_q:
+    cmp byte [gsq_wide],0
+    je .not_wide_k
+    test ecx,ecx
+    jnz .not_wide_k
+    cmp qword [batch],16
+    jbe .not_wide_k
+    cmp qword [batch],512
+    ja .not_wide_k
+    cmp byte [use_imma],0
+    je .not_wide_k
+    cmp byte [kq_gemm_off],0
+    jne .not_wide_k
+    mov eax,[rdi+tensor.type]
+    sub eax,12
+    cmp eax,2
+    ja .not_wide_k
+    cmp dword [rdi+tensor.k],2048
+    je gsq_stream_q8
+    cmp dword [rdi+tensor.k],4096
+    je gsq_stream_q8
+.not_wide_k:
+    cmp dword [rdi+tensor.type],8
+    jne .unmodified
+    cmp qword [rdi+tensor.imma],0
+    je .round_x
+    cmp qword [batch],16
+    jbe .q8_normal
+    cmp qword [batch],512
+    ja .q8_normal
+    cmp byte [gsq_wide],0
+    je .q8_normal
+    test dword [rdi+tensor.k],255
+    jnz .q8_normal
+    cmp byte [use_imma],0
+    je .q8_normal
+    cmp ecx,3
+    je gsq_stream_q8
+    test ecx,ecx
+    jz gsq_stream_q8
+.q8_normal:
+    ; Short Q8 shared down consumes the same planar Q8 input as GU.
+    cmp ecx,3
+    jne .not_shared512
+    cmp qword [batch],16
+    jne .round_x
+    cmp dword [rdi+tensor.k],512
+    jne .round_x
+    cmp dword [rdi+tensor.n],2048
+    jne .round_x
+    cmp byte [use_imma],0
+    jne .unmodified
+.not_shared512:
+%ifdef GSQ_MMQ
+    cmp qword [batch],1
+    jne .not_short_decode
+    cmp dword [rdi+tensor.k],512
+    jbe .unmodified
+.not_short_decode:
+%endif
+    test ecx,2
+    jnz .round_x
+    cmp qword [batch],16
+    jb .small
+    test dword [rdi+tensor.n],63
+    jz .unmodified
+    jmp .round_x
+.small:
+    test dword [rdi+tensor.k],1023
+    jz .unmodified
+.round_x:
+    push rcx
+    mov ecx,[rdi+tensor.k]
+    call gsq_qact
+    pop rcx
+.unmodified:
+%endif
     push rbx
     push r12
     push r13
@@ -2862,6 +4107,12 @@ emit_fast_gemv:
     je .try_q5k
     cmp eax,14
     je .try_q6k
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    cmp eax,23
+    je .try_iq4xs
+%endif
+%endif
     test r14d,r14d
     jnz .fallback                   ; F32/F16/Q5K with add_res -> fallback
     cmp eax,0
@@ -2870,7 +4121,70 @@ emit_fast_gemv:
     je .try_bf16
     jmp .fallback
 
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+.try_iq4xs:
+    cmp qword [batch],1
+    jne .fallback
+    cmp byte [gsq_iq],0
+    je .fallback
+    cmp r14d,1
+    ja .fallback
+    test ecx,255
+    jnz .fallback
+    mov rdi,r12
+    mov ecx,[rbx+tensor.k]
+    call emit_decode_quant
+    mov rax,[rbx+tensor.offset]
+    add rax,[weights]
+    mov [args+0x00],rax             ; w_va
+    ARG64_AT 0x08,[imma_q]
+    ARG64_AT 0x10,[imma_sc]
+    mov [args+0x18],r13             ; y_va
+    ARG64_AT 0x20,[iq_va]
+    ARG32_AT 0x28,[rbx+tensor.n]
+    ARG32_AT 0x2c,[rbx+tensor.k]
+    ARG32_AT 0x30,[rbx+tensor.row]
+    mov eax,r14d
+    cmp byte [gsq_mmvq_nw2],0
+    je .iq4xs_f_ok
+    or eax,4                        ; bit2: nwarps=2 (mmvq.cu ncols=5..8)
+.iq4xs_f_ok:
+    mov [args+0x34],eax             ; flags (bit0=add_res, bit2=nwarps2)
+    mov esi,[rbx+tensor.n]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gemv_iq4xs_mmvq,rsi,128,48,1024
+    jmp .done
+%endif
+%endif
+
 .try_q8:
+%ifdef Q4_BATCH_WIDE
+    ; Raw HC/gate slices must keep solo arithmetic even at B=16.
+    cmp byte [body_baking],0
+    jne .try_q8_gemv
+%endif
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .normal_q8
+    cmp r14d,3
+    jne .check_scaled
+    cmp qword [batch],16
+    jne .try_q8_gemv
+    cmp ecx,512
+    jne .try_q8_gemv
+    cmp dword [rbx+tensor.n],2048
+    jne .try_q8_gemv
+    cmp qword [rbx+tensor.imma],0
+    je .try_q8_gemv
+    cmp byte [use_imma],0
+    jne .imma_prep
+.check_scaled:
+    test r14d,2
+    jnz .try_q8_gemv
+.normal_q8:
+%endif
     ; Use 4-step 8B-aligned LDG.E.64 HMMA.16816.F32.F16 when batch >= 16, M % 64 == 0, K % 128 == 0, W_va % 8 == 0!
     cmp qword [batch],16
     jb .try_q8_gemv
@@ -2909,8 +4223,13 @@ emit_fast_gemv:
     add rdx,[weights]
     test edx,7
     jnz .try_q8_gemv
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    jne .check_imma
+%endif
     cmp qword [batch],64
     jb .hmma
+.check_imma:
     cmp byte [use_imma],0
     je .hmma
     cmp qword [rbx+tensor.imma],0
@@ -2938,6 +4257,25 @@ emit_fast_gemv:
     je .quantized
     mov [imma_input],r12
     mov qword [kq_ss_input],0
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .full_quant
+    test dword [batch],15
+    jnz .full_quant
+    cmp qword [batch],64
+    jae .full_quant
+    mov [args],r12
+    ARG64_AT 0x08,[imma_q]
+    ARG64_AT 0x10,[imma_sc]
+    mov esi,[batch]
+    imul esi,ecx
+    shr esi,8
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gsq_dense,rsi,32,32,1024
+    jmp .quantized
+.full_quant:
+%endif
     ; The shared quantizer and GEMMs read B at state + 16.
     ARG64_AT 0x00,[imma_q]
     ARG64_AT 0x08,[imma_sc]
@@ -2983,6 +4321,91 @@ emit_fast_gemv:
     mov dword [k_shmem],0x7800
     mov dword [k_smem_cfg],17
     mov dword [k_prefetch],8192
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .wide
+    cmp qword [batch],64
+    jae .wide
+    mov eax,[rbx+tensor.n]
+    cmp r14d,3
+    jne .not_shared
+    extern k_gsq_shared512,k_gsq_shared_add
+    ARG 0,[s_moe_out]
+    mov dword [grid_y],2
+    OP_EX k_gsq_shared512,128,32,104,1024
+    mov dword [grid_y],1
+    ARG 0,[s_moe_out]
+    mov [args+8],r13
+    mov [args+16],r15
+    OP_EX k_gsq_shared_add,256,128,32,1024
+    jmp .done
+.not_shared:
+    cmp eax,8192
+    jne .hc_down
+    cmp dword [rbx+tensor.k],256
+    jne .imma_sk4
+    cmp qword [batch],16
+    jne .imma_sk4
+    test r14d,r14d
+    jnz .imma_sk4
+    extern k_gsq_hc_up
+    mov dword [grid_y],1
+    OP_EX k_gsq_hc_up,512,32,104,1024
+    jmp .done
+.hc_down:
+    ; A 16x256 output has only sixteen CTAs for 82 SMs without
+    ; inter-CTA partitioning. Scratch is idle until the next projection.
+    cmp eax,256
+    jne .imma_sk4
+    cmp qword [batch],16
+    jne .imma_sk4
+    cmp dword [rbx+tensor.k],8192
+    jne .imma_sk4
+    test r14d,r14d
+    jnz .imma_sk4
+    extern k_gsq_hc_partial,k_gsq_hc_reduce
+    cmp r13,[s_hc_lo]
+    jne .hc_split
+    mov rdx,[gsq_hc_view]
+    test rdx,rdx
+    jz .hc_split
+    cmp dword [rdx+tensor.type],8
+    jne .hc_split
+    cmp dword [rdx+tensor.n],4
+    jne .hc_split
+    cmp dword [rdx+tensor.k],8192
+    jne .hc_split
+    mov rcx,[rbx+tensor.imma]
+    add rcx,256*8704
+    cmp rcx,[rdx+tensor.imma]
+    jne .hc_split
+    mov [gsq_hc_ready],rdx
+    ARG 0,[s_moe_out]
+    mov dword [grid_y],4
+    OP_EX k_gsq_hc_joint,17,32,104,1024
+    mov dword [grid_y],1
+    ARG 0,[s_moe_out]
+    mov [args+8],r13
+    ARG 2,[s_hc_inj]
+    OP_EX k_gsq_hc_join,33,128,48,1024
+    jmp .done
+.hc_split:
+    ARG 0,[s_moe_out]
+    mov dword [grid_y],1
+    mov dword [grid_z],16
+    mov dword [k_block_x],128
+    mov dword [k_regs],64
+    mov dword [k_shmem],0x2400
+    mov edi,k_gsq_hc_partial
+    mov esi,16
+    call launch_ex
+    mov dword [grid_z],1
+    ARG 0,[s_moe_out]
+    mov [args+8],r13
+    OP_EX k_gsq_hc_reduce,32,128,32,1024
+    jmp .done
+.wide:
+%endif
 %ifdef SASS_SM120
     ; M % 64 != 0 (M <= 512: ssm_alpha/beta) needs the 16x16 tile. Small batches
     ; (B <= 192, M <= 1024) keep the 16x16 in-CTA split-K tile. Larger GEMMs split K
@@ -3180,8 +4603,13 @@ emit_fast_gemv:
     mov edi,k_gemv_q8_planar
     cmp qword [batch],1
     jne .q8_layout
+%ifdef GSQ_MMQ
+    cmp ecx,512
+    jbe .q8_quant
+%endif
     test ecx,1023
     jnz .q8_layout
+.q8_quant:
     ; Preserve the matrix arguments while the quantizer uses the common cbuf.
     mov rsi,args
     sub rsp,48
@@ -3198,6 +4626,21 @@ emit_fast_gemv:
     add rsp,48
     ARG64_AT 0x70,[imma_q]
     ARG64_AT 0x78,[imma_sc]
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    cmp dword [rbx+tensor.k],512
+    ja .q8_mmvq_4w
+    mov esi,[rbx+tensor.n]
+    add esi,3
+    shr esi,2
+    OP_EX k_gemv_q8_mmvq_small,rsi,128,32,1024
+    jmp .done
+.q8_mmvq_4w:
+    mov esi,[rbx+tensor.n]
+    OP_EX k_gemv_q8_mmvq,rsi,128,32,1024
+    jmp .done
+%endif
+%endif
     mov edi,k_gemv_q8_dp4a
 %ifdef SASS_SM120
 %ifndef NO_D4_Q8_L1_P2
@@ -3552,6 +4995,29 @@ emit_fast_gemv:
     jnz .fallback
     mov rdi,r12
     call emit_decode_quant
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    mov [args+0x00],r13
+    WEIGHT_VA 0x08,rbx
+    ARG64_AT 0x10,[imma_q]
+    ARG64_AT 0x18,[imma_sc]
+    mov esi,[rbx+tensor.n]
+    mov [args+0x20],esi
+    mov eax,[rbx+tensor.k]
+    shr eax,8
+    mov [args+0x24],eax
+    ARG32_AT 0x28,[rbx+tensor.row]
+    mov eax,r14d
+    and eax,1
+    mov [args+0x2c],eax
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_mv_q6k_mmvq,rsi,128,48,1024
+    mov eax,[batch]
+    mov [grid_y],eax
+    jmp .done
+%endif
+%endif
     mov [args],r13
     WEIGHT_VA 0x08,rbx
     ARG64_AT 0x10,[imma_q]
@@ -3618,6 +5084,51 @@ emit_fast_gemv:
     jmp .done
 
 .try_f32:
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .normal_f32
+    cmp ecx,2048
+    jne .try_f32_gemv
+    cmp dword [rbx+tensor.row],8192
+    jne .try_f32_gemv
+    test r14d,r14d
+    jnz .try_f32_gemv
+    cmp dword [rbx+tensor.n],1
+    je .try_f32_mmvf
+    cmp dword [rbx+tensor.n],256
+    jne .try_f32_srouter_skip
+    cmp qword [batch],8
+    ja .try_f32_srouter_skip
+.try_f32_mmvf:
+    mov rax,[rbx+tensor.offset]
+    add rax,[weights]
+    mov [args+0x00],rax
+    mov [args+0x08],r12
+    mov [args+0x10],r13
+    mov esi,[rbx+tensor.n]
+    mov [args+0x18],esi
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    OP_EX k_gsq_srouter2048,rsi,256,32,1024
+    jmp .done
+.try_f32_srouter_skip:
+    cmp dword [rbx+tensor.n],256
+    jne .try_f32_gemv
+    cmp byte [gsq_wide],0
+    je .short_tf32
+    cmp qword [batch],512
+    ja .try_f32_gemv
+    cmp qword [batch],16
+    ja .stream_float
+.short_tf32:
+    cmp qword [batch],16
+    jne .try_f32_gemv
+    extern k_gsq_tf32_tile
+    mov edi,k_gsq_tf32_tile
+    jmp .gsq_mmf
+.normal_f32:
+%endif
     ; Use Tensor Core HMMA.16816.F32.F16 when batch >= 16, M % 64 == 0, K % 32 == 0!
     cmp qword [batch],16
     jb .try_f32_gemv
@@ -3726,6 +5237,114 @@ emit_fast_gemv:
     jmp .done
 
 .try_bf16:
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .bf16_orig
+    ; Single-column CUDA MMVF consumes float2 activations. Only the
+    ; batched BF16 GEMM first rounds its RHS to BF16.
+    cmp qword [batch],1
+    jne .bf16_batch
+    test r14d,r14d
+    jnz .fallback
+    mov eax,[rbx+tensor.k]
+    lea edx,[eax+eax]
+    cmp edx,[rbx+tensor.row]
+    jne .fallback
+    cmp eax,2048
+    jne .bf16_mmvf_gen
+    extern k_mv_bf16_mmvf
+    WEIGHT_VA 0x00,rbx
+    mov [args+0x08],r12
+    mov [args+0x10],r13
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov esi,[rbx+tensor.n]
+    OP_EX k_mv_bf16_mmvf,rsi,256,40,1024
+    jmp .done
+.bf16_mmvf_gen:
+    cmp eax,128
+    jb .fallback
+    cmp eax,512
+    ja .bf16_mmvf_wide
+    test eax,63
+    jnz .fallback
+    mov ecx,1                       ; niter = 1
+    mov r8d,eax
+    shr r8d,6                       ; nwarps = K / 64 (2..8)
+    jmp .bf16_mmvf_go
+.bf16_mmvf_wide:
+    test eax,511
+    jnz .fallback
+    mov ecx,eax
+    shr ecx,9                       ; niter = K / 512
+    mov r8d,8                       ; nwarps = 8
+.bf16_mmvf_go:
+    extern k_mv_bf16_mmvf_k
+    WEIGHT_VA 0x00,rbx
+    mov [args+0x08],r12
+    mov [args+0x10],r13
+    mov [args+0x18],edx             ; row_bytes = K * 2
+    mov [args+0x1c],ecx             ; niter
+    mov [args+0x20],r8d             ; nwarps
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov esi,[rbx+tensor.n]
+    shl r8d,5                       ; block_x = nwarps * 32
+    mov [k_block_x],r8d
+    mov dword [k_regs],40
+    mov dword [k_shmem],1024
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],4096
+    mov edi,k_mv_bf16_mmvf_k
+    call launch_ex
+    jmp .done
+.bf16_batch:
+    mov rsi,r12
+    mov r10d,k_gsq_bf16
+    call gsq_qact.with_kernel
+    mov r12,rsi
+    cmp byte [gsq_wide],0
+    je .small_bf16
+    cmp qword [batch],16
+    jbe .small_bf16
+    cmp qword [batch],512
+    ja .fallback
+    cmp dword [rbx+tensor.k],2048
+    jne .fallback
+    test dword [rbx+tensor.n],15
+    jnz .fallback
+.stream_float:
+    call gsq_stream_float
+    jmp .done
+.small_bf16:
+    cmp qword [batch],16
+    jne .fallback
+    cmp dword [rbx+tensor.k],2048
+    jne .fallback
+    cmp dword [rbx+tensor.row],4096
+    jne .fallback
+    test dword [rbx+tensor.n],15
+    jnz .fallback
+    extern k_gsq_bf16_tile
+    mov edi,k_gsq_bf16_tile
+.gsq_mmf:
+    WEIGHT_VA 0,rbx
+    mov [args+8],r12
+    mov [args+16],r13
+    ARG32_AT 24,[rbx+tensor.n]
+    mov esi,[rbx+tensor.n]
+    shr esi,4
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov dword [k_block_x],256
+    mov dword [k_regs],96
+    mov dword [k_shmem],8192
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],4096
+    call launch_ex
+    jmp .done
+.bf16_orig:
+%endif
     cmp qword [batch],2
     jb .fallback
     cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
@@ -3802,6 +5421,97 @@ emit_fast_gemv:
     pop rbx
     ret
 
+%ifdef GSQ_MMQ
+extern k_gsq_xs_planar,k_gemm_iq4xs_16x16
+gsq_xs_tile:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx,rdi
+    mov r12,rsi
+    mov r13,rdx
+    mov r14d,eax
+    mov rax,[rbx+tensor.offset]
+    add rax,[weights]
+    mov [args],rax
+    ARG64_AT 8,[s_moe_out]
+    ARG64_AT 16,[iq_va]
+    ARG32_AT 24,[rbx+tensor.row]
+    mov [args+32],r14d
+    ARG32_AT 40,[rbx+tensor.k]
+    mov esi,eax
+    shr esi,10
+    mov eax,[rbx+tensor.n]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    OP_EX k_gsq_xs_planar,rsi,128,48,1024
+    cmp byte [gsq_wide],0
+    je .xs_short
+    cmp qword [batch],16
+    je .xs_short
+    cmp qword [batch],512
+    ja .xs_short
+    mov rdi,rbx
+    mov rsi,r12
+    mov rdx,r13
+    xor ecx,ecx
+    mov r9d,r14d
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    jmp gsq_stream_xs
+.xs_short:
+    mov qword [imma_input],0
+    mov qword [kq_ss_input],0
+    mov [args],r12
+    ARG64_AT 8,[imma_q]
+    ARG64_AT 16,[imma_sc]
+    mov esi,[batch]
+    imul esi,[rbx+tensor.k]
+    shr esi,8
+    mov dword [grid_y],1
+    OP_EX k_gsq_dense,rsi,32,32,1024
+    mov [args],r13
+    ARG64_AT 8,[s_moe_out]
+    ARG64_AT 16,[imma_q]
+    ARG64_AT 24,[imma_sc]
+    mov rax,[state_va]
+    sub rax,8
+    mov [args+32],rax
+    ARG32_AT 40,[rbx+tensor.n]
+    ARG32_AT 44,[rbx+tensor.k]
+    mov [args+48],r14d
+    mov dword [args+52],0
+    ; Two row tiles per CTA in the large reference projection: distribute
+    ; K in units of 256, otherwise use pairs of units where possible.
+    mov eax,8
+    cmp dword [rbx+tensor.n],4096
+    jae .stage
+    test dword [rbx+tensor.k],2047
+    jnz .stage
+    mov eax,16
+.stage:
+    mov [args+56],eax
+    mov esi,[rbx+tensor.n]
+    shr esi,4
+    mov eax,[batch]
+    shr eax,4
+    mov [grid_y],eax
+    mov dword [k_block_x],128
+    mov dword [k_regs],80
+    mov dword [k_shmem],0x2400
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],4096
+    mov edi,k_gemm_iq4xs_16x16
+    call launch_ex
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
 ; Compute RoPE cos/sin table in cached host RAM, then burst-stream to WC VRAM [rope_va].
 precompute_rope_cache:
     push rbx
@@ -4091,6 +5801,9 @@ d7_gu_rank_ok:
 %endif
 %endif
 
+%ifdef Q4_BATCH_WIDE
+%include "host_batch_body.inc"
+%endif
 ; ============================================================================
 ; Emit the complete trunk forward pass QMDs for current [batch] and
 ; RDI = ids_va (state_va for persistent decode, token_ids_va for dynamic).
@@ -4104,10 +5817,23 @@ emit_forward_layers:
 %ifdef SASS_SM120
     mov byte [d2_shared_gu_done],0
 %endif
+%ifdef QWEN4_GSQ
+    mov rax,[gsq_emb_wc]
+    test rax,rax
+    jnz .broadcast
+%endif
     call emit_embed
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .one_embed
+    call body_embed_peer
+.one_embed:
+%endif
     cmp byte [is_qwen4],0
     je .emb_q35
-    ARG64_AT 0x00,[sx]
+    mov rax,[sx]
+.broadcast:
+    mov [args],rax
     ARG64_AT 0x08,[sR]
     ARG32_AT 0x10,[dim]
     mov eax,[batch]
@@ -4146,11 +5872,22 @@ emit_one_layer:
     push r13
     push r14
     push r15
+%ifdef GSQ_MMQ
+    push qword [batch]
+    push qword [sR]
+%endif
     cmp byte [is_qwen4],0
     je .q35_attn_norm
     cmp r12,1
     jne .q4_no_ple
+%ifdef Q4_BATCH_WIDE
+    BODY_SPLIT ple
+.ple_slot:
+%endif
     call emit_ple_block
+%ifdef Q4_BATCH_WIDE
+    BODY_JOIN ple,.ple_slot
+%endif
 .q4_no_ple:
     mov rdi,[sR]
     mov rsi,[r13+HC_AN]
@@ -4263,6 +6000,10 @@ emit_one_layer:
     jmp .dn_conv
 
 .dn_sep_proj:
+%ifdef Q4_BATCH_WIDE
+    call wide_gdn_input
+    jc .dn_after_z
+%endif
 %ifdef SASS_SM120
 %ifndef NO_P21_IMMA_MULTI
     ; P21: attn_qkv | attn_gate (| the stacked alpha | beta into sab) as one launch.
@@ -4354,9 +6095,16 @@ emit_one_layer:
     call ab_multi_mv                ; one token: alpha | beta in one multi-projection GEMV
     test eax,eax
     jnz .dn_conv
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    jne .dn_ab_raw
+%endif
     call ab_pack_gemm               ; a prompt: alpha | beta as one pack GEMM
     test eax,eax
     jnz .dn_conv
+%ifdef Q4_BATCH_WIDE
+.dn_ab_raw:
+%endif
 %endif
     mov rdi,[r13+ALPHA]
     mov rsi,[sx_norm]
@@ -4374,8 +6122,19 @@ emit_one_layer:
     call emit_fast_gemv
 
 .dn_conv:
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .dn_private
+    mov qword [batch],1               ; one temporal step per independent state
+    jmp .dn_conv_normal
+.dn_private:
+%endif
     cmp byte [mtp_verify_snap],0
     je .dn_conv_normal
+%ifdef GSQ_MMQ
+    cmp byte [gsq_mtp],0
+    jne .dn_gates                  ; precompute gates with R16's rounding
+%endif
     call qwen4_emit_gdn_snap
     jmp .dn_after_delta
 .dn_conv_normal:
@@ -4450,16 +6209,31 @@ emit_one_layer:
     mov dword [grid_z],1
     mov rsi,[convwidth]
     shr rsi,7
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .dn_serial_conv
+    xor edi,edi
+    call wide_gdn_table
+    mov [args+0x10],rax
+    OP_EX k_conv4_l2_wide,rsi,128,48,1024
+    jmp .dn_delta_fast
+.dn_serial_conv:
+%endif
     OP_EX k_conv4_l2_fused,rsi,128,48,1024
 %ifdef SASS_SM120
 .dn_conv_done:
 %endif
 
     ; Turbo DeltaNet recurrence:
-    ; For prefill (batch >= 16, valuewidth % 16 == 0, hvalue pow2):
-    ;   precompute the gates once and update eight state columns per warp.
+    ; For prefill (batch >= 16, valuewidth % 16 == 0, hvalue pow2) and GSQ decode:
+    ;   precompute the gates once and update state columns with exact llama.cpp FMA/dot order.
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    jne .dn_gsq_ok
+%endif
     cmp qword [batch],16
     jb .dn_delta_fast
+.dn_gsq_ok:
     test dword [valuewidth],31
     jnz .dn_delta_fast
     mov rax,[hvalue]
@@ -4467,7 +6241,6 @@ emit_one_layer:
     test rax,rcx
     jnz .dn_delta_fast
 
-%ifdef SASS_SM120
 %ifndef NO_DELTA_WY
 %ifdef WY_MASK_TAIL
     %define DWY_RESUME_C2 1
@@ -4495,11 +6268,17 @@ emit_one_layer:
     dec rcx
     mov [args+0x24],ecx             ; hv_mask = hvalue - 1
     ARG64_AT 0x28,[delta_ws]        ; log2 g (clobbers rax!)
+%ifdef SASS_SM120
 %ifndef NO_P20_AB_FUSE
     xor eax,eax
     cmp byte [p20_ab_fused],0
     cmovne rax,[sab]
     mov [args+0x30],rax             ; alpha | beta rows (0: sa and sb)
+%endif
+%else
+    mov rax,[ab_src]
+    mov [args+0x30],rax             ; alpha | beta rows of one GEMM, or 0
+    mov qword [ab_src],0
 %endif
     mov dword [grid_y],1
     mov dword [grid_z],1
@@ -4537,7 +6316,11 @@ emit_one_layer:
     mov [grid_y],eax
     mov dword [grid_z],1
     mov dword [k_block_x],128
+%ifdef SASS_SM120
     mov dword [k_regs],96
+%else
+    mov dword [k_regs],104          ; max R95 + SM89 hw reserve
+%endif
     mov dword [k_shmem],0xab00
     mov dword [k_smem_cfg],26       ; 100 KB carveout: two 43.75 KB CTAs per SM
     mov dword [k_prefetch],4096
@@ -4561,7 +6344,11 @@ emit_one_layer:
     mov dword [grid_y],8            ; 16 value columns per CTA
     mov dword [grid_z],1
     mov dword [k_block_x],128
+%ifdef SASS_SM120
     mov dword [k_regs],120
+%else
+    mov dword [k_regs],128          ; max R119 + SM89 hw reserve
+%endif
     mov dword [k_shmem],0x8000
     mov dword [k_smem_cfg],26       ; 32 KB + the 1 KB reserve: three CTAs per SM
     mov dword [k_prefetch],4096
@@ -4579,7 +6366,7 @@ emit_one_layer:
     jmp .dn_after_delta
 .dn_c2:
 %endif
-%endif
+.dn_gates:
     ARG64_AT 0x00,[sa]
     ARG64_AT 0x08,[sb]
     WEIGHT_VA 0x10,[r13+ACOEF]
@@ -4593,11 +6380,31 @@ emit_one_layer:
     mov rcx,[ab_src]
     mov [args+0x28],rcx             ; alpha | beta rows of one GEMM, or 0
     mov qword [ab_src],0
+%ifdef GSQ_MMQ
+    mov dword [args+0x30],0
+    cmp byte [gsq_wide],0
+    je .gates_ready
+    cmp qword [batch],64
+    jb .gates_ready
+    cmp qword [batch],512
+    ja .gates_ready
+    mov dword [args+0x30],1          ; WY takes log decay, not exp(log decay)
+.gates_ready:
+    mov ecx,[args+0x30]
+    mov [args+0x58],ecx
+%endif
     mov dword [grid_y],1
     mov dword [grid_z],1
     lea rsi,[rax+127]
     shr rsi,7
     OP_EX k_delta_gates_precompute,rsi,128,32,1024
+%ifdef GSQ_MMQ
+    cmp byte [mtp_verify_snap],0
+    je .dn_plain_gates
+    call qwen4_emit_gdn_snap
+    jmp .dn_after_delta
+.dn_plain_gates:
+%endif
 %ifdef DWY_RESUME_C2
     xor r10d,r10d
 .dn_c2_args:
@@ -4640,6 +6447,21 @@ emit_one_layer:
     shr rsi,3
     OP_EX k_delta128_prefill_c2,rsi,128,116,1024
 %else
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .default_delta
+    cmp dword [args+0x58],0
+    je .gsq_serial
+    call gsq_wy
+    jmp .dn_after_delta
+.gsq_serial:
+    extern k_gsq_delta8
+    mov rsi,[valuewidth]
+    shr rsi,4
+    OP_EX k_gsq_delta8,rsi,128,88,1024
+    jmp .dn_after_delta
+.default_delta:
+%endif
     mov rsi,[valuewidth]
     shr rsi,5
     OP_EX k_delta128_prefill,rsi,128,128,1024
@@ -4717,6 +6539,18 @@ emit_one_layer:
     jmp .dn_after_delta
 .dn_delta_loop:
 %endif
+%endif
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .dn_serial_delta
+    mov edi,8
+    call wide_gdn_table
+    mov [args+0x38],rax
+    OP_EX k_delta128_wide,rsi,128,48,1024
+    mov eax,[wide_live]
+    mov [batch],rax                   ; sigmoid gate already accepts dense rows
+    jmp .dn_after_delta
+.dn_serial_delta:
 %endif
     OP_EX k_delta128_fast,rsi,128,48,1024
 
@@ -4896,6 +6730,10 @@ emit_one_layer:
     jmp .fa_qk_rope
 
 .fa_sep_proj:
+%ifdef Q4_BATCH_WIDE
+    call wide_attn_input
+    jc .fa_qk_rope
+%endif
 %ifdef SASS_SM120
 %ifndef NO_P21_IMMA_MULTI
     ; P21: q | k | v as one launch.
@@ -4989,12 +6827,30 @@ emit_one_layer:
     cvtsi2ss xmm1,qword [hdim]
     divss xmm0,xmm1
     movss [args+0x64],xmm0
+    ; Both QK kernels read the step and batch, regardless of weight format.
+    ARG32_AT 0x68,[rope_freq+4]
+    ARG32_AT 0x6c,[batch]
+    ; c0[0x1cc] selects only the RMS reduction (8 warps vs 2).
+    ; Keep the full Y grid, but normalize each row as in B=1 decode.
+    cmp byte [mtp_verify_snap],0
+    je .qk_order_ok
+    mov dword [args+0x6c],1
+.qk_order_ok:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
     mov rsi,[nkv]
     add rsi,rsi
     add rsi,[nhead]
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .fa_serial_qk
+    mov dword [args+0x6c],1          ; independent decode rows use the B=1 RMS order
+    call wide_attn_plan
+    OP_EX k_qk_rope_wide,rsi,128,50,1024
+    jmp .fa_native
+.fa_serial_qk:
+%endif
     mov edi,k_qk_norm_rope_kv
     mov eax,k_qk_norm_rope_kv_half
     cmp byte [kv_half],1
@@ -5002,12 +6858,47 @@ emit_one_layer:
     mov eax,k_qk_norm_rope_kv_q8
     cmp byte [kv_half],2
     cmove edi,eax
-    OP_EX edi,rsi,128,40,1024
+    OP_EX edi,rsi,128,48,1024
 %ifdef SASS_SM120
 .fa_qk_done:
 %endif
+%ifndef SASS_SM120
+    ; QSA Sparse Lightning Indexer (SM86): always update raw/pooled K caches;
+    ; run sparse top-512 selection only when pos0 + B >= 2052 (n_pool_real > 512).
+    mov byte [q4_step_sparse],0
+    cmp byte [q4_has_indexer],0
+    je .fa_no_idx
+    cmp qword [r13+IDX_KK],0
+    je .fa_no_idx
+    call qwen4_emit_idx_k
+    mov eax,[position]
+    add eax,[batch]
+    cmp eax,2052
+    jb .fa_no_idx
+    ; Sparse QSA attention kernels require FP16 KV, hdim == 256, and (for B <= 8) gqa == 8.
+    ; Fail loudly instead of silently diverting to dense attention.
+    cmp byte [kv_half],0
+    je .fa_sparse_unsupported
+    cmp qword [hdim],256
+    jne .fa_sparse_unsupported
+    cmp qword [batch],8
+    ja .fa_sparse_geom_ok
+    cmp qword [gqa_shift],3
+    jne .fa_sparse_unsupported
+.fa_sparse_geom_ok:
+    mov byte [q4_step_sparse],1
+    call qwen4_emit_idx_sel
+    jmp .fa_no_idx
+.fa_sparse_unsupported:
+    lea rdi,[q4_idx_sparse_err]
+    jmp fatal
+.fa_no_idx:
+%endif
 
     ; 4-Warp FlashDecoding (decode) OR 4-Query Shared-KV Prefill (batch >= 16, hdim == 256)
+%ifdef Q4_BATCH_WIDE
+.fa_native:
+%endif
     ARG64_AT 0x00,[sq]
     ARG64_AT 0x08,[r14]             ; k_cache
     ARG64_AT 0x10,[r14+8]           ; v_cache
@@ -5022,8 +6913,140 @@ emit_one_layer:
     movss xmm1,[one]
     divss xmm1,xmm0
     movss [args+0x3c],xmm1
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .fa_serial_attention
+    call wide_attn_emit
+    jmp .fa_wo
+.fa_serial_attention:
+%endif
     cmp qword [hdim],256
     jne .fa_attn_dec
+%ifndef SASS_SM120
+    cmp byte [kv_half],0
+    je .fa_prefill_legacy
+    cmp qword [batch],9
+    jb .fa_attn_dec
+    cmp byte [q4_step_sparse],0
+    jne .fa_qsa_sparse
+    mov eax,[position]
+    add eax,[batch]
+    cmp eax,4096
+    ja .fa_prefill_legacy
+    ARG32_AT 0x40,[batch]
+    ARG32_AT 0x44,[qwidth]
+    ARG32_AT 0x48,[kvwidth]
+    ARG32_AT 0x4c,[position]
+%ifdef GSQ_MMQ
+    call gsq_fa_plan
+%else
+    xor eax,eax
+%endif
+    mov [args+0x50],rax
+%ifndef SASS_SM120
+    test rax,rax
+    jnz .fa_qsa_1w
+    cmp dword [gqa_shift],3
+    jne .fa_qsa_1w
+    ; Keep 1-warp dense QSA for small B <= 80 with short KV (n_kv <= 128)
+    cmp dword [batch],80
+    ja .fa_qsa_gqa8_go
+    mov edx,[position]
+    add edx,[batch]
+    cmp edx,128
+    jbe .fa_qsa_1w
+.fa_qsa_gqa8_go:
+    mov eax,[batch]
+    add eax,7
+    shr eax,3
+    mov [grid_y],eax                ; ceil(B / 8)
+    mov dword [grid_z],1
+    mov dword [k_block_x],128
+    mov dword [k_regs],232
+    mov dword [k_shmem],8704
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],12288
+    mov rsi,[nkv]
+    mov edi,k_flash256_qsa_gqa8
+    call launch_ex
+    mov dword [k_smem_cfg],9
+    jmp .fa_wo
+.fa_qsa_1w:
+%endif
+    mov edx,2048
+    mov ecx,4608
+    test rax,rax
+    cmovnz edx,ecx
+    mov [k_shmem],edx
+    mov eax,[batch]
+    add eax,7
+    shr eax,3
+    mov [grid_y],eax                ; ceil(B / 8)
+    mov dword [grid_z],4
+    mov dword [k_block_x],32
+    mov dword [k_regs],224
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],12288
+    mov rsi,[nhead]
+    mov edi,k_flash256_qsa
+    call launch_ex
+    jmp .fa_wo
+.fa_qsa_sparse:
+    ARG32_AT 0x40,[batch]
+    ARG32_AT 0x44,[qwidth]
+    ARG32_AT 0x48,[kvwidth]
+    ARG32_AT 0x4c,[position]
+    ARG64_AT 0x58,[s_idx_grp_pools]
+    ARG64_AT 0x60,[s_idx_grp_rmask]
+    ARG64_AT 0x68,[s_idx_grp_n]
+%ifdef GSQ_MMQ
+    call gsq_fa_plan_sparse
+%else
+    xor eax,eax
+%endif
+    mov [args+0x50],rax
+%ifndef SASS_SM120
+    test rax,rax
+    jnz .fa_qsa_sparse_1w
+    cmp dword [gqa_shift],3
+    jne .fa_qsa_sparse_1w
+    mov eax,[batch]
+    add eax,7
+    shr eax,3
+    mov [grid_y],eax                ; ceil(B / 8)
+    mov dword [grid_z],1
+    mov dword [k_block_x],128
+    mov dword [k_regs],232
+    mov dword [k_shmem],8704
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],12288
+    mov rsi,[nkv]
+    mov edi,k_flash256_qsa_sparse_gqa8
+    call launch_ex
+    mov dword [k_smem_cfg],9
+    jmp .fa_wo
+.fa_qsa_sparse_1w:
+%endif
+    mov edx,2048
+    mov ecx,4608
+    test rax,rax
+    cmovnz edx,ecx
+    mov [k_shmem],edx
+    mov eax,[batch]
+    add eax,7
+    shr eax,3
+    mov [grid_y],eax                ; ceil(B / 8)
+    mov dword [grid_z],4
+    mov dword [k_block_x],32
+    mov dword [k_regs],232
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],12288
+    mov rsi,[nhead]
+    mov edi,k_flash256_qsa_sparse
+    call launch_ex
+    jmp .fa_wo
+.fa_prefill_legacy:
+%endif
     cmp qword [batch],16
     jb .fa_attn_dec
     ARG32_AT 0x40,[batch]
@@ -5082,9 +7105,65 @@ emit_one_layer:
     jmp .fa_wo
 
 .fa_attn_dec:
+%ifndef SASS_SM120
+%ifndef Q4_BLOCKS
+%ifndef GSQ_MMQ
+    cmp byte [q4_step_sparse],0
+    je .fa_not_gqa8
+%endif
+    cmp qword [batch],8
+    ja .fa_not_gqa8
+    cmp qword [hdim],256
+    jne .fa_not_gqa8
+    cmp byte [kv_half],0
+    je .fa_not_gqa8
+    cmp qword [gqa_shift],3
+    jne .fa_not_gqa8
+    mov qword [args+0x40],0
+%ifdef GSQ_MMQ
+    cmp qword [batch],1
+    jbe .fa_dec_plan_done
+    cmp byte [q4_has_indexer],0
+    je .fa_dec_plan_done
+    ; R16 B=1 order: the fast plan derives each row's causal extent,
+    ; selected pools and tail at runtime. Never capture a prefill plan VA.
+    cmp byte [mtp_verify_snap],0
+    jne .fa_dec_plan_done
+    call gsq_fa_dec_plan
+    mov [args+0x40],rax
+.fa_dec_plan_done:
+%endif
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],4
+    mov dword [k_block_x],128
+    mov dword [k_regs],224
+    mov dword [k_shmem],8192
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],12288
+    mov edi,k_flash256_dec_gqa8
+    cmp byte [q4_step_sparse],0
+    je .fa_dec_go
+    ARG64_AT 0x48,[s_idx_topk]
+    mov edi,k_flash256_dec_gqa8_sparse
+.fa_dec_go:
+    mov rsi,[nkv]
+    call launch_ex
+    jmp .fa_wo
+.fa_not_gqa8:
+%endif
+%endif
     cmp qword [batch],4
     ja .fa_vector
 %ifndef SASS_SM120
+%ifdef Q4_BATCH_WIDE
+    cmp byte [body_baking],0
+    je .fa_position
+    mov eax,[slot_current]
+    cmp byte [body_stripes+rax],1
+    jmp .fa_check_stripes
+.fa_position:
+%endif
     ; Qwen4 verify and decode must switch reductions on the same token.
     cmp byte [is_qwen4],0
     je .fa_stripe_threshold
@@ -5261,6 +7340,43 @@ emit_one_layer:
 .ffn:
     cmp byte [is_qwen4],0
     je .q35_ffn_norm
+%ifdef GSQ_MMQ
+    ; Match crop_before_nextn: attention has already updated KV/state
+    ; for every row. A trunk-only forward consumes just the final HC row
+    ; after this point, and its last FFN is therefore an MMVQ operation.
+    cmp byte [gsq_iq],0
+    je .full_ffn
+    lea rax,[r12+1]
+    cmp rax,[nlayer]
+    jne .full_ffn
+    cmp byte [mtp_disabled],0
+    jne .crop_ffn
+    cmp byte [gsq_mtp],0
+    je .full_ffn
+    cmp byte [mtp_verify_snap],0
+    jne .full_ffn
+    cmp qword [batch],1
+    jbe .full_ffn
+    ; Block 40 consumes all rows. Preserve the last FFN input so that
+    ; the actual prompt head can still use the trunk-only B=1 path.
+    mov rsi,[batch]
+    dec rsi
+    imul rsi,[hc_dim]
+    shl rsi,2
+    add rsi,[sR]
+    mov rdi,[s_mtp_R_save]
+    mov edx,[hc_dim]
+    call emit_vram_copy
+    jmp .full_ffn
+.crop_ffn:
+    mov rax,[batch]
+    dec rax
+    imul rax,[hc_dim]
+    shl rax,2
+    add [sR],rax
+    mov qword [batch],1
+.full_ffn:
+%endif
     mov rdi,[sR]
     mov rsi,[r13+HC_FN]
     mov rdx,[r13+HC_FD]
@@ -5330,6 +7446,9 @@ emit_one_layer:
     call emit_rmsnorm
 %endif
 .ffn_norm_done:
+%ifdef Q4_BATCH_WIDE
+    BODY_SPLIT ffn
+%endif
 
     cmp qword [experts],0
     jne .moe
@@ -5431,6 +7550,13 @@ emit_one_layer:
     ; --- Sparse MoE FFN (e.g. Qwen3.5-35B-A3B & test_model.py) ---
     ; 1. Fused Router (256 rows) + Shared-Expert Gate (1 row) in ONE QMD for decode;
     ;    for prefill (batch >= 16), dispatch HMMA F32 GEMM for ROUTER!
+%ifdef GSQ_MMQ
+    cmp byte [gsq_wide],0
+    je .router_default
+    cmp qword [batch],4
+    jae .moe_sep_router
+.router_default:
+%endif
     cmp qword [batch],16
     jae .moe_sep_router
     mov rax,[r13+ROUTER]
@@ -5467,6 +7593,10 @@ emit_one_layer:
     jne .router_gemv
     cmp qword [batch],1
     je .router_b1
+%ifdef GSQ_MMQ
+    cmp byte [gsq_wide],0
+    jne .router_single              ; short GSQ rows use the decode reduction
+%endif
     cmp byte [mtp_verify_snap],0
     je .router_gemv
     jmp .router_single              ; MTP verify: the per-token router below
@@ -5758,6 +7888,10 @@ emit_one_layer:
 %ifndef SASS_SM120
     ; One aligned row per warp. Other expert counts and layouts use the CTA.
     extern k_q4_moe_warp
+%ifdef GSQ_MMQ
+    cmp byte [gsq_wide],0
+    jne .router_cta                 ; GSQ normalizes and scales in a different order
+%endif
     cmp byte [is_qwen4],0
     je .router_cta
     cmp qword [experts],256
@@ -6105,6 +8239,93 @@ emit_one_layer:
     jmp .moe_shared
 
 .moe_decode_gu:
+%ifdef GSQ_MMQ
+    call gsq_can_group
+    test eax,eax
+    jnz .can_group_gu
+    ; Batch == 1 IQ1_M Gate+Up: use exact DP4A k_gsq_gu16_iq1m (matches vec_dot_iq1_m_q8_1)
+    cmp byte [gsq_iq],0
+    je .indexed_gu
+    cmp qword [batch],1
+    jne .indexed_gu
+    cmp qword [experts],256
+    jne .indexed_gu
+    cmp qword [topk],8
+    jne .indexed_gu
+    cmp qword [dim],2048
+    jne .indexed_gu
+    cmp qword [ffwidth],512
+    jne .indexed_gu
+    mov rdx,[r13+EG]
+    mov rcx,[r13+EU]
+    cmp dword [rdx+tensor.type],29
+    jne .indexed_gu
+    cmp dword [rcx+tensor.type],29
+    jne .indexed_gu
+    call gsq_bucket
+    call gsq_group_iq1m
+    jmp .moe_down
+.can_group_gu:
+    mov rdx,[r13+EG]
+    mov rcx,[r13+EU]
+    mov eax,[rdx+tensor.type]
+    cmp eax,[rcx+tensor.type]
+    jne .check_group_down
+    cmp eax,29
+    jne .try_group_iq
+    call gsq_bucket
+    call gsq_group_iq1m
+    jmp .moe_down
+.try_group_iq:
+    cmp byte [mtp_verify_snap],0
+    jne .gu_shape
+    ; Match llama.cpp get_mmvq_mmid_max_batch_turing_plus on SM86:
+    ; IQ3_S (21): grouped >= 7; IQ3_XXS (18), IQ2_S (22): >= 8; IQ2_XXS/XS: >= 9.
+    mov ecx,9
+    mov r8d,7
+    cmp eax,21
+    cmove ecx,r8d
+    mov r8d,8
+    cmp eax,18
+    cmove ecx,r8d
+    cmp eax,22
+    cmove ecx,r8d
+    cmp [batch],rcx
+    jb .check_group_down
+.gu_shape:
+    sub eax,16
+    cmp eax,6
+    ja .check_group_down
+    cmp dword [gsq_gu_table+rax*4],0
+    je .check_group_down
+    call gsq_bucket
+    call gsq_group_gu
+    jmp .moe_down
+.check_group_down:
+    mov rdx,[r13+ED]
+    mov eax,[rdx+tensor.type]
+    cmp byte [mtp_verify_snap],0
+    jne .bucket_down_shape
+    mov ecx,9
+    mov r8d,7
+    cmp eax,21
+    cmove ecx,r8d
+    mov r8d,8
+    cmp eax,18
+    cmove ecx,r8d
+    cmp eax,22
+    cmove ecx,r8d
+    cmp [batch],rcx
+    jb .indexed_gu
+.bucket_down_shape:
+    sub eax,16
+    cmp eax,6
+    ja .indexed_gu
+    cmp dword [gsq_down_table+rax*4],0
+    je .indexed_gu
+    call gsq_bucket
+.indexed_gu:
+%endif
     ; 2. Routed Experts Gate + Up + SwiGLU (parallel grid_y = topk!)
     mov rax,[r13+EG]
     mov rbx,[r13+EU]
@@ -6112,6 +8333,107 @@ emit_one_layer:
     jne .moe_chk_q4k
     cmp dword [rbx+tensor.type],23
     jne .moe_chk_q4k
+%ifdef Q4_MOE_WALK
+    ; One 8-byte descriptor per route in the idle 4 KiB histogram.
+    ; Four routes per CTA. Recover the token index with a logical shift.
+    mov rcx,[batch]
+    sub rcx,3                      ; leave two-row MTP verification on the scalar path
+    cmp rcx,12
+    ja .iq4_scalar
+    mov rcx,[topk]
+    cmp rcx,4
+    jb .iq4_scalar
+    cmp rcx,16
+    ja .iq4_scalar
+    lea rdx,[rcx-1]
+    test rcx,rdx
+    jnz .iq4_scalar
+    cmp rcx,[experts]
+    ja .iq4_scalar
+    cmp qword [experts],256
+    ja .iq4_scalar
+    mov r8,[dim]
+    test r8,r8
+    jz .iq4_scalar
+    test r8d,255
+    jnz .iq4_scalar
+    mov r9,[ffwidth]
+    test r9,r9
+    jz .iq4_scalar
+    mov r10,[experts]
+    mov r11,r8
+    shr r11,8
+    imul r11,136
+%macro IQ4_SHAPE 1
+    cmp [%1+tensor.k],r8d
+    jne .iq4_scalar
+    cmp [%1+tensor.n],r9d
+    jne .iq4_scalar
+    cmp [%1+tensor.experts],r10d
+    jne .iq4_scalar
+    cmp [%1+tensor.row],r11
+    jne .iq4_scalar
+%endmacro
+    IQ4_SHAPE rax
+    IQ4_SHAPE rbx
+%unmacro IQ4_SHAPE 1
+
+    extern k_q4_moe_group, k_q4_moe_iq4xs_walk
+    mov rbx,[batch]
+    imul ebx,[topk]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    ARG64_AT 0x00,[sids]
+    ARG64_AT 0x08,[s_exp_cnt]
+    mov [args+0x10],ebx
+    mov esi,ebx
+    shr esi,2
+%ifdef Q4_MOE_X4
+    ; One extra CTA per 512 floats, rounded up to a whole grid row.
+    ; The prefill scatter buffer is idle until the walk completes.
+    mov [args+0x14],esi
+    mov rax,[batch]
+    imul rax,[dim]
+    shr rax,2
+    mov [args+0x18],eax
+    dec rax
+    shr rax,7
+    xor edx,edx
+    div esi
+    add eax,2
+    mov [grid_y],eax
+    ARG64_AT 0x20,[sx_norm]
+    ARG64_AT 0x28,[s_moe_out]
+%endif
+    OP_EX k_q4_moe_group,rsi,128,32,1024
+    ARG64_AT 0x00,[s_exp_cnt]
+    mov [args+0x08],ebx
+    ARG32_AT 0x0c,[ffwidth]
+    WEIGHT_VA 0x10,[r13+EG]
+    WEIGHT_VA 0x18,[r13+EU]
+%ifdef Q4_MOE_X4
+    ARG64_AT 0x20,[s_moe_out]
+%else
+    ARG64_AT 0x20,[sx_norm]
+%endif
+    ARG64_AT 0x28,[sup]
+    shr ebx,2
+    mov [grid_y],ebx
+    bsf eax,[topk]
+    mov [args+0x30],eax
+    ARG32_AT 0x34,[dim]
+    mov rax,[r13+EG]
+    mov eax,[rax+tensor.row]
+    mov [args+0x38],eax
+    mov rsi,[ffwidth]
+    add rsi,3
+    shr rsi,2
+    OP_EX k_q4_moe_iq4xs_walk,rsi,128,96,1024
+    mov eax,[batch]
+    mov [grid_y],eax
+    jmp .moe_down
+.iq4_scalar:
+%endif
     ; Fast 4-warp/CTA IQ4_XS Gate+Up+SwiGLU (reads sx_norm ONCE!)
     mov r8,[weights]
     mov r9,[rax+tensor.offset]
@@ -6327,7 +8649,16 @@ emit_one_layer:
     mov rax,[rdx+tensor.offset]
     add rax,[weights]
     mov [args+80],rax
+%ifdef GSQ_MMQ
+    mov rsi,[sx_norm]
+    mov ecx,[dim]
+    mov rdx,[r13+EG]
+    call gsq_expert_input
+    mov r10,rsi
+    GEMV [r13+EG],r10,[sup],[topk],1,1,expert_gate_up_types
+%else
     GEMV [r13+EG],[sx_norm],[sup],[topk],1,1,expert_gate_up_types
+%endif
     jmp .moe_down
 .mixed_gate_up:
     GEMV [r13+EG],[sx_norm],[sgate],[topk],1,1
@@ -6362,6 +8693,49 @@ emit_one_layer:
     cmp byte [is_qwen4],0
     je .moe_down_res_ok
     mov dword [args+0x38],0         ; Qwen4: write routed output cleanly to sx
+%ifdef Q4_DOWN_WINDOWS
+    ; At B13 the second window has only one token on its second pass.
+    mov rax,[batch]
+    sub rax,9
+    cmp rax,6
+    ja .down_no_window
+    cmp eax,13-9
+    je .down_no_window
+    cmp qword [dim],2048
+    jne .down_no_window
+    cmp qword [ffwidth],512
+    jne .down_no_window
+    cmp qword [experts],256
+    jne .down_no_window
+    cmp qword [topk],8
+    jne .down_no_window
+    mov rcx,[r13+ED]
+    cmp dword [rcx+tensor.type],12
+    jne .down_no_window
+    cmp dword [rcx+tensor.k],512
+    jne .down_no_window
+    cmp dword [rcx+tensor.n],2048
+    jne .down_no_window
+    cmp dword [rcx+tensor.experts],256
+    jne .down_no_window
+    cmp qword [rcx+tensor.row],288
+    jne .down_no_window
+    test byte [args],15
+    jnz .down_no_window
+    test byte [args+8],15
+    jnz .down_no_window
+    test byte [args+16],7
+    jnz .down_no_window
+    extern k_q4_down_window
+    ARG32_AT 0x3c,[batch]
+    mov dword [grid_y],2
+    mov dword [grid_z],1
+    OP_EX k_q4_down_window,512,256,64,1024
+    mov eax,[batch]
+    mov [grid_y],eax
+    jmp .moe_shared
+.down_no_window:
+%endif
 .moe_down_res_ok:
 %ifdef SASS_SM120
 %ifndef NO_D2_MOE_DOWN_SH
@@ -6473,18 +8847,87 @@ emit_one_layer:
 %ifdef SASS_SM120
     OP_EX edi,rsi,128,62,1024
 %else
+%ifdef Q4_DOWN_PAIR
+    jne .down_selected              ; cmove preserves the Q4_K type check
+    cmp byte [is_qwen4],0
+    je .down_selected               ; only Qwen4 writes sx without a residual
+    mov rax,[batch]
+    sub rax,2
+    cmp rax,6                       ; unsigned: only batches 2..8
+    ja .down_selected
+    cmp qword [experts],256
+    jne .down_selected
+    cmp dword [rcx+tensor.experts],256
+    jne .down_selected
+    cmp qword [topk],8
+    jne .down_selected
+    cmp qword [dim],2048
+    jne .down_selected
+    cmp qword [ffwidth],512
+    jne .down_selected
+    cmp dword [rcx+tensor.n],2048
+    jne .down_selected
+    cmp dword [rcx+tensor.k],512
+    jne .down_selected
+    cmp qword [rcx+tensor.row],288
+    jne .down_selected
+    test byte [args+0x00],15        ; effective ED address, including tensor offset
+    jnz .down_selected
+    mov edi,k_q4_down_pair
+    shr rsi,1                       ; four warps, eight rows per CTA
+.down_selected:
+%endif
     OP_EX edi,rsi,128,64,1024
 %endif
     jmp .moe_shared
 
 .moe_legacy_down:
+%ifdef GSQ_MMQ
+    mov rdx,[r13+ED]
+    mov eax,[rdx+tensor.type]
+    cmp byte [mtp_verify_snap],0
+    jne .down_shape
+    mov ecx,9
+    mov r8d,7
+    cmp eax,21
+    cmove ecx,r8d
+    mov r8d,8
+    cmp eax,18
+    cmove ecx,r8d
+    cmp eax,22
+    cmove ecx,r8d
+    cmp [batch],rcx
+    jb .indexed_down
+.down_shape:
+    sub eax,16
+    cmp eax,6
+    ja .indexed_down
+    cmp dword [gsq_down_table+rax*4],0
+    je .indexed_down
+    call gsq_can_group
+    test eax,eax
+    jz .indexed_down
+    call gsq_group_down
+    jmp .moe_shared
+.indexed_down:
+%endif
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
     ARG 10,[sprob]
     cmp byte [is_qwen4],0
     je .moe_leg_add
+%ifdef GSQ_MMQ
+    mov rsi,[sup]
+    mov ecx,[ffwidth]
+    imul ecx,[topk]
+    mov rdx,[r13+ED]
+    call gsq_expert_input
+    mov r10,rsi
+    GEMV [r13+ED],r10,[sx],[topk],[topk],1,expert_down_types
+%else
     GEMV [r13+ED],[sup],[sx],[topk],[topk],1,expert_down_types
+%endif
     jmp .moe_shared
 .moe_leg_add:
     GEMV [r13+ED],[sup],[srouted],[topk],[topk],1,expert_down_types
@@ -6507,6 +8950,10 @@ emit_one_layer:
 .sh_run_gu:
 %endif
     ; 4. Shared Expert Gate + Up + SwiGLU -> sgate
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    jne .sh_legacy_gu
+%endif
     cmp qword [batch],16
     jae .sh_legacy_gu               ; Use HMMA Tensor Core GEMM for prefill!
     mov rax,[r13+SG]
@@ -6599,6 +9046,73 @@ emit_one_layer:
 .sh_gu_sep:
 %endif
 %endif
+%ifdef GSQ_MMQ
+%ifndef SASS_SM120
+    cmp byte [gsq_iq],0
+    je .sh_gu_plain
+    cmp qword [batch],16
+    je .sh_gu_tile
+    cmp byte [gsq_wide],0
+    je .sh_gu_plain
+    cmp qword [batch],9
+    jb .sh_gu_plain
+    cmp qword [batch],16
+    ja .sh_gu_plain
+.sh_gu_tile:
+    cmp qword [dim],2048
+    jne .sh_gu_plain
+    cmp qword [sharedwidth],512
+    jne .sh_gu_plain
+    mov rax,[r13+SG]
+    mov rcx,[r13+SU]
+    cmp dword [rax+tensor.type],8
+    jne .sh_gu_plain
+    cmp dword [rcx+tensor.type],8
+    jne .sh_gu_plain
+    cmp qword [rax+tensor.imma],0
+    je .sh_gu_plain
+    cmp qword [rcx+tensor.imma],0
+    je .sh_gu_plain
+    cmp dword [rax+tensor.row],2176
+    jne .sh_gu_plain
+    cmp dword [rcx+tensor.row],2176
+    jne .sh_gu_plain
+    mov rdx,[sx_norm]
+    cmp rdx,[imma_input]
+    je .sh_gu_qready
+    mov [imma_input],rdx
+    mov qword [decode_q_input],0
+    mov [args+0x00],rdx
+    ARG64_AT 0x08,[imma_q]
+    ARG64_AT 0x10,[imma_sc]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gsq_dense,128,32,32,1024
+.sh_gu_qready:
+    extern k_gsq_shared_gu2048,k_gsq_shared_gu_swiglu
+    ARG 0,[s_moe_out]
+    mov rax,[r13+SG]
+    mov rax,[rax+tensor.imma]
+    mov [args+0x08],rax
+    ARG 2,[imma_q]
+    ARG 3,[imma_sc]
+    mov rax,[r13+SU]
+    mov rax,[rax+tensor.imma]
+    mov [args+0x20],rax
+    mov dword [grid_y],4
+    mov dword [grid_z],2
+    OP_EX k_gsq_shared_gu2048,32,32,104,1024
+    ARG 0,[s_moe_out]
+    ARG 1,[sgate]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_gsq_shared_gu_swiglu,64,128,32,1024
+    mov eax,[batch]
+    mov [grid_y],eax
+    jmp .sh_down
+.sh_gu_plain:
+%endif
+%endif
     mov rdi,[r13+SG]
     mov rsi,[sx_norm]
     mov rdx,[sgate]
@@ -6651,6 +9165,32 @@ emit_one_layer:
     call emit_hc_write
 
 .next_layer:
+%ifdef GSQ_MMQ
+    cmp byte [gsq_mtp],0
+    je .ffn_done
+    cmp byte [mtp_verify_snap],0
+    jne .ffn_done
+    cmp qword [batch],1
+    jbe .ffn_done
+    lea rax,[r12+1]
+    cmp rax,[nlayer]
+    jne .ffn_done
+    mov rdi,[batch]
+    dec rdi
+    imul rdi,[hc_dim]
+    shl rdi,2
+    add rdi,[sR]
+    mov rsi,[s_mtp_R_save]
+    mov edx,[hc_dim]
+    call emit_vram_copy
+    jmp .crop_ffn
+.ffn_done:
+    pop qword [sR]
+    pop qword [batch]
+%endif
+%ifdef Q4_BATCH_WIDE
+    BODY_JOIN ffn,.moe
+%endif
 %ifdef PROFILE_QMD
     mov dword [profile_group],0
 %endif
@@ -6673,6 +9213,24 @@ emit_project_head:
     mov rcx,[out_hc_up]
     xor r8d,r8d
     mov r9,[snorm]
+%ifdef Q4_BATCH_HEAD
+    cmp byte [slots_on],0
+    je .normal
+    cmp byte [use_imma],0
+    je .normal
+    mov rax,[lm_head]
+    cmp dword [rax+tensor.type],14
+    jne .normal
+    test dword [rax+tensor.k],255
+    jnz .normal
+    mov rax,[target_pool]
+    cmp rax,[dec_pool]
+    jne .normal
+    call emit_slot_head_input
+    mov rdi,[lm_head]
+    jmp .project
+.normal:
+%endif
     call emit_hc_read
     jmp .ph_lm
 .ph_q35:
@@ -6683,6 +9241,9 @@ emit_project_head:
 .ph_lm:
     mov rdi,[lm_head]
     mov rsi,[snorm]
+%ifdef Q4_BATCH_HEAD
+.project:
+%endif
     mov rdx,[logits]
     xor ecx,ecx
     xor r8d,r8d
@@ -6787,8 +9348,35 @@ emit_argmax_from:
 
 ; Build a reusable single-submit graph for the current attention geometry.
 build_decode_graph:
+%ifdef Q4_BATCH_WIDE
+    ; Match each slot's baked attention path, including after a reset.
+    mov eax,[slot_current]
+    cmp qword [position],DECODE_LONG_POSITION
+    setae byte [body_stripes+rax]
+    cmp byte [body_enabled],0
+    je .solo
+    ; A private graph update only affects plans referencing this
+    ; slot. EAX is its ID, not the row number in the packed graph.
+    call wide_park_invalidate
+    cmp qword [batch_head_tail],0
+    je .solo
+    mov edi,wide_bound
+    mov ecx,[wide_live]
+    repne scasd
+    jne .solo
+    mov qword [batch_head_tail],0
+.solo:
+%endif
     cmp qword [position],DECODE_LONG_POSITION
     setae byte [dec_long]
+%ifndef SASS_SM120
+    mov byte [dec_sparse],0
+    cmp byte [q4_has_indexer],0
+    je .bdg_sparse_set
+    cmp qword [position],2051
+    setae byte [dec_sparse]
+.bdg_sparse_set:
+%endif
     mov rax,[dec_pool]
     mov [target_pool],rax
     mov qword [pending],0
@@ -6840,6 +9428,11 @@ decode_step_and_head:
     mov rdi,rcx
     call kv_cover
     pop rax
+%elifdef Q4_BLOCKS
+    push rax
+    mov rdi,rcx
+    call kv_blocks_cover
+    pop rax
 %endif
     mov rdx,[state_va]
     mov [rdx],eax                   ; state[0] = token_id
@@ -6861,6 +9454,12 @@ decode_step_and_head:
     mov edi,1                       ; run full forward + head + argmax!
     call run_decode_pool
     inc qword [position]
+%ifdef Q4_MIXED
+%ifndef SASS_SM120
+    cmp byte [pair_hold],0
+    jne .pair_deferred
+%endif
+%endif
     mov rax,[sx]
     cmp byte [is_qwen4],0
     je .dec_hi
@@ -6880,6 +9479,9 @@ decode_step_and_head:
 %endif
 %ifdef ABI_AHEAD
 .await_next:
+%endif
+%ifdef Q4_MIXED
+.pair_deferred:
 %endif
     ret
 .capacity:
@@ -6922,6 +9524,13 @@ forward:
     push rdx
     mov rdi,rax
     call kv_cover
+    pop rdx
+    pop rsi
+%elifdef Q4_BLOCKS
+    push rsi
+    push rdx
+    mov rdi,rax
+    call kv_blocks_cover
     pop rdx
     pop rsi
 %endif
@@ -7064,7 +9673,7 @@ emit_decode_quant:
     ; RDI is the FP32 input and ECX is the number of elements.
     cmp rdi,[decode_q_input]
     jne .quantize
-    ; The length matters only for the two-token MTP verify. The
+    ; The length matters for multi-row MTP verify. The
     ; inline-Q8 writers (D2, D4, D8) set decode_q_input with length 0. D2's run at
     ; batch 1 only; at batch>1 a zero length re-quantizes the same FP32 rows.
     cmp qword [batch],1
@@ -7096,8 +9705,16 @@ prepare_imma_weights:
     jne .next
     cmp dword [r13+tensor.experts],1
     jne .next
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .short
+    cmp dword [r13+tensor.k],8192
+    je .check
+.short:
+%endif
     cmp dword [r13+tensor.k],4096
     ja .next
+.check:
     test dword [r13+tensor.k],255
     jnz .next
     mov rax,[r13+tensor.name]
@@ -7136,6 +9753,29 @@ prepare_imma_weights:
     lea rax,[r14+rax-1]
     mov [r13+tensor.imma],rax
     mov [args+0x00],rax
+%ifdef GSQ_MMQ
+    ; HC down and inject are two contiguous row views of the same Q8_0
+    ; parent. Their planar offsets are identical to the GGUF row offsets.
+    cmp byte [gsq_iq],0
+    je .packed
+    mov rcx,[extra_tensor_count]
+    lea rdx,[extra_tensors]
+.views:
+    test rcx,rcx
+    jz .packed
+    mov r8,[r13+tensor.name]
+    cmp r8,[rdx+tensor.name]
+    jne .next_view
+    mov r8,[rdx+tensor.offset]
+    sub r8,[r13+tensor.offset]
+    add r8,rax
+    mov [rdx+tensor.imma],r8
+.next_view:
+    add rdx,tensor_size
+    dec rcx
+    jmp .views
+.packed:
+%endif
     mov rax,[r13+tensor.offset]
     add rax,[weights]
     mov [args+0x08],rax
@@ -7283,4 +9923,6 @@ kv_span: resq 1
 kv_backed: resq 1
 section .text
 %include "kv_cover.inc"
+%elifdef Q4_BLOCKS
+%include "kv_blocks.inc"
 %endif

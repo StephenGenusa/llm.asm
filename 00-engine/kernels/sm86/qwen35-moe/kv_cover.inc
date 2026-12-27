@@ -1,5 +1,16 @@
 ; Map all planes before submitting any graph. Keep pages across /clear.
-; The speculative path reserves its own lookahead and remains eager.
+%ifdef PAGED_MTP
+; Map the input and every possible verify row before drafting. Accepted
+; queue hits and rollbacks only reuse rows below this high-water mark.
+kv_cover_verify:
+    push rdi
+    mov rdi,[position]
+    add rdi,MTP_K+1
+    call kv_cover
+    pop rdi
+    ret
+%endif
+
 kv_cover:
     cmp qword [kv_span],0
     je .done
@@ -63,7 +74,13 @@ kv_cover:
 
 ; At most 64 layers * 2 planes * (65536 tokens * 64 heads * 256 floats / MiB).
 section .bss
+; Coverage follows each slot, but shutdown drains one process-wide stack.
+%ifdef Q4_MIXED
+%include "slot_limit.inc"
+kv_handles: resd 64*2*4096*SLOT_MAX
+%else
 kv_handles: resd 64*2*4096
+%endif
 kv_count: resd 1
 section .text
 kv_map:
