@@ -7,6 +7,9 @@
 %include "main.asm"
 %undef sb_release
 %include "tests/wide_park_fixture.inc"
+%ifdef Q4_RADIX
+%include "tests/wide_radix_fixture.inc"
+%endif
 
 section .rodata
 %macro TENSOR 5-8 0,0,1
@@ -311,6 +314,10 @@ check_slot_wide:
     add rax,1<<23
     loop .history
     mov [s_ple_hist],rax
+%ifdef Q4_RADIX
+    call test_shared_tail
+    jmp .admit
+%endif
     lea eax,[rbx+10]
     test ebx,1
     jz .short
@@ -387,6 +394,15 @@ replace_after_release:
 
 global __wrap_gpu_alloc
 __wrap_gpu_alloc:
+%ifdef Q4_RADIX
+    cmp edi,40*4096
+    je test_table_alloc
+    cmp rdi,[kv_bytes_block]
+    je test_block_alloc
+    xor eax,eax
+    cmp edi,8192*40
+    je .oom
+%endif
     mov eax,[slot_count]
     shl eax,19
     add eax,2<<20
@@ -474,6 +490,12 @@ __wrap_gpu_submit_compute:
     lea rsi,[rbx+0x2e0]
     mov ecx,16
     rep movsq
+%ifdef Q4_RADIX
+    cmp qword [rbx+192],k_qk_rope_wide
+    jne .next
+    call test_capture_pages
+.next:
+%endif
 %endif
     mov eax,[rbx+QMD_DEP0_CTRL_OFF]
     and eax,QMD_DEP0_LINK
@@ -513,6 +535,10 @@ global __wrap_gpu_wait_u64
 __wrap_gpu_wait_u64:
     cmp [rdi],rsi
     jne usage_error
+%ifdef Q4_RADIX
+    cmp dword [record_count],1
+    je .done
+%endif
     ; Rebuild one private graph after the first fence. A one-QMD
     ; budget then distinguishes a cached submit from a fresh bake,
     ; which must fall back. Mode 16 uses a retired slot, 17 a member.
