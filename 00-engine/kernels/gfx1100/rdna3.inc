@@ -446,6 +446,13 @@
 %define RSRC1_GFX10(vgprs)  RSRC1_GFX11(vgprs)
 ; rsrc2: USER_SGPR_COUNT=2 (kernarg ptr in s[0:1]), TGID_X_EN (wg id x in s2)
 %define RSRC2_KARG_TGIDX    0x00000084
+%define RSRC2_KARG_TGIDXY   0x00000184
+
+; VOP3P_DOT4_I32_I8 is intentionally omitted on gfx11 until signed neg_lo bits
+; are verified on RDNA3 hardware; any unguarded DP4A kernel fails at assembly.
+%define VOP2_OR_B32         0x1c
+%define VOP3_MAX_F32        0x110
+%define VOP3_MIN_F32        0x10f
 
 %define AMD_KD RDNA_KD
 %macro RDNA_KD 6
