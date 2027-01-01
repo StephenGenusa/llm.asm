@@ -767,6 +767,10 @@ k_os_c_help:       db '/help',0
 k_os_c_shell:      db '/shell',0
 k_os_c_reboot:     db '/reboot',0
 k_os_c_savelog:    db '/savelog',0
+k_os_c_screenshot: db '/screenshot',0
+k_os_shot_ok_pre:  db '[saved /SHOTS/',0
+k_os_shot_ok_suf:  db ']',10,0
+k_os_shot_err_pre: db '[screenshot: ',0
 k_os_savelog_0:    db 'Saving the boot log to NVRAM (input pauses a few seconds)... ',0
 k_os_savelog_ok:   db 'saved. Read it in Linux with scripts/read_bm_log.sh',10,0
 k_os_savelog_bad:  db 'not saved (no runtime services, or the per-boot save limit was reached).',10,0

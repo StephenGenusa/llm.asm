@@ -392,6 +392,7 @@ fat_mount_err:      resb 1              ; why the boot partition's file system i
 reserve_align 8
 %include "os/app_store_state.inc"
 %include "os/chat_store_state.inc"
+%include "os/shot_store_state.inc"
 %ifdef USB_MSC_SELFTEST
 disktest_a:         resb 20*512
 disktest_b:         resb 20*512

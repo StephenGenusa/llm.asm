@@ -697,6 +697,8 @@ read_key_dual:
     je .vt_tilde_pgdn
     cmp al,'4'                          ; \x1b[4~ End
     je .vt_tilde_end
+    cmp al,'2'                          ; \x1b[24~ F12
+    je .vt_csi_2
     cmp al,'1'
     jne .poll
     ; \x1b[1~ (Home), \x1b[11~ (F1), \x1b[12~ (F2), \x1b[13~ (F3)
@@ -713,6 +715,13 @@ read_key_dual:
     cmp bl,'3'
     je .ret_f3
     jmp .poll
+.vt_csi_2:
+    call com1_read_timeout
+    jnc .ret_esc
+    cmp al,'4'
+    jne .poll
+    call com1_read_timeout              ; consume trailing '~'
+    jmp .ret_f12
 
 .chk_ps2:
     ; 2. Check PS/2 keyboard output buffer full (skip 0xFF floating bus on USB-only boards)
@@ -752,6 +761,8 @@ read_key_dual:
     je .ret_f2
     cmp al,0x3d                         ; F3
     je .ret_f3
+    cmp al,0x58                         ; F12
+    je .ret_f12
     cmp byte [ps2_ctrl],0
     je .ps2_norm
     cmp al,0x11                         ; Ctrl+W
@@ -864,6 +875,9 @@ read_key_dual:
     jmp .done
 .ret_f3:
     mov al,0x93
+    jmp .done
+.ret_f12:
+    mov al,0x9c
     jmp .done
 .idle:
     cmp byte [key_nonblock],0

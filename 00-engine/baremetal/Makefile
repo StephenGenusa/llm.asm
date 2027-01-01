@@ -30,7 +30,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test sm-count-test theme-test agent-harness-test chat-store-test doc-fs-test lib-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit nv23-m1 nv23-m1-audit nv23-m1-native-test nv23-m1-sim nv23-m2 nv23-m2-audit nv23-m2-native-test nv23-m2-sim
+.PHONY: all qwen35-efi iso usb-img usb-msc-test fat-test rtc-test bm-prefix-test sm-count-test theme-test agent-harness-test chat-store-test shot-store-test doc-fs-test lib-fs-test compaction-test app-store-test app-save-test pack-usb-test data-part-test media boot verify test-net clean distclean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit nv23-m1 nv23-m1-audit nv23-m1-native-test nv23-m1-sim nv23-m2 nv23-m2-audit nv23-m2-native-test nv23-m2-sim
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -476,6 +476,11 @@ build/libchat_store_test.so: tests/native_chat_store.asm tests/native_fat.asm os
 	nasm -Werror -f elf64 $< -o build/native_chat_store.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_chat_store.o
 
+build/libshot_store_test.so: tests/native_shot_store.asm tests/native_fat.asm os/shot_store.inc os/shot_store_state.inc \
+		drivers/usb_storage/fat.inc drivers/usb_storage/fat_state.inc | build
+	nasm -Werror -f elf64 $< -o build/native_shot_store.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_shot_store.o
+
 build/libdoc_fs_test.so: tests/native_doc_fs.asm os/doc_fs.inc | build
 	nasm -Werror -f elf64 $< -o build/native_doc_fs.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_doc_fs.o
@@ -542,6 +547,9 @@ app-store-test: build/libapp_store_test.so tests/test_app_store.py
 
 chat-store-test: build/libchat_store_test.so tests/test_chat_store.py
 	python3 tests/test_chat_store.py build/libchat_store_test.so
+
+shot-store-test: build/libshot_store_test.so tests/test_shot_store.py
+	python3 tests/test_shot_store.py build/libshot_store_test.so
 
 fat-test: build/libfat_test.so tests/test_fat.py
 	python3 tests/test_fat.py build/libfat_test.so

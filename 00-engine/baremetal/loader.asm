@@ -691,6 +691,7 @@ check_model:
 %include "os/wm_split.inc"
 %ifdef USB_MSC
 %include "os/chat_store.inc"
+%include "os/shot_store.inc"
 %endif
 %include "os/agent_harness.inc"
 %include "os/compaction.inc"

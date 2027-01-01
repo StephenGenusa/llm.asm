@@ -1413,6 +1413,169 @@ fat_read:
     jmp .ret
 
 ; ----------------------------------------------------------------------------
+; fat_write_stream(rsi = name, rdi = fill_cb, rcx = ctx, edx = total_bytes,
+;                  r8 = chunk_buf, r9d = chunk_secs) -> eax
+; Streaming twin of fat_write: fills chunk_buf via fill_cb(rdi=buf, edx=bytes,
+; rcx=ctx) in up to chunk_secs-sector chunks, keeping the exact same atomic
+; cluster-before-dirent ordering and zero extra BSS.
+; ----------------------------------------------------------------------------
+fat_write_stream:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,32
+    ; [rsp+0]  = fill_cb
+    ; [rsp+8]  = ctx
+    ; [rsp+16] = chunk_buf
+    ; [rsp+24] = chunk_secs (dd)
+    mov [rsp+0],rdi
+    mov [rsp+8],rcx
+    mov [rsp+16],r8
+    mov [rsp+24],r9d
+    mov r13d,edx                        ; total_bytes
+    call fat_begin
+    jnz .ret
+    call fat_name
+    jnz .ret
+    mov r14d,-1
+    call fat_dir_find
+    jnz .missing
+    test byte [rsi+11],0x19
+    jnz .type
+    mov r14d,[fat_found_idx]
+    call fat_ent_clus
+    mov [fat_old_clus],eax
+    call fat_chain_len
+    jnz .ret
+    mov [fat_old_len],edx
+    jmp .chain
+.missing:
+    cmp eax,FAT_E_NOTFOUND
+    jne .ret
+.chain:
+    xor ebx,ebx
+    xor ebp,ebp
+    mov r15d,r13d                       ; bytes remaining
+.cluster:
+    test r15d,r15d
+    jz .written
+    mov eax,ebp
+    call fat_alloc
+    jnz .undo
+    mov ebp,edx
+    test ebx,ebx
+    jnz .data
+    mov ebx,edx
+.data:
+    mov eax,ebp
+    call fat_csec
+    mov [fat_io_sec],eax
+    mov eax,[fat_spc]
+    mov [fat_io_left],eax
+.chunk:
+    cmp dword [fat_io_left],0
+    je .cluster
+    test r15d,r15d
+    jz .written
+    ; nsecs = min(fat_io_left, chunk_secs, (r15d + 511) >> 9)
+    mov r12d,[fat_io_left]
+    mov eax,[rsp+24]
+    cmp r12d,eax
+    cmova r12d,eax
+    mov eax,r15d
+    add eax,511
+    shr eax,9
+    cmp r12d,eax
+    cmova r12d,eax
+    ; nbytes = min(r15d, r12d << 9)
+    mov edx,r12d
+    shl edx,9
+    cmp edx,r15d
+    cmova edx,r15d
+    push rdx
+    mov rdi,[rsp+24]                    ; chunk_buf (rsp shifted by +8)
+    mov rcx,[rsp+16]                    ; ctx
+    call qword [rsp+8]                  ; fill_cb(rdi=chunk_buf, edx=nbytes, rcx=ctx)
+    pop rdx
+    ; Zero-pad trailing bytes of last partial sector if nbytes < (r12d << 9)
+    mov ecx,r12d
+    shl ecx,9
+    sub ecx,edx
+    jz .do_wr
+    mov rdi,[rsp+16]
+    add rdi,rdx
+    xor eax,eax
+    rep stosb
+.do_wr:
+    push rdx
+    mov eax,[fat_io_sec]
+    mov ecx,r12d
+    mov rdi,[rsp+24]                    ; chunk_buf (rsp shifted by +8)
+    call fat_wr
+    pop rdx
+    jnz .undo
+    add [fat_io_sec],r12d
+    sub [fat_io_left],r12d
+    sub r15d,edx
+    jmp .chunk
+.written:
+    call fat_fflush
+    jnz .undo
+    call fat_sync
+    jnz .undo
+    cmp r14d,-1
+    je .new
+    mov eax,r14d
+    call fat_dir_ent
+    jnz .undo
+    mov rdi,rsi
+    mov [rdi+28],r13d
+    mov edx,ebx
+    call fat_ent_set
+    call fat_dsec_write
+    jnz .end
+    call fat_sync
+    jnz .end
+    mov eax,[fat_old_clus]
+    mov edx,[fat_old_len]
+    call fat_free_chain_n
+    jmp .end
+.new:
+    mov al,0x20
+    mov edx,ebx
+    mov ecx,r13d
+    call fat_mkent
+    call fat_dir_add
+    jz .end
+.undo:
+    cmp eax,FAT_E_IO
+    je .end
+    cmp eax,FAT_E_WP
+    je .end
+    push rax
+    mov eax,ebx
+    call fat_free_chain
+    pop rax
+.end:
+    mov edi,eax
+    call fat_end
+.ret:
+    add rsp,32
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.type:
+    mov eax,FAT_E_TYPE
+    jmp .ret
+
+; ----------------------------------------------------------------------------
 ; fat_delete(rsi = name) -> eax
 ; ----------------------------------------------------------------------------
 fat_delete:

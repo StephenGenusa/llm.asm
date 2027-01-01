@@ -49,6 +49,7 @@
 %define KEY_F1              0x91
 %define KEY_F2              0x92
 %define KEY_F3              0x93
+%define KEY_F12             0x9c
 %ifndef KEY_MOUSE
 %define KEY_MOUSE           0xA0
 %endif
@@ -1893,6 +1894,8 @@ wm_read_chat_line:
     je .hk_f2
     cmp eax,KEY_F3
     je .hk_f3
+    cmp eax,KEY_F12
+    je .hk_f12
     cmp eax,KEY_MOUSE
     je .hk_mouse
 
@@ -1987,6 +1990,35 @@ wm_read_chat_line:
     call wm_draw_topbar
     call wm_draw_focus_borders
     call wm_render_right_pane
+    jmp .rd
+
+.hk_f12:
+%ifdef USB_MSC
+    call shot_save_next
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    pop rax
+    test eax,eax
+    jnz .hk_f12_err
+    lea rdi,[k_os_shot_ok_pre]
+    call wm_chat_puts
+    lea rdi,[shot_store_fname]
+    call wm_chat_puts
+    lea rdi,[k_os_shot_ok_suf]
+    call wm_chat_puts
+    jmp .rd
+.hk_f12_err:
+    push rax
+    lea rdi,[k_os_shot_err_pre]
+    call wm_chat_puts
+    pop rax
+    call shot_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_shot_ok_suf]
+    call wm_chat_puts
+%endif
     jmp .rd
 
 ; === FOCUS_RIGHT: Esc returns to Chat, else drive Launcher or live C App ===
@@ -2091,6 +2123,8 @@ wm_bg_pump:
     je .bg_f2
     cmp ebx,KEY_F3
     je .bg_f3
+    cmp ebx,KEY_F12
+    je .bg_f12
     cmp ebx,KEY_MOUSE
     je .bg_mouse
 
@@ -2147,6 +2181,12 @@ wm_bg_pump:
     call wm_draw_topbar
     call wm_draw_focus_borders
     call wm_render_right_pane
+    jmp .k_next
+.bg_f12:
+%ifdef USB_MSC
+    ; Capture silently mid-generation so streaming chat output stays intact
+    call shot_save_next
+%endif
     jmp .k_next
 .bg_esc:
     mov byte [wm_focus],WM_FOCUS_CHAT

@@ -5833,6 +5833,38 @@ os_main_run:
 
 .chk_reboot_cmd:
 %ifdef USB_MSC
+    ; Hidden local /screenshot command: incremental BMP capture to /SHOTS/SHOTdddd.BMP
+    lea rdi,[agent_input_buf]
+    lea rsi,[k_os_c_screenshot]
+    call tc_streq
+    test eax,eax
+    jz .chk_rename_cmd
+    call shot_save_next
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    pop rax
+    test eax,eax
+    jnz .shot_cmd_err
+    lea rdi,[k_os_shot_ok_pre]
+    call wm_chat_puts
+    lea rdi,[shot_store_fname]
+    call wm_chat_puts
+    lea rdi,[k_os_shot_ok_suf]
+    call wm_chat_puts
+    jmp .os_lp
+.shot_cmd_err:
+    push rax
+    lea rdi,[k_os_shot_err_pre]
+    call wm_chat_puts
+    pop rax
+    call shot_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_shot_ok_suf]
+    call wm_chat_puts
+    jmp .os_lp
+.chk_rename_cmd:
     ; "/rename old > new": the app, the doc and their saved files under another name
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_rename]

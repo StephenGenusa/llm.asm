@@ -561,7 +561,17 @@ chat_store_parse_cmd:
     ret
 
 chat_store_err_text:
+shot_err_text:
     lea rsi,[k_stub_err]
+    ret
+
+shot_save_next:
+    lea rdi,[shot_store_fname]
+    mov dword [rdi],'SHOT'
+    mov dword [rdi+4],'0001'
+    mov dword [rdi+8],'.BMP'
+    mov byte [rdi+12],0
+    xor eax,eax
     ret
 
 chat_store_fmt_date:

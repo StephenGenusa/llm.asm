@@ -2205,6 +2205,8 @@ xk_hid_to_key:
     je .k_f2
     cmp bl,0x3c                         ; F3
     je .k_f3
+    cmp bl,0x45                         ; F12
+    je .k_f12
     cmp bl,0x4f                         ; Right Arrow
     je .k_rt
     cmp bl,0x50                         ; Left Arrow
@@ -2285,6 +2287,9 @@ xk_hid_to_key:
            pop rbx
            ret
 .k_f3:     mov eax,0x93
+           pop rbx
+           ret
+.k_f12:    mov eax,0x9c
            pop rbx
            ret
 .k_none:   xor eax,eax
