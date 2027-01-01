@@ -271,6 +271,40 @@ Add `-DQ4_BATCH_TRACE` to print the initial graph size on stderr for a
 per pair. Run `make test-wide-plan` for the host graphs and
 `make test-ple-rows` for the SASS comparison.
 
+## Indexed and adaptive MTP verification
+
+For Qwen4-35B-A3B UD-IQ4_XS on SM86, build the fixed K=1 control and the
+adaptive decoder without `GGML_COMMON`:
+
+```sh
+make BUILD=fixed SASS_DEFINES=-DINDEXED_MTP all
+make BUILD=adaptive SASS_DEFINES="-DINDEXED_MTP -DADAPTIVE_MTP" all
+```
+
+Pass `--mtp --kv-fp16 --temp 0 --ple-gguf PLE.gguf` to both CLI or chat
+runs. Without `--mtp`, indexed models keep trunk-only decode. The serving
+ABI does not accept indexed MTP. Use the same build variables with
+`make test-mtp MODEL=MAIN.gguf PLE=PLE.gguf GPU=0` to compare greedy IDs
+through the sparse attention transition.
+
+The adaptive decoder checks the last 16 verified proposals. If fewer than
+four matched and the last three missed, it skips four proposals. A failed
+probe can renew the pause. A match resumes normal drafting. A new prompt,
+queue mismatch or draft end token starts a fresh window. Only the trunk
+can end the turn.
+
+With both flags, a paused step uses the spare K=1 draft graph to update
+block 40's KV and index caches before scalar decode. On a match, the
+commit graph saves the second verified state and updates those caches
+using the first state and the accepted token. Neither update needs
+attention output, the feed-forward network or another draft prediction.
+
+Use `--no-mtp` for the greedy reference. Chat `/stats` reports cumulative
+matches and verified proposals in `mtp_acc`. It counts paused steps in
+`mtp_skipped` and scalar checks of draft end tokens in `mtp_end_checks`.
+Neither counts toward the window. `/clear` resets the counters.
+Run `make test-adaptive-mtp` for the scripted host checks without a GPU.
+
 ## Greedy pipe lookahead
 
 Build with `SASS_DEFINES=-DABI_AHEAD`. The engine can submit one more
