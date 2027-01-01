@@ -4,7 +4,7 @@
 
 ### Beyond Linux. Beyond CUDA. Beyond the Operating System.
 
-**A self-evolving Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ada/Ampere (`SM89`/`SM86`) SASS, tuned for the RTX 4090.**  
+**An LLM-programmable Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ada/Ampere (`SM89`/`SM86`) SASS, tuned for the RTX 4090.**  
 Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux, zero CUDA, zero `nvidia.ko`, and zero `libc`** (and ships static zero-`libc`/zero-`libcuda.so` Linux binaries measuring up to **258 tok/s** greedy / **241 tok/s** sampled on **`Qwen4-35B-A3B`** with adaptive K=1 MTP, `64K` context in 24 GB VRAM) while writing, verifying, and hot-reloading persistent Ring-0 Tiny-C apps, libraries, and callable tools in a split-pane framebuffer.
 
 [![Architecture](https://img.shields.io/badge/arch-x86--64%20NASM%20%2B%20SM89%2FSM86%20SASS-38bdf8?style=flat-square)](00-engine/)
@@ -12,7 +12,7 @@ Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20libc%20%C2%B7%200%20CUDA%20%C2%B7%200%20Linux-22d3ee?style=flat-square)](CONTRIBUTING.md)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)](LICENSE)
 
-[Flagship OS](#beyond-the-os-self-evolving-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
+[Flagship OS](#beyond-the-os-llm-programmable-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
 
 <!-- Drop upcoming bare-metal Qwen4-35B-A3B live coding & hot-reload demo video/GIF here -->
 <img src="assets/llm-asm-qwen4-cyberpunk.png" alt="llm.asm running Qwen4-35B-A3B bare-metal on RTX 3090 with live cyberpunk theme and nvtop GPU HUD" width="900" />
@@ -23,7 +23,7 @@ Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux
 
 ---
 
-## Beyond the OS: Self-Evolving Bare-Metal AI
+## Beyond the OS: LLM-Programmable Bare-Metal AI
 
 Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and kernel drivers before generating a single token. **`llm.asm`** replaces the entire stack with bare metal: a UEFI Ring-0 executable in x86-64 assembly that brings up the GPU from cold silicon, runs a **35B Mixture-of-Experts model** locally, and lets the model modify the live OS and build native apps while you use it.
 
@@ -39,7 +39,7 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 </td>
 <td width="50%" valign="top">
 
-### Self-Evolving Ring-0 OS & Agent Harness
+### LLM-Programmable Ring-0 OS & Agent Harness
 - **Built-In Tier 1–3 Tiny C Compiler, Libraries & RAM-FS:** Compiles a Standard-C subset — including **`struct`**, `.`/`->`, nested structs, struct arrays, `sizeof(struct T)`, `<os.h>` canvas API (`pixel`/`line`/`circle`/`fill_circle`/`fill_tri`/`rgb`), fixed-point math (`sin256`/`cos256`/`atan2_256`/`isqrt`/`clamp`/`min`/`max`, Q16.16 `fp_mul`/`fp_div`), sandbox-checked strings/parsing (`atoi`/`itoa`/`snprintf`/`strncmp`/`memcmp`/`strcat`/`memcpy`), `rtc_hms`/`rtc_ymd`, `tool_out`, and `#include "name.h"` reusable libraries — in `<1 ms` directly in Ring-0 RAM into bounds-checked 8-byte bytecode inside a `64 KiB` code (`8,192` ops) / `32 KiB` data sandbox (`500,000`-step guard, [`tiny_c.inc`](00-engine/baremetal/os/tiny_c.inc), [`lib_fs.inc`](00-engine/baremetal/os/lib_fs.inc)).
 - **Atomic Hot-Reload, Self-Authored Libraries & Callable Tools:** The model calls `app_write`, `app_patch`, `app_read`, `app_list`, and `app_run` across 16 app slots ([`app_fs.inc`](00-engine/baremetal/os/app_fs.inc)), authors and `lib_selftest()`-verifies reusable C libraries (`lib_write`/`lib_patch`/`lib_list`/`lib_read`/`lib_save`/`lib_load`/`lib_unload`/`lib_delete`, persisted to `/LLMASM/*.H` and loaded before apps on boot), and invokes its own C tools headlessly via `tool_run(name, arg)` (`int on_tool(char *arg)` + `tool_out(char *s)`). Compile or selftest failures never overwrite working code.
 - **Non-Blocking Split-Pane UI (~22 Hz Live Loop):** Left pane holds persistent chat; right pane hosts the `nvtop` GPU HUD (`F1`), RAM-FS App Launcher (`F2`), or running C/Web apps (`F3`, `464x664`). [`wm_bg_pump`](00-engine/baremetal/os/wm_split.inc) ticks active apps at **~22 Hz** and dispatches keys **while Qwen4 generates tokens**.
