@@ -1,0 +1,56 @@
+# RTX 4090 (`AD102` / `SM89`) Maximization Roadmap
+
+Target hardware: **NVIDIA GeForce RTX 4090** (`AD102`, `10de:2684`, `SM89`, 128 SMs, 72 MiB L2, 24 GiB GDDR6X, 1,008 GB/s) on both Linux-static (`00-engine/bin/qwen35`, `00-engine/bin/asm-llm-gpu`) and bare-metal Ring-0 UEFI (`TARGET=nvidia-ad10x`, `BOOTX64_QWEN35.EFI`).
+
+---
+
+## Completed Baseline (`origin/main` @ `ad9b73d`)
+
+- [x] **Unified Linux SM89 + Bare-Metal AD102 UEFI Port:** Auto-detected `ADA_COMPUTE_A (0xC9C0)` / SASS `0x89` / `0xC7B5` DMA / R580–R610 ABI, AD102 GSP-RM boot + GR ctx + `MAIN` promotion, real 128-SM reporting (`gpu_sm_count`), and `gpu_strings.inc` (`RTX 4090 / AD102 / SM89`).
+- [x] **Tier 1 & Tier 2 Self-Evolving Bare-Metal OS:** Persistent Tiny-C libraries (`#include "name.h"`, `/LLMASM/*.H`, `lib_selftest()`) and callable sandboxed tools (`on_tool`, `tool_out`, `tool_run`) — see [runs/TIER1_TIER2_PLAN.md](runs/TIER1_TIER2_PLAN.md).
+- [x] **Default-Enabled Performance Stack (`ad9b73d`):**
+  - `#538` single-pass top-k sampler (`+23.63%` sampled decode)
+  - `#696` SM86 K-quant IMMA GEMM scheduling & Stream-K fixup (`+6.99%` `pp512`, `+3.00%` `pp128`)
+  - `#662` `-DQ4_RESIDENT_DECODE` fused Q8 hyper-connection reads (`+4.06%` decode, Linux + bare-metal)
+  - `#684` + `#410` `-DINDEXED_MTP -DADAPTIVE_MTP` auto-enabled on greedy FP16-KV Qwen4 CLI (`231.03 tok/s` stacked, 256/256 bit-exact parity)
+  - `#661` (`serving-wide`, `+12.07%` 16-slot) and `#655` (`serving-slot-mtp`, `+32.13%` 2-slot) opt-in multi-request serving targets
+
+---
+
+## Active Roadmap (Prioritized by RTX 4090 Impact)
+
+### 1. Batched `k_resident_hc_q8` (`SR_CTAID_Y` for `batch >= 1` MTP Verify & Prefill) — **DONE**
+- **Result on RTX 4090 (`Qwen4-35B-A3B-UD-IQ4_XS + PLE`, `T=0`, 256/256 bit-exact parity vs `--no-mtp`):**
+  - Code: `231.03 -> 252.24 tok/s` median (peak `257.99 tok/s`, **+9.18%** over `ad9b73d`, **+38.19%** over `--no-mtp`, **+45.0%** over pre-PR `main`)
+  - Prose: `211.23 tok/s` median (`5/5` consecutive runs `205.6–211.8 tok/s`, max token gap `8.5–10.0 ms`)
+  - `test_resident_decode.py` (`batch=1,2` on `sm86_emu` & `sass_emu`), `resident_chain.py`, SM86/SM89 `verify-sass` (0 errors), and bare-metal AD10X `qwen35_bm.bin` all pass.
+- **Completed checklist:**
+  - [x] Write failing SASS emulator unit tests covering `k_resident_hc_q8` at `batch = 1, 2` (bit-exact vs `k_gemv_q8_1w` + `k_hc_down_silu`) and host graph dispatch checks.
+  - [x] Add `SR_CTAID_Y` batch indexing (`X += b * 32768`, `s_hc_lo += b * 1024`, `s_hc_inj += b * 16`) in `k_resident_hc_q8` and dispatch it in `emit_hc_read` across `dec_pool` and `mtp_verify_pool` (`grid_y = batch`).
+  - [x] Verify `0` SM86/SM89 SASS errors, 256/256 bit-exact `--no-mtp` vs auto-MTP parity, and live RTX 4090 throughput.
+
+### 2. Unlock Speculative MTP on Bare-Metal RTX 4090 (`BOOTX64_QWEN35.EFI`)
+- **Why:** Bare-metal `nvidia-ad10x` currently blocks `GSQ_MMQ` / `MTP_K` (`Makefile` restricts to `GA10X`), and indexed adaptive MTP (`#684`/`#410`) is disabled on bare-metal because bare-metal defaults to `T=0.6` and can auto-drop to Q8 KV.
+- **Plan:**
+  - [ ] Lift the `GA10X`-only restriction on `GSQ_MMQ` / `MTP_K` in `00-engine/baremetal/qwen35/Makefile` (allow `AD10X`) with host/build verification.
+  - [ ] Support **indexed adaptive K=1 MTP on bare-metal RTX 4090** when FP16 KV + PLE + `blk.40.nextn.*` are loaded:
+    - Support greedy mode (`T=0`) cleanly in the bare-metal bridge (`bm_qwen35_main.asm` + `host_qwen4.asm`), and/or add exact **sampled K=1 speculative verification** (rejection sampling preserving the exact target `T/top-k/top-p` distribution!) so even default `T=0.6` bare-metal chat gets the MTP speedup.
+
+### 3. 128-SM & 72 MiB L2 Microarchitecture Tuning (`SM89`)
+- **Why:** RTX 4090 has **128 SMs** (vs 82 on 3090) and **72 MiB L2** (12× RTX 3090's 6 MiB L2). Single-stream decode kernels launching `< 128` CTAs leave SMs idle, and hot weights/activations/states can stay resident in L2.
+- **Plan:**
+  - [ ] Profile per-kernel decode & prefill breakdown on RTX 4090 (`Qwen4-35B-A3B-UD-IQ4_XS` and `Qwen3.5-9B-Q4_K_M`) to pinpoint top remaining time sinks.
+  - [ ] Optimize under-occupied `batch=1`/`batch=2` decode kernels on 128 SMs (e.g., narrow GEMVs, routed MoE `gate`/`up`/`down`, GDN/DeltaNet recurrence, attention split-K, LM head).
+  - [ ] Exploit 72 MiB L2 cache residency (L2 cache-control / evict-last load hints & tiling tuned for Ada L2) and fuse additional short launch chains in `dec_pool` / `mtp_verify_pool`.
+
+### 4. SM89 Native FP8 Tensor Cores & FP8 KV Cache
+- **Why:** Ada Lovelace (`SM89`) introduces native FP8 (`E4M3`/`E5M2`) Tensor Cores (`HMMA`/`QGMMA` FP8) and FP8 KV cache halves KV VRAM & bandwidth vs FP16 while improving precision over Q8_0 scaling, allowing much longer context windows inside 24 GiB alongside 35B MoE models.
+- **Plan:**
+  - [ ] Add SM89 FP8 instruction encodings and verification coverage to `00-engine/tools/sass-toolchain/`.
+  - [ ] Implement FP8 (`E4M3`) KV cache (`--kv-fp8`) with emulator + live RTX 4090 logit parity and throughput/context-length benchmarks.
+  - [ ] Evaluate SM89 FP8 GEMM prefill kernels for FP8 GGUF/weight tensors.
+
+### 5. Bare-Metal RTX 4090 OS & `00-engine` Quality Polish
+- **Plan:**
+  - [ ] Fix `00-engine` items from [BUGS.md](BUGS.md) (`M2` SASS hazard verifier strictness/SM120 list, `M8` `test-cpu` dependency & top-level `BOOTX64_QWEN35.EFI` copy, stale Ampere banner strings in `boot-legacy`).
+  - [ ] Tier 3 Tiny-C extensions from [runs/TIER1_TIER2_PLAN.md](runs/TIER1_TIER2_PLAN.md) (`struct`, fixed/float math or `float`, dynamic buffer helpers) with strict host TDD and AD10X EFI verification.

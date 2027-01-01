@@ -472,17 +472,18 @@ Q8_GEMV_1W k_gemv_q8_dp4a, 2
 %endmacro
 
 ; c0[0x160]: down weights, normalized X, low output, inject weights,
-; inject output (five pointers). 130 CTAs of two warps, K=8192.
+; inject output (five pointers). (130, batch) CTAs of two warps, K=8192.
 KERNEL k_resident_hc_q8
     S_S2R             R0, SR_TID_X, CTRL_WR(0,1)
     S_S2R             R1, SR_CTAID_X, CTRL_WR(1,1)
+    S_S2R             R16, SR_CTAID_Y, CTRL_WR(2,1)
     S_MOV_C0          R6, 0x160, CTRL_ALU(1)
     S_MOV_C0          R7, 0x164, CTRL_ALU(1)
     S_MOV_C0          R8, 0x168, CTRL_ALU(1)
     S_MOV_C0          R9, 0x16c, CTRL_ALU(1)
     S_MOV_C0          R38, 0x170, CTRL_ALU(1)
     S_MOV_C0          R39, 0x174, CTRL_ALU(1)
-    S_SHF_R_U32_I     R14, R0, 5, CTRL_WAIT(3,1)
+    S_SHF_R_U32_I     R14, R0, 5, CTRL_WAIT(7,1)
     S_LOP3_I          R0, R0, 31, LOP3_AND, ALU
     S_IMAD_I          R1, R1, 2, R14, ALU
     S_ISETP_U32_I     CMP_GE, P5, R1, 256, CTRL_YLD(13)
@@ -491,8 +492,11 @@ KERNEL k_resident_hc_q8
     S_MOV_C0          R38, 0x180, CTRL_ALU(1), PRED_P5
     S_MOV_C0          R39, 0x184, CTRL_ALU(1), PRED_P5
     S_LOP3_I          R1, R1, 255, LOP3_AND, ALU
-    S_IMAD_WIDE_U32_I R38, R1, 4, R38, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R38, R16, 1024, R38, CTRL_ALU(1), PRED_NP5
+    S_IMAD_WIDE_U32_I R38, R16, 16, R38, CTRL_ALU(1), PRED_P5
+    S_IMAD_WIDE_U32_I R8, R16, 32768, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I R6, R1, 8704, R6, ALU
+    S_IMAD_WIDE_U32_I R38, R1, 4, R38, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I R8, R0, 32, R8, CTRL_ALU(1)
     S_SHF_R_U32_I     R14, R0, 2, CTRL_ALU(1)
     S_LOP3_I          R15, R0, 3, LOP3_AND, ALU

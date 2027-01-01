@@ -1622,10 +1622,17 @@ emit_hc_read:
     test r14,r14
     jz .separate
     mov rax,[target_pool]
+    test rax,rax
+    jz .separate
     cmp rax,[dec_pool]
+    je .resident_pool_ok
+    cmp rax,[mtp_verify_pool]
     jne .separate
+.resident_pool_ok:
     cmp qword [batch],1
-    jne .separate
+    jb .separate
+    cmp qword [batch],65535
+    ja .separate
     cmp qword [hc_dim],8192
     jne .separate
     cmp qword [hc_lr],256
@@ -1651,6 +1658,9 @@ emit_hc_read:
     ARG64_AT 16,[s_hc_lo]
     WEIGHT_VA 24,r14
     ARG64_AT 32,[s_hc_inj]
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
     extern k_resident_hc_q8
     OP_EX k_resident_hc_q8,130,64,104,1024
     jmp .resident_up
