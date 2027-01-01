@@ -19,6 +19,8 @@
 %define AGENT_TOOL_OUT_CAP      4096    ; 4 KiB tool_run captured tool_out() buffer
 %define AGENT_CUSTOM_SYS_CAP    4096    ; 4 KiB custom /system prompt buffer
 %define AGENT_PROMPT_FILE_CAP   16384   ; 16 KiB /prompt <file> buffer
+%define AGENT_HIST_TOK_CAP      65536   ; 64K token history for /undo & /retry
+%define AGENT_TURN_MAX          64
 %define AGENT_MAX_KV_PAIRS      16
 %ifndef COMPACT_BUILD_CAP
 %define COMPACT_BUILD_CAP       12288
@@ -3918,6 +3920,7 @@ agent_run_steps:
 .no_ttft_t0:
     lea rdi,[agent_tok_ids]
     mov rsi,r12
+    call agent_hist_append_slice
     call llm_hal_prefill
 
     mov dword [q35_hud_metrics+HM_INFERRING],2
@@ -4090,6 +4093,7 @@ agent_run_steps:
     jae .step_len_lim
 .ftc_commit:
     mov edi,r13d
+    call agent_hist_append_one
     call llm_hal_commit_last
     xor ebx,ebx
     mov rax,[q35_hud_metrics+HM_CTX_MAX]
@@ -4113,6 +4117,7 @@ agent_run_steps:
     inc rbx
     lea rdi,[agent_tok_ids]
     mov rsi,rbx
+    call agent_hist_append_slice
     call llm_hal_prefill
     add [ag_tot_prompt_toks],rbx
     mov byte [ag_in_think],0
@@ -4144,6 +4149,7 @@ agent_run_steps:
     mov [rsp+24],eax
 .no_t0:
     mov edi,r13d
+    call agent_hist_append_one
     call llm_hal_decode_step
     mov r13d,eax
     mov dx,[timer_port]
@@ -4160,6 +4166,7 @@ agent_run_steps:
 .handle_tool:
     ; Commit last token (end of </tool_call>) into KV cache!
     mov edi,r13d
+    call agent_hist_append_one
     call llm_hal_commit_last
 .handle_tool_nocommit:
     cmp byte [ag_coding_shown],0
@@ -4263,6 +4270,7 @@ agent_run_steps:
     ; A prompt or tool result that does not fit. The turn is incomplete in the KV
     ; cache, so the next one starts afresh.
     call llm_hal_reset
+    call agent_hist_reset
     mov byte [agent_kv_started],0
     cmp dword [rsp+40],0
     jne .llp_no_ui
@@ -4273,6 +4281,7 @@ agent_run_steps:
 
 .step_len_lim:
     mov edi,r13d
+    call agent_hist_append_one
     call llm_hal_commit_last
     cmp byte [ag_coding_shown],0
     je .ll_no_cod
@@ -4353,6 +4362,7 @@ agent_run_steps:
     mov edi,[llm_info_cur+LLM_INFO_TOK_THINK_E]
     test edi,edi
     jz .llp_not_thk
+    call agent_hist_append_one
     call llm_hal_commit_last
 .llp_not_thk:
     cmp dword [rsp+40],0
@@ -4598,10 +4608,17 @@ agent_run_tui_turn:
     mov edi,CTAG_TEXT
     call wm_chat_set_tag
     call llm_hal_reset
+    call agent_hist_reset
     call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
 .ctx_ok:
+    cmp byte [agent_kv_started],0
+    jne .save_turn_meta
+    call agent_hist_reset
+.save_turn_meta:
+    mov rdi,r12
+    call agent_hist_begin_turn
     lea rbx,[agent_tok_ids]             ; cur out_ids
     mov r15,AGENT_TOK_CAP               ; rem cap
 
@@ -5061,6 +5078,7 @@ os_main_run:
     jz .chk_clear
     ; Full factory reset: KV, theme, all RAM-FS apps & Web UI, effort/tools, HUD, chat!
     call llm_hal_reset
+    call agent_hist_reset
     call compact_init
 %ifdef USB_MSC
     call chat_store_init
@@ -5099,6 +5117,7 @@ os_main_run:
     test eax,eax
     jz .chk_compact
     call llm_hal_reset
+    call agent_hist_reset
     call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
@@ -6191,6 +6210,24 @@ os_main_run:
     test eax,eax
     jnz .os_lp
 
+    lea rdi,[agent_input_buf]
+    call agent_cmd_undo
+    test eax,eax
+    jnz .os_lp
+
+    lea rdi,[agent_input_buf]
+    call agent_cmd_retry
+    cmp eax,1
+    je .os_lp
+    cmp eax,2
+    jne .chk_prompt_file
+    lea rdi,[agent_last_prompt]
+    mov esi,12288
+    movzx edx,byte [agent_tools_on]
+    call agent_run_tui_turn
+    jmp .os_lp
+.chk_prompt_file:
+
 %ifdef USB_MSC
     lea rdi,[agent_input_buf]
     call agent_cmd_prompt_file
@@ -6518,6 +6555,7 @@ agent_cmd_system:
     mov byte [rdi],0
     ; Reset KV cleanly so the new system prompt takes effect on the next turn
     call llm_hal_reset
+    call agent_hist_reset
     call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
@@ -6566,6 +6604,7 @@ agent_cmd_system:
 .do_clear:
     mov byte [agent_custom_sys],0
     call llm_hal_reset
+    call agent_hist_reset
     call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
@@ -6606,6 +6645,7 @@ agent_cmd_system:
     rep movsb
     mov byte [rdi],0
     call llm_hal_reset
+    call agent_hist_reset
     call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
@@ -6759,3 +6799,288 @@ agent_cmd_prompt_file:
     pop rbx
     ret
 %endif
+
+; ----------------------------------------------------------------------------
+; Turn Token History & /undo, /retry Support (works with hybrid DeltaNet + KV)
+; ----------------------------------------------------------------------------
+agent_hist_reset:
+    mov dword [agent_hist_len],0
+    mov dword [agent_turn_cnt],0
+    mov byte [agent_hist_overflow],0
+    ret
+
+; agent_hist_begin_turn(rdi=prompt_zstr): saves last prompt & pushes pre-turn boundary
+agent_hist_begin_turn:
+    push rbx
+    push rcx
+    push rsi
+    push rdi
+    lea rbx,[agent_last_prompt]
+    cmp rdi,rbx
+    je .push_bound
+    xor ecx,ecx
+.cp_lp:
+    cmp ecx,4095
+    jae .cp_end
+    mov al,[rdi+rcx]
+    mov [rbx+rcx],al
+    test al,al
+    jz .cp_done
+    inc ecx
+    jmp .cp_lp
+.cp_end:
+    mov byte [rbx+rcx],0
+.cp_done:
+    mov [agent_last_prompt_len],ecx
+.push_bound:
+    mov eax,[agent_turn_cnt]
+    cmp eax,AGENT_TURN_MAX
+    jb .store_b
+    xor ecx,ecx
+.sh_lp:
+    cmp ecx,AGENT_TURN_MAX-1
+    jae .sh_done
+    lea rbx,[agent_turn_starts]
+    mov edx,[rbx+rcx*4+4]
+    mov [rbx+rcx*4],edx
+    lea rbx,[agent_turn_need_end]
+    mov dl,[rbx+rcx+1]
+    mov [rbx+rcx],dl
+    inc ecx
+    jmp .sh_lp
+.sh_done:
+    mov eax,AGENT_TURN_MAX-1
+.store_b:
+    mov edx,[agent_hist_len]
+    lea rbx,[agent_turn_starts]
+    mov [rbx+rax*4],edx
+    mov dl,[agent_need_im_end]
+    lea rbx,[agent_turn_need_end]
+    mov [rbx+rax],dl
+    inc eax
+    mov [agent_turn_cnt],eax
+    pop rdi
+    pop rsi
+    pop rcx
+    pop rbx
+    ret
+
+; agent_hist_append_one(edi=tok_id): preserves all registers; no-op in HTTP mode
+agent_hist_append_one:
+    cmp byte [ag_step_http],0
+    jne .ret
+    cmp byte [agent_hist_overflow],0
+    jne .ret
+    push rax
+    push rdx
+    mov eax,[agent_hist_len]
+    cmp eax,AGENT_HIST_TOK_CAP
+    jae .ovf
+    lea rdx,[agent_hist_toks]
+    mov [rdx+rax*4],edi
+    inc eax
+    mov [agent_hist_len],eax
+    pop rdx
+    pop rax
+.ret:
+    ret
+.ovf:
+    mov byte [agent_hist_overflow],1
+    pop rdx
+    pop rax
+    ret
+
+; agent_hist_append_slice(rdi=ids_ptr, rsi=cnt): preserves all registers; no-op in HTTP mode
+agent_hist_append_slice:
+    cmp byte [ag_step_http],0
+    jne .ret
+    cmp byte [agent_hist_overflow],0
+    jne .ret
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    mov eax,[agent_hist_len]
+    mov rdx,rsi
+    add rax,rdx
+    cmp rax,AGENT_HIST_TOK_CAP
+    ja .ovf
+    mov eax,[agent_hist_len]
+    mov rcx,rsi
+    mov rsi,rdi
+    lea rdi,[agent_hist_toks]
+    lea rdi,[rdi+rax*4]
+    rep movsd
+    add [agent_hist_len],edx
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+.ret:
+    ret
+.ovf:
+    mov byte [agent_hist_overflow],1
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
+; agent_rewind_last_turn() -> eax: 1=rewound (r8d=old_len, r9d=new_len), 0=none, -1=overflow
+agent_rewind_last_turn:
+    push rbx
+    push r12
+    push r13
+    cmp byte [agent_hist_overflow],0
+    jne .ovf
+    mov eax,[agent_turn_cnt]
+    test eax,eax
+    jz .none
+    dec eax
+    mov [agent_turn_cnt],eax
+    lea rbx,[agent_turn_starts]
+    mov r12d,[rbx+rax*4]
+    lea rbx,[agent_turn_need_end]
+    movzx r13d,byte [rbx+rax]
+    mov ebx,[agent_hist_len]
+    mov [agent_hist_len],r12d
+
+    call llm_hal_reset
+    call compact_clear_tail
+    test r12d,r12d
+    jz .to_empty
+    xor ecx,ecx
+.rp_lp:
+    cmp ecx,r12d
+    jae .rp_done
+    mov eax,r12d
+    sub eax,ecx
+    cmp eax,512
+    jbe .rp_sz
+    mov eax,512
+.rp_sz:
+    push rcx
+    push rax
+    lea rdi,[agent_hist_toks]
+    lea rdi,[rdi+rcx*4]
+    mov rsi,rax
+    call llm_hal_prefill
+    pop rax
+    pop rcx
+    add ecx,eax
+    jmp .rp_lp
+.rp_done:
+    mov byte [agent_kv_started],1
+    mov [agent_need_im_end],r13b
+    jmp .ok
+.to_empty:
+    mov byte [agent_kv_started],0
+    mov byte [agent_need_im_end],0
+.ok:
+    mov r8d,ebx
+    mov r9d,r12d
+    mov eax,1
+    jmp .ret
+.none:
+    xor eax,eax
+    jmp .ret
+.ovf:
+    mov eax,-1
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; agent_cmd_undo(rdi=cmd_zstr) -> eax = 1 if /undo handled, 0 otherwise
+agent_cmd_undo:
+    push rbx
+    push r12
+    lea rsi,[k_os_c_undo]
+    call tc_streq
+    test eax,eax
+    jz .no
+    call agent_rewind_last_turn
+    mov ebx,r8d
+    mov r12d,r9d
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    pop rax
+    test eax,eax
+    jz .none
+    js .ovf
+    lea rdi,[k_os_undo_ok0]
+    call wm_chat_puts
+    mov edi,ebx
+    call wm_chat_print_u64
+    lea rdi,[k_os_undo_ok1]
+    call wm_chat_puts
+    mov edi,r12d
+    call wm_chat_print_u64
+    lea rdi,[k_os_undo_ok2]
+    call wm_chat_puts
+    jmp .done
+.none:
+    lea rdi,[k_os_undo_none]
+    call wm_chat_puts
+    jmp .done
+.ovf:
+    lea rdi,[k_os_undo_ovf]
+    call wm_chat_puts
+.done:
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.no:
+    xor eax,eax
+.ret:
+    pop r12
+    pop rbx
+    ret
+
+; agent_cmd_retry(rdi=cmd_zstr) -> eax: 0=not /retry, 1=handled (nothing/err), 2=rewound & ready to rerun
+agent_cmd_retry:
+    lea rsi,[k_os_c_retry]
+    call tc_streq
+    test eax,eax
+    jz .no
+    cmp dword [agent_last_prompt_len],0
+    je .none
+    call agent_rewind_last_turn
+    test eax,eax
+    jz .none
+    js .ovf
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_retry_go]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,2
+    ret
+.none:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_retry_none]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    ret
+.ovf:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_undo_ovf]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret

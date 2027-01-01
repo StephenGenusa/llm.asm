@@ -1122,6 +1122,18 @@ _start:
     test eax,eax
     jnz run_tui_stats_ttft
 
+    mov rdi,r12
+    lea rsi,[k_cmd_undo_multi]
+    call cstr_eq
+    test eax,eax
+    jnz run_undo_multi
+
+    mov rdi,r12
+    lea rsi,[k_cmd_retry_turn]
+    call cstr_eq
+    test eax,eax
+    jnz run_retry_turn
+
     jmp fail
 
 .run_inspect:
@@ -2600,6 +2612,7 @@ mock_reset_nop:
     ret
 
 mock_prefill_nop:
+    add [mock_prefill_toks],esi
     ret
 
 mock_greedy_ttft:
@@ -2904,6 +2917,188 @@ run_tui_stats_ttft:
     mov eax,60
     syscall
 
+run_undo_multi:
+    call setup_sys_mock_hal
+    call agent_hist_reset
+    mov byte [agent_kv_started],0
+
+    ; 1. /undo on empty history
+    lea rdi,[k_os_c_undo]
+    call agent_cmd_undo
+    mov r12d,eax                        ; empty_rc
+    mov r13d,[agent_turn_cnt]           ; empty_turns
+
+    ; 2. Run turn 1 ("first q")
+    lea rdi,[k_t_q1]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+    mov r15d,[agent_hist_len]           ; after_t1_hist
+
+    ; 3. Run turn 2 ("second q")
+    lea rdi,[k_t_q2]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+    mov ebx,[agent_turn_cnt]            ; after_t2_turns
+    mov ebp,[agent_hist_len]            ; after_t2_hist
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+16384]
+    lea rsi,[k_um_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_um_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_um_j2]
+    call http_buf_puts
+    mov eax,r15d
+    call http_buf_u64
+    lea rsi,[k_um_j3]
+    call http_buf_puts
+    mov eax,ebx
+    call http_buf_u64
+    lea rsi,[k_um_j4]
+    call http_buf_puts
+    mov eax,ebp
+    call http_buf_u64
+
+    ; 4. First /undo -> rewinds to turn 1 and replays via prefill
+    mov dword [mock_prefill_toks],0
+    push rdi
+    lea rdi,[k_os_c_undo]
+    call agent_cmd_undo
+    pop rdi
+    lea rsi,[k_um_j5]
+    call http_buf_puts
+    mov eax,[agent_turn_cnt]
+    call http_buf_u64
+    lea rsi,[k_um_j6]
+    call http_buf_puts
+    mov eax,[agent_hist_len]
+    call http_buf_u64
+    lea rsi,[k_um_j7]
+    call http_buf_puts
+    movzx eax,byte [agent_kv_started]
+    call http_buf_u64
+    lea rsi,[k_um_j8]
+    call http_buf_puts
+    mov eax,[mock_prefill_toks]
+    call http_buf_u64
+
+    ; 5. Second /undo -> rewinds to 0, kv_started=0
+    push rdi
+    lea rdi,[k_os_c_undo]
+    call agent_cmd_undo
+    pop rdi
+    lea rsi,[k_um_j9]
+    call http_buf_puts
+    mov eax,[agent_turn_cnt]
+    call http_buf_u64
+    lea rsi,[k_um_j10]
+    call http_buf_puts
+    mov eax,[agent_hist_len]
+    call http_buf_u64
+    lea rsi,[k_um_j11]
+    call http_buf_puts
+    movzx eax,byte [agent_kv_started]
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_retry_turn:
+    call setup_sys_mock_hal
+    call agent_hist_reset
+    mov dword [agent_last_prompt_len],0
+    mov byte [agent_kv_started],0
+
+    ; 1. /retry when empty -> rc=1
+    lea rdi,[k_os_c_retry]
+    call agent_cmd_retry
+    mov r12d,eax                        ; rc_empty
+
+    ; 2. Run 2 turns
+    lea rdi,[k_t_q1]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+    mov r15d,[agent_hist_len]           ; after_t1_hist
+
+    lea rdi,[k_t_q_retry]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+
+    ; 3. /retry -> rc=2, rewinds to turn 1, agent_last_prompt intact
+    lea rdi,[k_os_c_retry]
+    call agent_cmd_retry
+    mov r13d,eax                        ; rc_retry
+    mov ebx,[agent_turn_cnt]            ; turns_after_rewind
+    mov ebp,[agent_hist_len]            ; hist_after_rewind
+
+    ; 4. Re-run agent_last_prompt (simulating .os_lp dispatch)
+    lea rdi,[agent_last_prompt]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+16384]
+    lea rsi,[k_rt_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_rt_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_rt_j2]
+    call http_buf_puts
+    lea rsi,[agent_last_prompt]
+    mov edx,[agent_last_prompt_len]
+    call json_escape_append
+    lea rsi,[k_rt_j3]
+    call http_buf_puts
+    mov eax,r15d
+    call http_buf_u64
+    lea rsi,[k_rt_j4]
+    call http_buf_puts
+    mov eax,ebx
+    call http_buf_u64
+    lea rsi,[k_rt_j5]
+    call http_buf_puts
+    mov eax,ebp
+    call http_buf_u64
+    lea rsi,[k_rt_j6]
+    call http_buf_puts
+    mov eax,[agent_turn_cnt]
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
 fail:
     mov edi,1
     mov eax,60
@@ -3139,6 +3334,30 @@ k_pf_j3:            db ',"buf_fallback":"',0
 k_pf_j4:            db '","rc_miss":',0
 k_pf_j5:            db ',"rc_usage":',0
 k_tt_j0:            db '{"chat_out":"',0
+k_cmd_undo_multi:   db 'undo_multi',0
+k_cmd_retry_turn:   db 'retry_turn',0
+k_t_q1:             db 'first question',0
+k_t_q2:             db 'second question',0
+k_t_q_retry:        db 'explain closures',0
+k_um_j0:            db '{"empty_rc":',0
+k_um_j1:            db ',"empty_turns":',0
+k_um_j2:            db ',"after_t1_hist":',0
+k_um_j3:            db ',"after_t2_turns":',0
+k_um_j4:            db ',"after_t2_hist":',0
+k_um_j5:            db ',"u1_turns":',0
+k_um_j6:            db ',"u1_hist":',0
+k_um_j7:            db ',"u1_kv_started":',0
+k_um_j8:            db ',"u1_replayed":',0
+k_um_j9:            db ',"u2_turns":',0
+k_um_j10:           db ',"u2_hist":',0
+k_um_j11:           db ',"u2_kv_started":',0
+k_rt_j0:            db '{"rc_empty":',0
+k_rt_j1:            db ',"rc_retry":',0
+k_rt_j2:            db ',"retry_prompt":"',0
+k_rt_j3:            db '","after_t1_hist":',0
+k_rt_j4:            db ',"turns_after_rewind":',0
+k_rt_j5:            db ',"hist_after_rewind":',0
+k_rt_j6:            db ',"turns_after_rerun":',0
 
 section .bss
 alignb 8
@@ -3172,3 +3391,4 @@ mock_fat_in_prompts: resd 1
 wm_cap_on:          resd 1
 wm_cap_len:         resd 1
 wm_cap_buf:         resb 4096
+mock_prefill_toks:  resd 1

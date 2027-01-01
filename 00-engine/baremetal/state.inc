@@ -489,6 +489,15 @@ ag_kv_keys:         resb 16 * 32
 ag_kv_vals:         resb 16 * 64
 agent_input_buf:    resb 1024
 agent_custom_sys:   resb 4096
+agent_last_prompt:  resb 4096
+agent_last_prompt_len: resd 1
+agent_hist_len:     resd 1
+agent_turn_cnt:     resd 1
+agent_hist_overflow: resb 1
+agent_turn_need_end: resb 64
+alignb 4
+agent_turn_starts:  resd 64
+agent_hist_toks:    resd 65536
 %ifdef USB_MSC
 agent_prompt_file_buf: resb 16384
 %endif

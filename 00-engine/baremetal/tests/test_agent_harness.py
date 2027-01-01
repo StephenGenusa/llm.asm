@@ -392,6 +392,34 @@ class AgentHarnessJsonTests(unittest.TestCase):
         data = self.run_tool("tui_stats_ttft")
         self.assertIn("| ttft 42 ms | ctx=", data["chat_out"])
 
+    def test_slash_undo_multi_turn_and_empty(self):
+        data = self.run_tool("undo_multi")
+        # Initially empty -> undo returns handled=1, undone=0
+        self.assertEqual(data["empty_rc"], 1)
+        self.assertEqual(data["empty_turns"], 0)
+        # After 2 turns: turn 1 recorded N1 tokens, turn 2 recorded N2 > N1 tokens
+        self.assertEqual(data["after_t2_turns"], 2)
+        self.assertGreater(data["after_t2_hist"], data["after_t1_hist"])
+        # First /undo rewinds back to exact turn-1 token count and replays via prefill
+        self.assertEqual(data["u1_turns"], 1)
+        self.assertEqual(data["u1_hist"], data["after_t1_hist"])
+        self.assertEqual(data["u1_kv_started"], 1)
+        self.assertEqual(data["u1_replayed"], data["after_t1_hist"])
+        # Second /undo rewinds to 0 tokens and resets kv_started=0 (no replay needed)
+        self.assertEqual(data["u2_turns"], 0)
+        self.assertEqual(data["u2_hist"], 0)
+        self.assertEqual(data["u2_kv_started"], 0)
+
+    def test_slash_retry_rewinds_and_reruns_last_prompt(self):
+        data = self.run_tool("retry_turn")
+        self.assertEqual(data["rc_empty"], 1)
+        self.assertEqual(data["rc_retry"], 2)
+        self.assertEqual(data["retry_prompt"], "explain closures")
+        self.assertEqual(data["turns_after_rewind"], 1)
+        self.assertEqual(data["hist_after_rewind"], data["after_t1_hist"])
+        # Re-running the turn with retry_prompt restores 2 turns cleanly
+        self.assertEqual(data["turns_after_rerun"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

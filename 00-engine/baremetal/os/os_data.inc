@@ -733,7 +733,7 @@ k_os_st_4:         db ' | experts=',0
 k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
                    db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs or the hints at the bottom to switch, an app in the launcher to run it; wheel scrolls the chat',10
                    db 'Cmds: /reset /clear /compact [focus|auto on|off] /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
-                   db '      /system [show|clear|<text>|load <file>]  /delete name (the app, the doc and the saved files of that name)',10
+                   db '      /system [show|clear|<text>|load <file>]  /undo  /retry  /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
                    db '      /prompt <file> (load a UTF-8 prompt file from USB FAT32, e.g. /PROMPTS/TASK.TXT)',10
                    db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
@@ -797,6 +797,15 @@ k_os_pf_err:       db '[prompt file error: ',0
 k_os_pf_empty:     db '[prompt file is empty]',10,0
 %endif
 k_os_sys_nl2:      db 10,10,0
+k_os_c_undo:       db '/undo',0
+k_os_c_retry:      db '/retry',0
+k_os_undo_none:    db '[nothing to undo]',10,0
+k_os_undo_ovf:     db '[undo unavailable: history > 64K tok; use /clear]',10,0
+k_os_undo_ok0:     db '[undone turn: ',0
+k_os_undo_ok1:     db ' -> ',0
+k_os_undo_ok2:     db ' tok]',10,0
+k_os_retry_none:   db '[nothing to retry]',10,0
+k_os_retry_go:     db '[retrying last prompt...]',10,0
 k_os_shot_ok_pre:  db '[saved /SHOTS/',0
 k_os_shot_ok_suf:  db ']',10,0
 k_os_shot_err_pre: db '[screenshot: ',0
