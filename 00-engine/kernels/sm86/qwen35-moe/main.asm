@@ -87,7 +87,7 @@ extern gpu_init,gpu_alloc,gpu_fill_qmd_base,gpu_submit_compute,gpu_wait_u64,gpu_
 extern gpu_qmd_to_v5
 %endif
 extern sys_openat_ro,sys_close,sys_fstat,sys_mmap_file,sys_write_all
-extern write_f64_2dp,parse_f32,exp_f64
+extern write_cstr,write_u64,write_f64_2dp,parse_f32,exp_f64
 extern sys_write_str,sys_print_u64,str_eq,str_len,parse_u64,sys_clock_ns
 extern sass_begin,sass_end
 %ifdef PROFILE_QMD
@@ -243,7 +243,8 @@ extern k_moe_down_q5k_q8_shared_2w_ef
 %endif
 %endif
 section .rodata
-usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
+usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | -f FILE | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
+    db '  [--prompt-file FILE] [--system TEXT | --system-file FILE] [--stats]',10
 %ifdef INDEXED_MTP
     db '  [--mtp | --no-mtp] (--mtp: indexed Qwen4 IQ + PLE, greedy FP16 KV)',10
 %endif
@@ -298,6 +299,11 @@ count_opt: db '-n',0
 chat_opt: db '--chat',0
 raw_opt: db '--raw',0
 prompt_opt: db '-p',0
+f_opt: db '-f',0
+prompt_file_opt: db '--prompt-file',0
+system_opt: db '--system',0
+system_file_opt: db '--system-file',0
+stats_opt: db '--stats',0
 nothink_opt: db '--no-think',0
 detok_opt: db '--detokenize',0
 tokenize_opt: db '--tokenize',0
@@ -383,6 +389,11 @@ _start:
     OPTION chunk_opt,.chunk
     OPTION count_opt,.count
     OPTION prompt_opt,.prompt
+    OPTION f_opt,.prompt_file
+    OPTION prompt_file_opt,.prompt_file
+    OPTION system_opt,.system
+    OPTION system_file_opt,.system_file
+    OPTION stats_opt,.stats
     OPTION chat_opt,.chat
     OPTION raw_opt,.raw
     OPTION nothink_opt,.nothink
@@ -458,6 +469,23 @@ _start:
 .prompt:
     call next_option
     mov [prompt_text],rdi
+    mov qword [prompt_file],0
+    jmp .options
+.prompt_file:
+    call next_option
+    mov [prompt_file],rdi
+    jmp .options
+.system:
+    call next_option
+    mov [system_text],rdi
+    mov qword [system_file],0
+    jmp .options
+.system_file:
+    call next_option
+    mov [system_file],rdi
+    jmp .options
+.stats:
+    mov byte [stats_mode],1
     jmp .options
 .chat:
     mov byte [chat_mode],1
@@ -566,6 +594,8 @@ _start:
     mov rdi,[model_path]
     test rdi,rdi
     jz usage_error
+    call load_cli_text_files
+    mov rdi,[model_path]
     call gg_open
     mov rdi,[ple_path]
     test rdi,rdi
@@ -751,7 +781,6 @@ fatal:
 %ifdef Q4_BATCH_TRACE
 ; Count actual kernel entries in the initial host image, before prefill
 ; reuses qmd_host. These are graph sizes, not completed token counts.
-extern write_cstr,write_u64
 section .rodata
 hc_pairs_msg: db 'Q4_RESIDENT hc_pairs=',0
 hc_qmds_msg:  db ' qmds=',0

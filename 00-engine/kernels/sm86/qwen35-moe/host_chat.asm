@@ -1,4 +1,5 @@
 section .rodata
+system_role: db 'system',10
 user_role: db 'user',10
 assistant_role: db 'assistant',10
 lf: db 10
@@ -19,11 +20,25 @@ stats_end: db ', mtp_end_checks = ',0
 %endif
 stats_slash: db ' / ',0
 capacity_msg: db 'Context capacity reached',10,0
+file_open_err: db 'Cannot open input text file',10,0
+file_read_err: db 'Failed reading input text file',10,0
+file_big_err: db 'Input text file exceeds maximum size',10,0
+turn_stats_hdr: db '[stats: ',0
+turn_stats_tok: db ' tok | ',0
+turn_stats_ttft: db ' tok/s | ttft ',0
+turn_stats_ctx: db ' ms | ctx ',0
+turn_stats_slash: db '/',0
+turn_stats_end: db ']',10,0
+ms_scale: dq 1.0e6
 section .data
 prefill_limit: dq 512
 section .bss
 ids_file: resq 1
 prompt_text: resq 1
+prompt_file: resq 1
+system_text: resq 1
+system_file: resq 1
+sys_len_cur: resq 1
 chat_mode: resb 1
 raw_mode: resb 1
 no_think: resb 1
@@ -31,7 +46,10 @@ encode_mode: resb 1
 show_ids: resb 1
 bench_mode: resb 1
 dump_mode: resb 1
+stats_mode: resb 1
 input_line: resb TEXT_CAP+1
+prompt_file_buf: resb TEXT_CAP
+system_file_buf: resb TEXT_CAP
 remaining: resq 1
 next_id: resd 1
 processed: resq 1
@@ -39,6 +57,9 @@ chunk_input: resq 1
 chunk_remaining: resq 1
 chunk_sz: resq 1
 timer: resq 1
+turn_t0: resq 1
+turn_t1: resq 1
+turn_gen: resq 1
 section .text
 %macro PUSH_ID 1
     mov eax,[%1]
@@ -49,7 +70,84 @@ section .text
     mov edx,%2
     call encode_text
 %endmacro
+; Read UTF-8 text file RDI into RSI (at most RDX bytes), NUL-terminate.
+; Exits via fatal on open/read error or size > RDX.
+read_text_file:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,8
+    mov r13,rsi
+    mov r14,rdx
+    call sys_openat_ro
+    test rax,rax
+    js .open_err
+    mov r12,rax
+    xor ebx,ebx
+.read:
+    mov rdx,r14
+    inc rdx
+    sub rdx,rbx
+    lea rsi,[r13+rbx]
+    mov rdi,r12
+    xor eax,eax
+    syscall
+    cmp rax,-4
+    je .read
+    test rax,rax
+    js .read_err
+    jz .eof
+    add rbx,rax
+    cmp rbx,r14
+    ja .too_big
+    jmp .read
+.eof:
+    mov byte [r13+rbx],0
+    mov rdi,r12
+    call sys_close
+    mov rax,rbx
+    add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.too_big:
+    mov rdi,r12
+    call sys_close
+    lea rdi,[file_big_err]
+    jmp fatal
+.read_err:
+    mov rdi,r12
+    call sys_close
+    lea rdi,[file_read_err]
+    jmp fatal
+.open_err:
+    lea rdi,[file_open_err]
+    jmp fatal
+
+load_cli_text_files:
+    mov rdi,[prompt_file]
+    test rdi,rdi
+    jz .no_prompt_file
+    lea rsi,[prompt_file_buf]
+    mov edx,TEXT_CAP-64
+    call read_text_file
+    mov qword [prompt_text],prompt_file_buf
+.no_prompt_file:
+    mov rdi,[system_file]
+    test rdi,rdi
+    jz .no_system_file
+    lea rsi,[system_file_buf]
+    mov edx,TEXT_CAP-64
+    call read_text_file
+    mov qword [system_text],system_file_buf
+.no_system_file:
+    ret
+
 build_turn:
+    mov qword [sys_len_cur],0
     mov rdi,[ids_file]
     test rdi,rdi
     jnz read_ids
@@ -60,7 +158,27 @@ build_turn:
     je .first
     PUSH_ID tok_end
     LITERAL lf,1
+    jmp .user_hdr
 .first:
+    mov rax,[system_text]
+    test rax,rax
+    jz .user_hdr
+    cmp byte [rax],0
+    je .user_hdr
+    mov rdi,rax
+    call str_len
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov [sys_len_cur],rax
+    lea rdi,[text_ids]
+    PUSH_ID tok_start
+    LITERAL system_role,7
+    mov rsi,[system_text]
+    mov rdx,[sys_len_cur]
+    call encode_text
+    PUSH_ID tok_end
+    LITERAL lf,1
+.user_hdr:
     PUSH_ID tok_start
     LITERAL user_role,5
 .content:
@@ -75,7 +193,11 @@ build_turn:
 %ifdef Q4_MIXED
 .have_length:
 %endif
-    cmp rax,TEXT_CAP-32
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov rcx,rax
+    add rcx,[sys_len_cur]
+    cmp rcx,TEXT_CAP-64
     ja bad_vocab
     mov rdx,rax
     lea rdi,[text_ids]
@@ -147,6 +269,9 @@ run_turn:
     jne run_sampled_turn
 %macro RUN_TURN 1
     call build_turn
+    mov qword [turn_t0],0
+    mov qword [turn_t1],0
+    mov qword [turn_gen],0
     mov rax,[max_seq]
     sub rax,[position]
     cmp rax,[processed]
@@ -163,6 +288,8 @@ run_turn:
     mov rsi,text_ids
     rep movsd
 .skip_hist_pf:
+    call sys_clock_ns
+    mov [turn_t0],rax
     lea rsi,[text_ids]
     mov rdx,[processed]
     call prefill_ids
@@ -188,8 +315,15 @@ run_turn:
 %endif
 .decode_got:
     mov [next_id],eax
+    cmp qword [turn_t1],0
+    jne .got_t1
+    call sys_clock_ns
+    mov [turn_t1],rax
+    mov eax,[next_id]
+.got_t1:
     cmp eax,[tok_end]
     je .end
+    inc qword [turn_gen]
     cmp byte [show_ids],0
     jne .id
     mov edi,eax
@@ -233,11 +367,83 @@ run_turn:
     call sys_write_str
 .end:
     lea rdi,[newline]
-    jmp sys_write_str
+    call sys_write_str
+    cmp byte [stats_mode],0
+    jne print_turn_stats
+    ret
 %endmacro
     RUN_TURN 0
 run_sampled_turn:
     RUN_TURN 1
+
+print_turn_stats:
+    push rbx
+    push r12
+    push r13
+    call sys_clock_ns
+    mov rbx,rax
+    mov edi,2
+    lea rsi,[turn_stats_hdr]
+    call write_cstr
+    mov edi,2
+    mov rsi,[turn_gen]
+    call write_u64
+    mov edi,2
+    lea rsi,[turn_stats_tok]
+    call write_cstr
+    mov r12,[turn_gen]
+    xorpd xmm0,xmm0
+    test r12,r12
+    jz .emit_tps
+    mov r13,rbx
+    sub r13,[turn_t1]
+    cmp r13,1
+    jge .dt_ok
+    mov r13d,1
+.dt_ok:
+    cvtsi2sd xmm0,r12
+    mulsd xmm0,[seconds_scale]
+    cvtsi2sd xmm1,r13
+    divsd xmm0,xmm1
+.emit_tps:
+    mov edi,2
+    call write_f64_2dp
+    mov edi,2
+    lea rsi,[turn_stats_ttft]
+    call write_cstr
+    xorpd xmm0,xmm0
+    mov rax,[turn_t0]
+    test rax,rax
+    jz .emit_ttft
+    mov r13,[turn_t1]
+    test r13,r13
+    cmovz r13,rbx
+    sub r13,rax
+    js .emit_ttft
+    cvtsi2sd xmm0,r13
+    divsd xmm0,[ms_scale]
+.emit_ttft:
+    mov edi,2
+    call write_f64_2dp
+    mov edi,2
+    lea rsi,[turn_stats_ctx]
+    call write_cstr
+    mov edi,2
+    mov rsi,[position]
+    call write_u64
+    mov edi,2
+    lea rsi,[turn_stats_slash]
+    call write_cstr
+    mov edi,2
+    mov rsi,[max_seq]
+    call write_u64
+    mov edi,2
+    lea rsi,[turn_stats_end]
+    call write_cstr
+    pop r13
+    pop r12
+    pop rbx
+    ret
 chat_loop:
     mov qword [prompt_text],input_line
 .read:
