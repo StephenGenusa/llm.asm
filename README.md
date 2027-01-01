@@ -47,7 +47,7 @@ Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux
   </picture></a>
 </p>
 
-[Flagship OS](#beyond-the-os-self-evolving-bare-metal-ai) · [Performance](#verified-bare-metal-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Ecosystem](#ecosystem) · [Contributing](#contributing)
+[Flagship OS](#beyond-the-os-self-evolving-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Ecosystem](#ecosystem) · [Contributing](#contributing)
 
 Also check out [**`alesha-pro/weird-silicon`**](https://github.com/alesha-pro/weird-silicon) for 5 more hardware-level AI experiments (H.264 decoder CNNs, Linux MMU page-table fine-tuning, 0-VRAM `LOP3.LUT` SASS nets, GF(2) CRC32 code resurrection, and 7.4 kbps zero-client-AI talking heads) · Follow on X: [**`@superalesha`**](https://x.com/superalesha)
 
@@ -69,15 +69,15 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 <td width="50%" valign="top">
 
 ### Zero Stack, Cold Silicon to Tokens
-- **No Linux, No CUDA, No `nvidia.ko`, No `libc`:** Pure UEFI x86-64 Ring-0 bootloader ([`loader.asm`](00-engine/baremetal/loader.asm)) initializes private page tables, PCIe BAR0, VBIOS `FWSEC-FRTS`, SEC2, R610 GSP-RM firmware, Ampere `GMMU v2`, and `0xC7C0` Compute / `0xC7B5` DMA channels.
-- **Hand-Assembled `SM86` SASS:** `26,641` custom 128-bit Ampere SASS instruction slots with **`0` scheduler violations** across DP4A quantized GEMV, HMMA/IMMA Tensor Core prefill, Gated DeltaNet recurrence, split-K attention, and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
-- **`64K` Context in `22 GB` VRAM:** Streams **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + `11 GiB` PLE N-gram table via `EFI_BLOCK_IO_PROTOCOL`, MTP `blk.40`, 4-stream Hyper-Connections) with a **`65,536`-token FP16 KV cache** inside **`22,398 / 24,576 MiB`** on a single `RTX 3090`.
+- **No Linux, No CUDA, No `nvidia.ko`, No `libc`:** Pure UEFI x86-64 Ring-0 bootloader ([`loader.asm`](00-engine/baremetal/loader.asm)) initializes private page tables, PCIe BAR0, AD102 VBIOS `FWSEC-FRTS`, SEC2, R610 GSP-RM firmware, `GMMU v2`, and Ada `0xC9C0` Compute / `0xC7B5` DMA channels (with full Ampere `0xC7C0` support preserved).
+- **Hand-Assembled `SM89`/`SM86` SASS:** **`77,185`** custom 128-bit instruction slots across **`254` kernels** with **`0` errors** across DP4A quantized GEMV, HMMA/IMMA Tensor Core prefill, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, Gated DeltaNet recurrence, split-K attention, and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
+- **`64K` Context in `24 GB` VRAM + Adaptive K=1 MTP:** Runs **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + PLE N-gram table, MTP `blk.40`, 4-stream Hyper-Connections) with exact greedy **and sampled** K=1 speculative verification on both Linux and bare-metal RTX 4090, plus automatic FP8 (`E4M3`) KV fallback when VRAM is tight (`1.00 B/elem` — 50% smaller than FP16).
 
 </td>
 <td width="50%" valign="top">
 
 ### Self-Evolving Ring-0 OS & Agent Harness
-- **Built-In Tiny C Compiler, Libraries & RAM-FS:** Compiles a Standard-C subset (`<os.h>` canvas API with clipped `pixel`/`line`/`circle`/`fill_circle`/`fill_tri`, `rgb`, fixed-point `sin256`/`cos256`/`atan2_256`/`isqrt`/`clamp`, `snprintf`/`strcat`/`memcpy`, `rtc_hms`/`rtc_ymd`, `tool_out`, and `#include "name.h"` reusable libraries) in `<1 ms` directly in Ring-0 RAM into bounds-checked 8-byte bytecode inside a `64 KiB` code (`8,192` ops) / `32 KiB` data sandbox (`500,000`-step guard, [`tiny_c.inc`](00-engine/baremetal/os/tiny_c.inc), [`lib_fs.inc`](00-engine/baremetal/os/lib_fs.inc)).
+- **Built-In Tier 1–3 Tiny C Compiler, Libraries & RAM-FS:** Compiles a Standard-C subset — including **`struct`**, `.`/`->`, nested structs, struct arrays, `sizeof(struct T)`, `<os.h>` canvas API (`pixel`/`line`/`circle`/`fill_circle`/`fill_tri`/`rgb`), fixed-point math (`sin256`/`cos256`/`atan2_256`/`isqrt`/`clamp`/`min`/`max`, Q16.16 `fp_mul`/`fp_div`), sandbox-checked strings/parsing (`atoi`/`itoa`/`snprintf`/`strncmp`/`memcmp`/`strcat`/`memcpy`), `rtc_hms`/`rtc_ymd`, `tool_out`, and `#include "name.h"` reusable libraries — in `<1 ms` directly in Ring-0 RAM into bounds-checked 8-byte bytecode inside a `64 KiB` code (`8,192` ops) / `32 KiB` data sandbox (`500,000`-step guard, [`tiny_c.inc`](00-engine/baremetal/os/tiny_c.inc), [`lib_fs.inc`](00-engine/baremetal/os/lib_fs.inc)).
 - **Atomic Hot-Reload, Self-Authored Libraries & Callable Tools:** The model calls `app_write`, `app_patch`, `app_read`, `app_list`, and `app_run` across 16 app slots ([`app_fs.inc`](00-engine/baremetal/os/app_fs.inc)), authors and `lib_selftest()`-verifies reusable C libraries (`lib_write`/`lib_patch`/`lib_list`/`lib_read`/`lib_save`/`lib_load`/`lib_unload`/`lib_delete`, persisted to `/LLMASM/*.H` and loaded before apps on boot), and invokes its own C tools headlessly via `tool_run(name, arg)` (`int on_tool(char *arg)` + `tool_out(char *s)`). Compile or selftest failures never overwrite working code.
 - **Non-Blocking Split-Pane UI (~22 Hz Live Loop):** Left pane holds persistent chat; right pane hosts the `nvtop` GPU HUD (`F1`), RAM-FS App Launcher (`F2`), or running C/Web apps (`F3`, `464x664`). [`wm_bg_pump`](00-engine/baremetal/os/wm_split.inc) ticks active apps at **~22 Hz** and dispatches keys **while Qwen4 generates tokens**.
 - **Live Themes, Reasoning & Ring-0 `:8080` API:** `set_theme` repaints `1280x800` in `<2 ms`; `/effort off|low|high|xhigh` switches visible `[THINK]` reasoning with per-effort thinking-token budgets (`2048`/`4096`/`8192`) **without wiping KV cache**; the pure-NASM TCP/IPv4 stack serves an OpenAI HTTP/SSE API + editable Web UI on `:8080`.
@@ -103,28 +103,42 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 
 ---
 
-## Verified Bare-Metal Performance
+## Verified RTX 4090 Performance
 
-All numbers below were measured on a single **NVIDIA RTX 3090 (24 GB GDDR6X)** with zero Linux kernel, zero `nvidia.ko`, and zero CUDA runtime underneath (plus Linux static ELF comparison runs where noted):
+All primary benchmarks below were measured on a single **NVIDIA GeForce RTX 4090 (`AD102`, `SM89`, 128 SMs, 72 MiB L2, 24 GB GDDR6X)** with zero `libc` and zero `libcuda.so` (see [ROADMAP.md](ROADMAP.md) for full A/B methodology and per-feature deltas):
 
-### Flagship: `Qwen4-35B-A3B` (`UD-IQ4_XS` + 11 GiB PLE, MTP `blk.40`, `64K` FP16 KV)
+### Flagship on RTX 4090: `Qwen4-35B-A3B` (`UD-IQ4_XS` + PLE, Adaptive K=1 MTP, `64K` FP16 KV)
 
 | Metric | Measured Result | Notes |
 |---|---:|---|
-| **VRAM Footprint (`64K` FP16 KV)** | **`22,398 / 24,576 MiB`** | `22 GB` total on 1x RTX 3090 (`65,536` context window + weights + buffers) |
-| **Short-Context Decode** | **`145–150 tok/s`** | Peak **`153.5 tok/s`** bare-metal decode (MTP `K=1`) |
-| **Long-Context Decode (`12.2K` ctx)** | **`134.8 tok/s`** | `121.7 tok/s` at `11.3K` ctx (up from `79.8 tok/s` at `10.1K` after batched split-K + batch-2 GEMV/HMMA) |
-| **Prompt Prefill (`pp512`)** | **`3,093 tok/s`** | HMMA Tensor Core prefill (`Q5_K`, `Q6_K`, `BF16`, grouped `IQ4_XS`/`Q5_K` MoE) |
-| **Custom SM86 SASS Audit** | **`26,641` slots · `0` violations** | Hand-assembled 128-bit Ampere machine code, verified by [`sass-toolchain`](00-engine/tools/sass-toolchain/) |
+| **Greedy Decode (`T=0`, Code)** | **`252.24 tok/s` median** | Peak **`258.02 tok/s`** (**+38.2%** vs `--no-mtp`, `256/256` bit-exact parity) |
+| **Greedy Decode (`T=0`, Prose)** | **`211.23 tok/s` median** | `5/5` consecutive runs `205.6–211.8 tok/s` (max inter-token gap `8.5–10.0 ms`) |
+| **Sampled Decode (`T=0.6`, Code)** | **`240.76 tok/s`** | `top-k=20, top-p=0.95, rp=1.05` (**+34.6%** vs `--no-mtp`, `256/256` exact parity) |
+| **Sampled Decode (`T=0.6`, Prose)** | **`195.64 tok/s`** | Exact sampled K=1 verification (**+9.2%** vs `--no-mtp`, `256/256` exact parity) |
+| **Raw Decode (`tg64`, `--no-mtp`)** | **`186.60 tok/s`** | Batched `k_resident_hc_q8` + single-pass top-k + SM89 prefill L2 policies |
+| **Prompt Prefill (`pp128`)** | **`2,456.33 tok/s`** | **+4.57%** from prefill-scoped SM89 `L2::evict_first` + `LTC256B` (`BM_PREFILL_STEP=128`) |
+| **Custom SM89 SASS Audit** | **`254` kernels · `77,185` slots · `0` errors** | Verified by [`sass.py verify --arch SM89`](00-engine/tools/sass-toolchain/sass.py) (`--strict` 0 warnings on FP8 attention) |
 
-### Additional Verified `00-engine` GPU Workloads (RTX 3090)
+### Native SM89 FP8 (`E4M3`) KV Cache on RTX 4090 (`Qwen3.5-9B-Q4_K_M`, `64K` Context)
 
-| Mode | Model | Quant | Context | Prefill | Decode | vs `llama.cpp` CUDA |
-|---|---|---|---:|---:|---:|---:|
+| KV Mode | Bytes/Elem | `pp128` | `pp512` | `tg64` | 4K Prompt + 64 Decode Wall Time |
+|---|---:|---:|---:|---:|---:|
+| **`--kv-fp8` (SM89 `E4M3`)** | **`1.00 B`** | **`7,816.89 tok/s`** | **`12,470.60 tok/s`** | **`153.15 tok/s`** | **`2.103 s` (-10.05% vs FP16)** |
+| `--kv-q8` (`Q8_0`) | `1.125 B` | `7,717.15 tok/s` | `12,240.56 tok/s` | `151.62 tok/s` | `2.101 s` |
+| `--kv-fp16` (`FP16`) | `2.00 B` | `7,888.70 tok/s` | `12,533.30 tok/s` | `153.22 tok/s` | `2.338 s` |
+
+<details>
+<summary><b>Upstream Reference Baseline (Single RTX 3090, Bare-Metal UEFI &amp; Linux Static ELF)</b></summary>
+
+| Mode | Model | Quant | Context | Prefill | Decode | Notes |
+|---|---|---|---:|---:|---:|---|
+| **Bare-Metal UEFI** | `Qwen4-35B-A3B` | `UD-IQ4_XS` + PLE | **65,536** (FP16 KV) | `3,093 tok/s` (`pp512`) | **145–153.5 tok/s** | `22,398 / 24,576 MiB` VRAM, zero Linux |
 | **Bare-Metal UEFI** | `Qwen3.5-35B-A3B` | `Q4_K_M` (`20.5 GiB`) | **65,536** (FP16 KV) | — | **194–226 tok/s** | Zero Linux / zero `nvidia.ko` |
 | **Bare-Metal UEFI** | `Qwen3-0.6B` | `Q8_0` | 4,096 | — | **711.3 tok/s** | Zero Linux / zero `nvidia.ko` |
-| **Linux Static ELF** | `Qwen3.5-35B-A3B` | `Q4_K_M` | **65,536** (FP16 KV) | **5,609.5 tok/s** (`pp512`) | **224.55 tok/s** (`tg64`) | **`+46.3%`** decode / **`+9.8%`** prefill |
-| **Linux Static ELF** | `Qwen3.5-0.8B` | `Q8_0` | 8,192+ | **28,935.6 tok/s** (`pp512`) | **696.83 tok/s** (`tg64`) | **`+66.8%`** decode |
+| **Linux Static ELF** | `Qwen3.5-35B-A3B` | `Q4_K_M` | **65,536** (FP16 KV) | **5,609.5 tok/s** (`pp512`) | **224.55 tok/s** (`tg64`) | `+46.3%` decode / `+9.8%` prefill vs `llama.cpp` |
+| **Linux Static ELF** | `Qwen3.5-0.8B` | `Q8_0` | 8,192+ | **28,935.6 tok/s** (`pp512`) | **696.83 tok/s** (`tg64`) | `+66.8%` decode vs `llama.cpp` |
+
+</details>
 
 ---
 
@@ -132,11 +146,11 @@ All numbers below were measured on a single **NVIDIA RTX 3090 (24 GB GDDR6X)** w
 
 ```mermaid
 flowchart LR
-    UEFI["UEFI Ring-0 Boot<br/>(loader.asm + BlockIO >4 GiB)"] --> GPU["PCIe BAR0 + VBIOS FWSEC<br/>R610 GSP-RM + GMMU v2 (0xC7C0/0xC7B5)"]
-    GPU --> SASS["SM86 SASS Engine<br/>(bm_qwen35 + qwen35-moe + PLE + MTP)"]
+    UEFI["UEFI Ring-0 Boot<br/>(loader.asm + BlockIO >4 GiB)"] --> GPU["PCIe BAR0 + AD102/GA102 FWSEC<br/>R610 GSP-RM + GMMU v2 (0xC9C0/0xC7B5)"]
+    GPU --> SASS["SM89/SM86 SASS Engine<br/>(bm_qwen35 + FP8 KV + L2 Pol + MTP)"]
     SASS --> HAL["hal/llm_ops.inc + chat_families.inc"]
-    HAL --> AGENT["Agent Harness<br/>(/effort + Tool Loop + /reset)"]
-    AGENT --> TINYC["Tiny C Compiler + 16-Slot RAM-FS<br/>(tiny_c.inc + app_fs.inc)"]
+    HAL --> AGENT["Agent Harness<br/>(/effort + Tool Loop + lib_* + tool_run)"]
+    AGENT --> TINYC["Tier 1–3 Tiny C + Structs + RAM-FS<br/>(tiny_c.inc + lib_fs.inc + app_fs.inc)"]
     TINYC --> FB["1280x800 Split-Pane GOP FB<br/>(Chat + nvtop HUD + ~22 Hz App Canvas)"]
     HAL --> NET["Pure-ASM Ethernet / TCP/IPv4 (:8080)<br/>(OpenAI SSE + /health + /apps/* + Web UI)"]
 ```
@@ -180,23 +194,31 @@ flowchart LR
 
 ## Quick Start
 
-### 1. Build the Zero-Linux Bare-Metal AI OS (UEFI ISO for RTX 30xx / Ampere)
+### 1. Build the Zero-Linux Bare-Metal AI OS (UEFI USB / ISO for RTX 4090 / Ada)
 
 ```bash
 # Build host dependencies (no gcc, clang, libc, or CUDA toolkit needed)
 sudo apt-get install nasm binutils dosfstools mtools xorriso python3
 
-git clone https://github.com/alesha-pro/llm.asm.git && cd llm.asm
+git clone https://github.com/StephenGenusa/llm.asm.git && cd llm.asm
 
-# Qwen4-35B-A3B (primary GGUF + 11 GiB PLE N-gram shard) -> bootable UEFI ISO:
+# Qwen4-35B-A3B (primary GGUF + PLE N-gram shard) -> bootable RTX 4090 UEFI USB image (with writable FAT32 data partition):
+make -C 00-engine/baremetal usb-img \
+  GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  PLE_GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
+  TARGET=nvidia-ad10x \
+  DATA_MIB=256 \
+  USB_OUT=llm-asm-4090-qwen4.img
+
+# Or bootable UEFI ISO (use TARGET=nvidia-ga10x for Ampere RTX 30xx):
 make -C 00-engine/baremetal iso \
-  GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS.gguf \
-  PLE_GGUF=/path/to/Qwen4-35B-A3B-PLE.gguf \
-  TARGET=nvidia-ga10x \
-  ISO_OUT=llm-asm-qwen4.iso
+  GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  PLE_GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
+  TARGET=nvidia-ad10x \
+  ISO_OUT=llm-asm-4090-qwen4.iso
 
 # Single-GGUF models (e.g. Qwen3.5-35B-A3B):
-make -C 00-engine iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ga10x OUT=llm-asm-35b.iso
+make -C 00-engine iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ad10x OUT=llm-asm-4090-35b.iso
 ```
 
 Write the resulting ISO to a USB drive or attach it as a UEFI CD-ROM (`q35`, `OVMF`, VFIO GPU passthrough, system RAM as in the table below, standard VGA/GOP `1280x800` + optional COM1 serial). Supported Intel `e1000`/`e1000e` NICs (`8086:100E`, `10D3`, `100F`, `1004`) and Realtek RTL8168H/RTL8111H (`10EC:8168`, MAC XID `0x541`, [PHY caveat](00-engine/README.md#option-1-build--boot-the-zero-linux-uefi-iso-any-ampere-rtx-30xx--a-series)) expose `:8080` via DHCPv4 with a `192.168.1.250/24` fallback. Protected routes require the boot bearer token; see the [LAN console and API](00-engine/baremetal/README.md#lan-console-and-api).
@@ -210,16 +232,27 @@ Write the resulting ISO to a USB drive or attach it as a UEFI CD-ROM (`q35`, `OV
 
 The PLE shard does not need one free block: when none is big enough, the loader takes it in pieces and maps them as one range. If the RAM is not there, the loader stops within seconds, before the long model read, and prints how much it needs and how much it found. (Checked in QEMU/OVMF: Qwen4 boots with 31,100 MiB of guest RAM, with the PLE shard in 9 pieces, and stops with the message at 31,000 MiB.)
 
-### 2. Build Static Linux GPU Binaries (Zero `libc`, Zero `libcuda.so`)
+### 2. Build Static Linux RTX 4090 GPU Binaries (Zero `libc`, Zero `libcuda.so`)
 
 ```bash
 cd 00-engine
-make                   # Builds asm-llm-gpu, qwen35, multi-arch, asm-llm-server, llm-asm, asm-llm-gpu-os, BOOTX64.EFI
-make verify-static     # Verifies 0 dynamic libs, 0 libc, non-executable RW stack
-make test-cpu          # Runs HTTP server, CLI, and scheduler CPU test suites
+make TARGET=nvidia-ad10x linux         # Builds RTX 4090 SM89 binaries (incl. --kv-fp8, adaptive MTP, L2 policies)
+make TARGET=nvidia-ad10x verify-sass   # Audits all 254 SM89 kernels (77,185 slots, 0 errors)
+make verify-static                     # Verifies 0 dynamic libs, 0 libc, non-executable RW stack
+make test-cpu                          # Runs HTTP server, CLI, and scheduler CPU test suites
 
+# Run Qwen4-35B-A3B with default adaptive K=1 MTP (greedy or sampled):
+./bin/qwen35 -m /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  --ple-gguf /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf --gpu 0 --chat
+
+# Run long-context Qwen3.5 with native SM89 FP8 (E4M3) KV cache (50% less KV VRAM):
+./bin/qwen35 -m /path/to/Qwen3.5-9B-Q4_K_M.gguf --gpu 0 --kv-fp8 --max-seq 65536 --chat
+
+# Or serve via OpenAI-compatible HTTP/1.1 + SSE API:
 ./bin/llm-asm serve /path/to/model.gguf -- --port 8080
 ```
+
+Opt-in multi-request serving builds are also available in `00-engine/kernels/sm86/qwen35-moe/`: `make serving-wide` (16-slot wide batch) and `make serving-slot-mtp` (2-slot K=1 MTP).
 
 For **AMD Radeon AI PRO R9700** (RDNA 4, `gfx1201`), run `make -C kernels/gfx1201` from `00-engine/`. The standalone `asm-llm-rdna4` engine runs dense Qwen3 GGUF models on one GPU via Linux KFD. See the [R9700 guide](00-engine/kernels/gfx1201/README.md) for GPU selection, inference commands and verification.
 

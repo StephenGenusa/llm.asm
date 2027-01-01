@@ -4,7 +4,7 @@
 
 ### Zero-Linux, Zero-CUDA, Zero-C, Zero-`libc` Bare-Metal GPU LLM Inference Engine & Bootable OS
 
-**Pure x86-64 NASM + Hand-Assembled GPU Machine Code (SM86 SASS)**  
+**Pure x86-64 NASM + Hand-Assembled GPU Machine Code (`SM89`/`SM86` SASS), Tuned for RTX 4090**  
 Built strictly with `nasm` + `ld -static -nostdlib` — no C/C++, no `libc`, no `libcuda.so`, no `nvcc`/`ptxas`, and in bare-metal mode **no Linux kernel and no `nvidia.ko`**.
 
 ![llm.asm running Qwen3.5-35B-A3B bare-metal on RTX 3090 with live nvtop GPU HUD](../assets/llm-asm-baremetal-35b.png)
@@ -19,22 +19,22 @@ Built strictly with `nasm` + `ld -static -nostdlib` — no C/C++, no `libc`, no 
 
 Modern LLM inference stacks pull in gigabytes of Python, PyTorch, CUDA runtime, `libc`, and an entire Linux kernel just to stream tokens off a GPU. `llm.asm` strips the stack down to the bare silicon:
 
-- **Zero-Linux Bootable UEFI OS (`528 KB` `BOOTX64.EFI`):** Cold-boots an NVIDIA Ampere GPU straight from UEFI (`ExitBootServices` → private GDT/IDT/CR3 → VBIOS `FWSEC-FRTS` → SEC2 `BooterLoad` → R610 GSP-RM → Ampere GMMU v2 → `0xC7C0` Compute + `0xC7B5` DMA channels), streams `>4 GiB` GGUF weights via `EFI_BLOCK_IO_PROTOCOL`, launches a split-pane `1280x800` TUI + live `nvtop`-style GPU HUD, and serves a **pure-NASM bare-metal LAN OpenAI HTTP/1.1 SSE API + embedded dark-mode Web Chat UI** over Intel `e1000` (ARP, IPv4, ICMP, UDP/DHCPv4, TCPv4, HTTP/SSE on port `8080`).
-- **Faster Than `llama.cpp` CUDA on RTX 3090:** Every GEMM, GEMV, IMMA/HMMA Tensor Core tile, DP4A quantized dot-product, Gated DeltaNet recurrence, and MoE router kernel is hand-assembled directly to 128-bit SM86 SASS machine code with verified scoreboard barriers (`0` hazards across 141 kernels / 29,958 instructions).
+- **Zero-Linux Bootable UEFI OS (`BOOTX64_QWEN35.EFI` / `BOOTX64.EFI`):** Cold-boots an NVIDIA **RTX 4090 (`AD102`)** or Ampere GPU straight from UEFI (`ExitBootServices` → private GDT/IDT/CR3 → VBIOS `FWSEC-FRTS` → SEC2 `BooterLoad` → R610 GSP-RM → GMMU v2 → Ada `0xC9C0` / Ampere `0xC7C0` Compute + `0xC7B5` DMA channels), streams `>4 GiB` GGUF + PLE weights via `EFI_BLOCK_IO_PROTOCOL`, launches a split-pane `1280x800` TUI + live `nvtop`-style GPU HUD + Tier 1–3 Tiny-C self-evolving OS (`struct`, `#include "name.h"` libraries, `on_tool`/`tool_run`), and serves a **pure-NASM bare-metal LAN OpenAI HTTP/1.1 SSE API + embedded dark-mode Web Chat UI** over Intel `e1000` / Realtek `RTL8168H` (ARP, IPv4, ICMP, UDP/DHCPv4, TCPv4, HTTP/SSE on port `8080`).
+- **Tuned for RTX 4090 (`SM89`, 128 SMs, 72 MiB L2):** Every GEMM, GEMV, IMMA/HMMA Tensor Core tile, DP4A quantized dot-product, prefill-scoped 72 MiB L2 cache policy (`-DSASS_SM89_L2POL`), native SM89 FP8 (`E4M3`) KV cache (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, greedy + sampled adaptive K=1 MTP, Gated DeltaNet recurrence, and MoE router kernel is hand-assembled directly to 128-bit SASS machine code (`254` kernels / `77,185` instruction slots, **`0` errors** in `sass.py verify --arch SM89`).
 - **Also Runs Directly on Linux (Zero `libcuda.so`, Zero `libc`):** Single static binaries talking straight to `/dev/nvidia*` NVRM ioctls with an OpenAI-compatible `epoll` HTTP/1.1 + SSE server and unified `llm-asm` CLI.
 - **Modular Hardware Target Architecture:** Clean separation between `baremetal/hal/gpu_ops.inc`, `baremetal/drivers/<vendor_arch>/`, `kernels/<isa>/`, and `targets/<target>.mk` so new GPUs (RTX 4090 SM89, RTX 5090 SM120, AMD RDNA3, Intel Arc) plug in without touching the boot loader, GGUF engine, or TUI/HUD.
 
 ---
 
-## Verified Benchmarks (Single MSI RTX 3090 24 GB)
+## Verified Benchmarks (RTX 4090 24 GB & RTX 3090 Baseline)
 
-| Mode | Model | Quant | Context | Prefill | Decode | Stack |
+| GPU / Mode | Model | Quant | Context | Prefill | Decode | Stack |
 |---|---|---|---:|---:|---:|---|
-| **Bare-Metal UEFI ISO** | `Qwen3.5-35B-A3B` (256-MoE + DeltaNet) | `Q4_K_M` (20.5 GiB) | **65,536** (FP16 KV) | — | **194–226 tok/s** | **0% Linux, 0% `nvidia.ko`, 0% CUDA, 0% C** (`484 KB` EFI) |
-| **Bare-Metal UEFI ISO** | `Qwen3-0.6B` (Dense) | `Q8_0` | 4,096 | — | **711.3 tok/s** | **0% Linux, 0% `nvidia.ko`, 0% CUDA, 0% C** (`168 KB` EFI) |
-| **Linux Static ELF** | `Qwen3.5-35B-A3B` (256-MoE + DeltaNet) | `Q4_K_M` | **65,536** (FP16 KV) | **5,610 tok/s** (`pp512`) | **224.55 tok/s** (`tg64`) | Pure NASM + `/dev/nvidia*` (8/8 wins vs `llama.cpp` CUDA) |
-| **Linux Static ELF** | `Qwen3` (`0.6B`–`32B` Dense) | `Q4_K_M` / `Q8_0` | 8,192+ | Tensor Core IMMA/HMMA | Beats CUDA | Pure NASM + `/dev/nvidia*` (20/20 wins vs `llama.cpp` CUDA) |
-| **Linux Static ELF** | `Llama 3` / `Qwen2.5` / `Qwen3-30B-A3B` | `Q4_K_M` / `Q8_0` | 8,192+ | **4,575 tok/s** (`pp512`) | **209.0 tok/s** (`tg128`) | Pure NASM + `/dev/nvidia*` (67/67 kernels audited) |
+| **RTX 4090 Linux Static (`SM89`)** | `Qwen4-35B-A3B` (`UD-IQ4_XS` + PLE) | Adaptive K=1 MTP | **65,536** (FP16 KV) | **2,456 tok/s** (`pp128`) | **252–258 tok/s** (`T=0`) · **241 tok/s** (`T=0.6`) | Pure NASM + SM89 SASS (`256/256` exact parity) |
+| **RTX 4090 Linux Static (`SM89`)** | `Qwen3.5-9B` | `Q4_K_M` (`--kv-fp8`) | **65,536** (FP8 `E4M3` KV) | **12,471 tok/s** (`pp512`) | **153.15 tok/s** (`tg64`) | Native SM89 `F2FP.E4M3` (`50%` less KV VRAM, `-10.1%` 4K wall time) |
+| **RTX 3090 Bare-Metal UEFI** | `Qwen3.5-35B-A3B` (256-MoE + DeltaNet) | `Q4_K_M` (20.5 GiB) | **65,536** (FP16 KV) | — | **194–226 tok/s** | **0% Linux, 0% `nvidia.ko`, 0% CUDA, 0% C** |
+| **RTX 3090 Bare-Metal UEFI** | `Qwen3-0.6B` (Dense) | `Q8_0` | 4,096 | — | **711.3 tok/s** | **0% Linux, 0% `nvidia.ko`, 0% CUDA, 0% C** |
+| **RTX 3090 Linux Static** | `Qwen3.5-35B-A3B` (256-MoE + DeltaNet) | `Q4_K_M` | **65,536** (FP16 KV) | **5,610 tok/s** (`pp512`) | **224.55 tok/s** (`tg64`) | Pure NASM + `/dev/nvidia*` (8/8 wins vs `llama.cpp` CUDA) |
 
 ---
 
@@ -47,19 +47,25 @@ Modern LLM inference stacks pull in gigabytes of Python, PyTorch, CUDA runtime, 
 sudo apt-get install nasm binutils dosfstools mtools xorriso python3
 ```
 
-### Option 1: Build & Boot the Zero-Linux UEFI ISO (Any Ampere RTX 30xx / A-Series)
+### Option 1: Build & Boot the Zero-Linux UEFI Image (RTX 4090 / Ada or RTX 30xx / Ampere)
 
 ```sh
 cd 00-engine
 
-# Build a single self-contained UEFI bootable ISO (supports >4 GiB GGUF via BlockIO!)
-make iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ga10x OUT=llm-asm-35b.iso
+# Build a bootable RTX 4090 UEFI USB image (with writable FAT32 data partition for /LLMASM & /CHATS):
+make -C baremetal usb-img \
+  GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  PLE_GGUF=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
+  TARGET=nvidia-ad10x DATA_MIB=256 USB_OUT=llm-asm-4090-qwen4.img
+
+# Or build a single-GGUF UEFI bootable ISO (supports >4 GiB GGUF via BlockIO; use TARGET=nvidia-ga10x for Ampere):
+make iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ad10x OUT=llm-asm-4090-35b.iso
 
 # Flash to USB or attach as UEFI CD-ROM in Proxmox / QEMU (OVMF + VFIO GPU passthrough):
 #   - Machine: q35, BIOS: OVMF (UEFI), RAM: GGUF size + PLE shard size + ~0.5 GiB (32 GiB is fine for Qwen3.5-35B-A3B;
 #     Qwen4-35B-A3B + PLE needs ~30.4 GiB usable, see "System RAM" in the top-level README)
 #   - Display: standard VGA/GOP (1280x800) + optional COM1 serial console
-#   - Context length auto-scales (64K -> 32K -> 16K -> 8K -> 4K) to your GPU's real free VRAM!
+#   - Context length auto-scales (64K -> 32K -> 16K -> 8K -> 4K) to your GPU's real free VRAM (auto-preferring FP8 KV on AD10x when tight)!
 ```
 
 In-OS commands inside the `llm.asm` TUI (works simultaneously via PS/2 keyboard / noVNC and COM1 serial):  
@@ -78,9 +84,10 @@ The Realtek driver reuses platform PHY tuning; it does not load `rtl8168h-2.fw`.
 
 ```sh
 cd 00-engine
-make                   # Builds all core static binaries into 00-engine/bin/
-make verify-static     # Proves 0 dynamic libraries / 0 libc / non-executable RW stack
-make test-cpu          # Runs HTTP server, CLI, and scheduler CPU test suites
+make TARGET=nvidia-ad10x linux         # Builds RTX 4090 SM89 static binaries (incl. --kv-fp8, adaptive MTP, L2 policies)
+make TARGET=nvidia-ad10x verify-sass   # Audits all 254 SM89 kernels (77,185 slots, 0 errors)
+make verify-static                     # Proves 0 dynamic libraries / 0 libc / non-executable RW stack
+make test-cpu                          # Runs HTTP server, CLI, and scheduler CPU test suites
 
 # Inspect any GGUF & plan VRAM budget (CPU-only):
 ./bin/llm-asm inspect /path/to/model.gguf
@@ -105,7 +112,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 ├── PORTING_GPU.md              # 1-page contributor guide for adding RTX 4090 / 5090 / AMD / Intel Arc
 ├── targets/                    # Plug-and-play hardware target manifests
 │   ├── nvidia-ga10x.mk         # Production: NVIDIA Ampere SM86 (RTX 3060–3090 Ti, A40, A4000–A6000)
-│   ├── nvidia-ad10x.mk         # Contributor scaffold: NVIDIA Ada Lovelace SM89 (RTX 4070–4090, L40S)
+│   ├── nvidia-ad10x.mk         # Production (RTX 4090): NVIDIA Ada Lovelace SM89 (-DSASS_SM89_L2POL -DSASS_SM89_FP8)
 │   ├── nvidia-gv100.mk         # Verified Linux-static: NVIDIA Volta SM70 (Tesla V100)
 │   ├── nvidia-gm107.mk         # Verified Linux-static: NVIDIA Maxwell SM50 (Quadro K2200, GTX 750 Ti / 750)
 │   ├── nvidia-gk210.mk         # In progress: NVIDIA Kepler SM37 (Tesla K80); kernel pack only (kernels/sm37/)
@@ -154,7 +161,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 | Target (`TARGET=`) | GPU Family | ISA | Bare-Metal OS | Linux Static | Status |
 |---|---|---|---|---|---|
 | `nvidia-ga10x` | **RTX 3090 / 3090 Ti / 3080 Ti / 3080 / 3070 Ti / 3070 / 3060 Ti / 3060 / A40 / A4000–A6000** | `sm86` | Verified (RTX 3090) | Verified (RTX 3090) | **Production** |
-| `nvidia-ad10x` | **RTX 4090 / 4080 / 4070 / L40S** | `sm89` | Verified (RTX 4090) | SM86 pack (binary-compatible) | **Bare-metal verified on RTX 4090; other SKUs help wanted** |
+| `nvidia-ad10x` | **RTX 4090 (`AD102`)** | `sm89` | Verified (RTX 4090, adaptive MTP + FP8 KV + L2 policies) | Verified (RTX 4090, `258 tok/s` Qwen4 + `--kv-fp8`) | **Production (RTX 4090)** |
 | `nvidia-gv100` | **Tesla V100 / Titan V** | `sm70` | - | Verified (Tesla V100-SXM2, [`kernels/sm70/dense/`](kernels/sm70/dense/README.md)) | **Bare-metal Help Wanted** |
 | `nvidia-gm107` | **Quadro K2200 / GTX 750 Ti / 750** | `sm50` | - | Verified (Quadro K2200, [`kernels/sm50/dense/`](kernels/sm50/dense/README.md)) | **Bare-metal Help Wanted** |
 | `nvidia-gk210` | **Tesla K80** | `sm37` | — | — (kernel pack and host programs build; no driver path yet) | **In progress** ([`kernels/sm37/`](kernels/sm37/README.md)) |
