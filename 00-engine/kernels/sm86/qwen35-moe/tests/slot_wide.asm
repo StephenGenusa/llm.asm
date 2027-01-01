@@ -6,9 +6,13 @@
 %endif
 %include "main.asm"
 %undef sb_release
+%ifdef Q4_SLOT_MTP
+%define ATTN_TABLE_BYTES 0
+%else
 %include "tests/wide_park_fixture.inc"
 %ifdef Q4_RADIX
 %include "tests/wide_radix_fixture.inc"
+%endif
 %endif
 
 section .rodata
@@ -268,6 +272,9 @@ check_slot_wide:
 %endif
 .layout_ok:
 %endif
+%ifdef Q4_SLOT_MTP
+%include "tests/slot_mtp_fixture.inc"
+%else
     mov edi,SLOT_MAX*128
     mov esi,[slot_count]
     mov edx,2048
@@ -635,3 +642,4 @@ __wrap_gpu_wait_u64:
     mov dword [rax+arena.cursor],0
 .done:
     ret
+%endif
