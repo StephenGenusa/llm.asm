@@ -1288,7 +1288,9 @@ KERNEL k_sample_gather
 %endif
 
 %include "kernels_decode.asm"
+SM89_L2POL_ON
 %include "kernels_prefill.asm"
+SM89_L2POL_OFF
 %include "kernels_attention.asm"
 
 ; Read-only phase 07 kernels share the quantization and IMMA parameter layout.
@@ -1300,12 +1302,17 @@ KERNEL k_sample_gather
 %define S_PAD_256
 global k_gemm_imma_16x16_sk4_q8_0
 global k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
+SM89_L2POL_ON
 %include "q8_imma.inc"
+SM89_L2POL_OFF
 %ifndef SASS_SM120
 ; The dense pack's K-quant IMMA prefill GEMMs (Q8 activations, Q4_K block sums,
 ; stream-K fixup) with the loaders for raw GGUF blocks, as this engine keeps
 ; its weights (no repacked or converted copies): k_gemm_kq4g/kq6g_imma_64x128.
+; kernels_mv_gguf_sm86.inc switches SM89_L2POL_OFF before decode GEMVs.
+SM89_L2POL_ON
 %include "kq_imma.inc"
+SM89_L2POL_OFF
 %ifdef GSQ_MMQ
 %include "kernels_gsq_k.inc"
 %include "kernels_gsq_stream.inc"

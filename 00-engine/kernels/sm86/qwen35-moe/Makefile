@@ -6,7 +6,8 @@ BUILD := build
 #   -DQ4_RESIDENT_DECODE : fused Q8 hyper-connection reads (#662)
 #   -DINDEXED_MTP        : fixed K=1 MTP for indexed Qwen4 weights (#684)
 #   -DADAPTIVE_MTP       : adaptive pause + cache-only block-40 update (#410)
-SASS_DEFINES ?= -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP
+#   -DSASS_SM89_L2POL    : prefill-scoped L2::evict_first + LTC256B policies (Ada 72 MiB L2)
+SASS_DEFINES ?= -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP -DSASS_SM89_L2POL
 ASM := nasm $(ASMFLAGS) $(SASS_DEFINES) -Werror -f elf64 -I./ -I$(BUILD)/ -I../../../runtime/http-server/ -I$(BASE)/ -I$(SHARED)/
 ifneq ($(filter -DGSQ_MMQ,$(SASS_DEFINES)),)
 ifeq ($(GGML_COMMON),)

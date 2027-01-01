@@ -969,5 +969,98 @@
     dq (0x000000000c0e1d30 | (%4))
 %endmacro
 %endif
+%elifdef SASS_SM89_L2POL
+; SM86/SM89 Ada 72 MiB L2 cache policies (verified via ptxas -arch=sm_89 + nvdisasm -b SM89).
+; Scoped via SM89_L2POL_ON / SM89_L2POL_OFF to prefill GEMMs so streaming weight tiles use
+; L1::evict_first + L2::evict_first (+ LTC256B on 128-bit loads) without adding UMOV overhead
+; or 256B over-fetch to decode kernels.
+%assign _sm89_l2pol 0
+%macro SM89_L2POL_ON 0
+    %assign _sm89_l2pol 1
+%endmacro
+%macro SM89_L2POL_OFF 0
+    %assign _sm89_l2pol 0
+%endmacro
+%macro S_UMOV_I 2-3 CTRL_ALU(1)
+    dq (0x7882 | (((%1) & 255) << 16) | (((%2) & 0xffffffff) << 32))
+    dq (%3)
+%endmacro
+%macro S_INIT_L2_POLICIES 0
+    S_UMOV_I            8, 0, CTRL_ALU(1)                   ; UR8:UR9 L2::evict_first
+    S_UMOV_I            9, 0x12f00000, CTRL_ALU(1)
+    S_UMOV_I            4, 0, CTRL_ALU(1)                   ; UR4:UR5 L2::evict_last
+    S_UMOV_I            5, 0x14f00000, CTRL_ALU(4)
+%endmacro
+%macro S_LDG_E_128_L2EL 4-5 PRED_PT
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (4 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c2e1d00 | (%4))
+%endmacro
+%macro S_LDG_E_L2EL 4-5 PRED_PT
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (4 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c2e1900 | (%4))
+%endmacro
+%macro S_STG_E_128_L2EL 4-5 PRED_PT
+    dq (0x0986 | (((%5) & 15) << 12) | (((%1) & 255) << 24) | (((%3) & 255) << 32) | (((%2) & 0xffffff) << 40))
+    dq (0x000000200c201d04 | (%4))
+%endmacro
+%macro S_STG_E_L2EL 4-5 PRED_PT
+    dq (0x0986 | (((%5) & 15) << 12) | (((%1) & 255) << 24) | (((%3) & 255) << 32) | (((%2) & 0xffffff) << 40))
+    dq (0x000000200c201904 | (%4))
+%endmacro
+%unmacro S_LDG_E_S8 4-5
+%unmacro S_LDG_E_U16 4-5
+%unmacro S_LDG_E 4-5
+%unmacro S_LDG_E_64 4-5
+%unmacro S_LDG_E_128 4-5
+%macro S_LDG_E_S8 4-5 PRED_PT
+%if _sm89_l2pol
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (8 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c0e1300 | (%4))
+%else
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (S_URZ << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1300 | (%4))
+%endif
+%endmacro
+%macro S_LDG_E_U16 4-5 PRED_PT
+%if _sm89_l2pol
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (8 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c0e1500 | (%4))
+%else
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (S_URZ << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1500 | (%4))
+%endif
+%endmacro
+%macro S_LDG_E 4-5 PRED_PT
+%if _sm89_l2pol
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (8 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c0e1900 | (%4))
+%else
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (S_URZ << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1900 | (%4))
+%endif
+%endmacro
+%macro S_LDG_E_64 4-5 PRED_PT
+%if _sm89_l2pol
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (8 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c0e1b00 | (%4))
+%else
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (S_URZ << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1b00 | (%4))
+%endif
+%endmacro
+%macro S_LDG_E_128 4-5 PRED_PT
+%if _sm89_l2pol
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (8 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000200c0e1d30 | (%4))
+%else
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (S_URZ << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1d00 | (%4))
+%endif
+%endmacro
+%else
+%macro SM89_L2POL_ON 0
+%endmacro
+%macro SM89_L2POL_OFF 0
+%endmacro
 %endif
 %endif

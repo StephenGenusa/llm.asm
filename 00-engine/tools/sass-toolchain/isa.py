@@ -11,6 +11,7 @@ SPECIAL = {0: "SR_LANEID", 33: "SR_TID.X", 34: "SR_TID.Y", 35: "SR_TID.Z",
 NUMBER = r"[+-]?(?:0x[0-9a-f]+|\d+)"
 FLOAT = r"[+-]?(?:0x[0-9a-f]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf)"
 REGISTER = r"R(?:Z|\d+)"
+UREGISTER = r"UR(?:Z|\d+)"
 PREDICATE = r"P(?:T|[0-6])"
 
 
@@ -28,6 +29,8 @@ class Field:
         upper = token.upper()
         if self.kind == "reg":
             n = 255 if upper == "RZ" else int(token[1:])
+        elif self.kind == "ureg":
+            n = 63 if upper == "URZ" else int(token[2:])
         elif self.kind == "pred":
             n = 7 if upper == "PT" else int(token[1:])
         elif self.kind == "special":
@@ -59,6 +62,8 @@ class Field:
     def format(self, n, pc):
         if self.kind == "reg":
             return "RZ" if n == 255 else f"R{n}"
+        if self.kind == "ureg":
+            return "URZ" if n == 63 else f"UR{n}"
         if self.kind == "pred":
             return "PT" if n == 7 else f"P{n}"
         if self.kind == "special":
@@ -76,12 +81,12 @@ class Field:
 
 
 FIELDS = {key: Field(pos, width, kind) for key, pos, width, kind in (
-    ("D",16,8,"reg"), ("A",24,8,"reg"), ("B",32,8,"reg"), ("C",64,8,"reg"),
+    ("D",16,8,"reg"), ("U",16,8,"ureg"), ("A",24,8,"reg"), ("B",32,8,"reg"), ("C",64,8,"reg"),
     ("I",32,32,"imm"), ("F",32,32,"float"), ("O",40,24,"offset"),
     ("K",40,14,"cbuf"), ("L",72,8,"uint"), ("H",32,16,"uint"),
     ("N",32,5,"uint"), ("J",53,5,"uint"), ("T",32,50,"target"),
     ("P",81,3,"pred"), ("Q",87,3,"pred"), ("S",72,8,"special"))}
-PATTERNS = {"reg": REGISTER, "pred": PREDICATE, "special": r"SR_[\w.]+",
+PATTERNS = {"reg": REGISTER, "ureg": UREGISTER, "pred": PREDICATE, "special": r"SR_[\w.]+",
             "float": FLOAT, "target": rf"(?:{NUMBER}|[A-Za-z_]\w*)"}
 FORMS = {}
 OPCODES = {}
@@ -196,11 +201,16 @@ form("SHFL.IDX", 0x1f0000000589, 0x000e0000, "PT, {D}, {A}, {B}, 0x1f")
 
 for suffix, size in [(".U8",0), (".S8",1), (".U16",2), ("",4), (".64",5), (".128",6)]:
     form("LDG.E" + suffix, 0x3f00000981, 0xc1e1100 | size << 9, "{D}, [{A}.64+{O}]", arches=SM8X)
+    form("LDG.E.EF" + suffix, 0x0800000981, 0x200c0e1100 | size << 9, "{D}, desc[UR8][{A}.64+{O}]", arches=SM8X)
+    form("LDG.E.EL" + suffix, 0x0400000981, 0x200c2e1100 | size << 9, "{D}, desc[UR4][{A}.64+{O}]", arches=SM8X)
     if suffix != ".S8":
         form("STG.E" + suffix, 0x986, 0xc10113f | size << 9, "[{A}.64+{O}], {B}", arches=SM8X)
+        form("STG.E.EL" + suffix, 0x986, 0x200c201104 | size << 9, "desc[UR4][{A}.64+{O}], {B}", arches=SM8X)
     if size >= 2:
         form("LDS" + suffix, 0x984, size << 9, "{D}, [{A}+{O}]")
         form("STS" + suffix, 0x388, size << 9, "[{A}+{O}], {B}")
+form("LDG.E.EF.LTC256B.128", 0x0800000981, 0x200c0e1d30, "{D}, desc[UR8][{A}.64+{O}]", arches=SM8X)
+form("UMOV", 0x7882, 0, "{U}, {I}", guarded=False, arches=SM8X)
 for transpose, flag in [("M88",0), ("MT88",0x4000)]:
     for width in (2, 4):
         form(f"LDSM.16.{transpose}.{width}", 0x83b, flag | width << 7, "{D}, [{A}+{O}]", arches=SM8X)

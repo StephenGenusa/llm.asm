@@ -895,5 +895,28 @@ done:
         self.assertEqual(re, code)
 
 
+class Sm89L2PolicyTests(unittest.TestCase):
+    def test_sm89_l2_policy_round_trip(self):
+        src = "\n".join((
+            "UMOV UR8, 0x0",
+            "UMOV UR9, 0x12f00000",
+            "UMOV UR4, 0x0",
+            "UMOV UR5, 0x14f00000",
+            "LDG.E.EF.LTC256B.128 R16, desc[UR8][R6.64+0x0]",
+            "LDG.E.EF.64 R20, desc[UR8][R6.64+0x10]",
+            "LDG.E.EL.128 R24, desc[UR4][R8.64+0x0]",
+            "STG.E.EL.128 desc[UR4][R8.64+0x0], R24",
+            "EXIT",
+        ))
+        for arch in ("SM86", "SM89"):
+            blob = assemble(src, arch=arch)
+            ops = list(instructions(blob, arch=arch))
+            self.assertEqual(len(ops), 9)
+            self.assertEqual(ops[0].text().split(" | ")[0], "UMOV UR8, 0x0")
+            self.assertEqual(ops[4].text().split(" | ")[0], "LDG.E.EF.LTC256B.128 R16, desc[UR8][R6.64]")
+            self.assertEqual(ops[7].text().split(" | ")[0], "STG.E.EL.128 desc[UR4][R8.64], R24")
+            self.assertEqual(assemble("\n".join(op.text() for op in ops), arch=arch), blob)
+
+
 if __name__ == "__main__":
     unittest.main()

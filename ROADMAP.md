@@ -40,12 +40,18 @@ Target hardware: **NVIDIA GeForce RTX 4090** (`AD102`, `10de:2684`, `SM89`, 128 
   - [x] Enable `-DINDEXED_MTP -DADAPTIVE_MTP` by default on bare-metal AD10X (`00-engine/baremetal/qwen35/Makefile`) with automatic fallback on Q8 KV (`kv_half=2`) and JSON-gated (`sample_gate != 0`) decoding.
   - [x] Implement exact **sampled K=1 speculative verification** (`sample t0 ~ p(logits[0]); if t0 == d1: accept & sample t1 ~ p(logits[1])` with identical RNG state & repeat-penalty history) so both Linux and bare-metal `T=0.6` chat get adaptive MTP with 100% bit-exact distribution & token parity.
 
-### 3. 128-SM & 72 MiB L2 Microarchitecture Tuning (`SM89`)
-- **Why:** RTX 4090 has **128 SMs** (vs 82 on 3090) and **72 MiB L2** (12× RTX 3090's 6 MiB L2). Single-stream decode kernels launching `< 128` CTAs leave SMs idle, and hot weights/activations/states can stay resident in L2.
-- **Plan:**
-  - [ ] Profile per-kernel decode & prefill breakdown on RTX 4090 (`Qwen4-35B-A3B-UD-IQ4_XS` and `Qwen3.5-9B-Q4_K_M`) to pinpoint top remaining time sinks.
-  - [ ] Optimize under-occupied `batch=1`/`batch=2` decode kernels on 128 SMs (e.g., narrow GEMVs, routed MoE `gate`/`up`/`down`, GDN/DeltaNet recurrence, attention split-K, LM head).
-  - [ ] Exploit 72 MiB L2 cache residency (L2 cache-control / evict-last load hints & tiling tuned for Ada L2) and fuse additional short launch chains in `dec_pool` / `mtp_verify_pool`.
+### 3. 128-SM & 72 MiB L2 Microarchitecture Tuning (`SM89`) — **PHASE 1 DONE**
+- **Completed & Verified on RTX 4090 (`-DSASS_SM89_L2POL`, enabled by default on Linux + bare-metal AD10X):**
+  - [x] Verified exact SM89 `UMOV` + `desc[UR8]` (`L2::evict_first` + `LTC256B`) + `desc[UR4]` (`L2::evict_last`) encodings via `ptxas -arch=sm_89` and `nvdisasm -b SM89`; added round-trip decoding & tests to `00-engine/tools/sass-toolchain/` (`isa.py`, `codec.py`, `test_toolchain.py`).
+  - [x] Scoped `SASS_SM89_L2POL` (`SM89_L2POL_ON`/`OFF`) strictly to prefill GEMMs (`kernels_prefill.asm`, `q8_imma.inc`, and the prefill half of `kq_imma.inc`, excluding decode GEMVs so zero `UMOV` or 256B over-fetch overhead hits decode).
+  - [x] Live RTX 4090 3-round A/B results:
+    - `Qwen4-35B-A3B` `pp128` (exact bare-metal `BM_PREFILL_STEP=128` chunk size): **`2348.95 -> 2456.33 tok/s` (+4.57%)**
+    - `Qwen4-35B-A3B` `tg64`: **`182.18 -> 186.60 tok/s` (+2.43%)**
+    - `Qwen3.5-9B` `pp128`: **`7800.32 -> 7888.70 tok/s` (+1.13%)**
+    - `Qwen4-35B-A3B` Code `T=0` MTP: **`257.99 -> 258.02 tok/s` (+0.01%, 256/256 bit-exact parity)**
+  - [x] Audited `Q4_DOWN_PAIR` + `Q4_WIDE_PLE` (`+0.58%` T=0 / `+0.21%` T=0.6) and confirmed `k_gemv_q8_dp4a_pair`, `k_matvec_q6_k_pair`, and `k_mv_q5kg_pair` are already active on SM86/SM89 `batch=2` MTP verify.
+- **Next sub-items (optional deeper decode tuning):**
+  - [ ] Profile remaining `batch=1`/`batch=2` decode hotspots on 128 SMs (`k_moe_gate_up_swiglu_iq4xs`, `k_moe_down_q4k_accum`, `k_delta128_fast`, `k_attn_gate_256_half`) for further fusion/occupancy wins.
 
 ### 4. SM89 Native FP8 Tensor Cores & FP8 KV Cache
 - **Why:** Ada Lovelace (`SM89`) introduces native FP8 (`E4M3`/`E5M2`) Tensor Cores (`HMMA`/`QGMMA` FP8) and FP8 KV cache halves KV VRAM & bandwidth vs FP16 while improving precision over Q8_0 scaling, allowing much longer context windows inside 24 GiB alongside 35B MoE models.

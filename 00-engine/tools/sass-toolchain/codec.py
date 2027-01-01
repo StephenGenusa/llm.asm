@@ -93,6 +93,8 @@ def instructions(data, base=0, arch="SM86"):
 
 def memory_operand(m):
     value = m[1].replace(" ", "")
+    if value.upper().startswith("UR"):
+        return "[" + value + "]"
     if not value.startswith(("R", "r")):
         return "[RZ+" + value + "]"
     parts = re.fullmatch(r"(R(?:Z|\d+)(?:\.64)?)([+-].+)?", value, re.I)

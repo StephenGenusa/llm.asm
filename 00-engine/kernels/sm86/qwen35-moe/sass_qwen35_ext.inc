@@ -239,6 +239,10 @@
 %macro L2_ENTRY 0
 %ifdef SASS_SM120_L2POL
     S_INIT_L2_POLICIES
+%elifdef SASS_SM89_L2POL
+%if _sm89_l2pol
+    S_INIT_L2_POLICIES
+%endif
 %endif
 %endmacro
 %macro FINISH 0
