@@ -11,45 +11,8 @@ Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux
 [![Boot](https://img.shields.io/badge/boot-UEFI%20Ring--0%20%7C%20Zero%20Linux-4ade80?style=flat-square)](00-engine/baremetal/)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20libc%20%C2%B7%200%20CUDA%20%C2%B7%200%20Linux-22d3ee?style=flat-square)](CONTRIBUTING.md)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/alesha-pro/llm.asm?style=flat-square&color=a78bfa)](https://github.com/alesha-pro/llm.asm/stargazers)
-[![X / Twitter](https://img.shields.io/badge/X-@superalesha-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/superalesha)
-[![Sister Repo: weird-silicon](https://img.shields.io/badge/sister%20repo-weird--silicon-ec4899?style=flat-square)](https://github.com/alesha-pro/weird-silicon)
 
-<p>
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/1471422729.svg" />
-    <img src="https://mitncpulse.dev/badges/1471422729-light.svg" alt="MITNC Pulse - MITNC-1.0 verified" height="24" />
-  </picture></a>
-  <br />
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/trending/1471422729/rankings-lang-dark.svg" />
-    <img src="https://mitncpulse.dev/badges/trending/1471422729/rankings-lang.svg" alt="MITNC Pulse - #1 Most Starred Repo (Assembly)" height="50" />
-  </picture></a>
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/trending/1471422729/weekly-lang-dark.svg" />
-    <img src="https://mitncpulse.dev/badges/trending/1471422729/weekly-lang.svg" alt="MITNC Pulse - #1 Repository of the Week (Assembly)" height="50" />
-  </picture></a>
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/trending/1471422729/daily-lang-dark.svg" />
-    <img src="https://mitncpulse.dev/badges/trending/1471422729/daily-lang.svg" alt="MITNC Pulse - #1 Repository of the Day (Assembly)" height="50" />
-  </picture></a>
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/trending/1471422729/rankings-dark.svg" />
-    <img src="https://mitncpulse.dev/badges/trending/1471422729/rankings.svg" alt="MITNC Pulse - #4 Most Starred Repo (All languages)" height="50" />
-  </picture></a>
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/trending/1471422729/weekly-dark.svg" />
-    <img src="https://mitncpulse.dev/badges/trending/1471422729/weekly.svg" alt="MITNC Pulse - #2 Repository of the Week (All languages)" height="50" />
-  </picture></a>
-  <a href="https://mitncpulse.dev/#repo/alesha-pro/llm.asm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/trending/1471422729/daily-dark.svg" />
-    <img src="https://mitncpulse.dev/badges/trending/1471422729/daily.svg" alt="MITNC Pulse - #2 Repository of the Day (All languages)" height="50" />
-  </picture></a>
-</p>
-
-[Flagship OS](#beyond-the-os-self-evolving-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Ecosystem](#ecosystem) · [Contributing](#contributing)
-
-Also check out [**`alesha-pro/weird-silicon`**](https://github.com/alesha-pro/weird-silicon) for 5 more hardware-level AI experiments (H.264 decoder CNNs, Linux MMU page-table fine-tuning, 0-VRAM `LOP3.LUT` SASS nets, GF(2) CRC32 code resurrection, and 7.4 kbps zero-client-AI talking heads) · Follow on X: [**`@superalesha`**](https://x.com/superalesha)
+[Flagship OS](#beyond-the-os-self-evolving-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
 
 <!-- Drop upcoming bare-metal Qwen4-35B-A3B live coding & hot-reload demo video/GIF here -->
 <img src="assets/llm-asm-qwen4-cyberpunk.png" alt="llm.asm running Qwen4-35B-A3B bare-metal on RTX 3090 with live cyberpunk theme and nvtop GPU HUD" width="900" />
@@ -343,27 +306,8 @@ Beyond the flagship bare-metal GPU OS, `llm.asm` spans seven zero-bloat low-leve
 
 ---
 
-## Ecosystem
-
-**Built on `llm.asm`:**
-- [`ringzero`](https://github.com/tcsenpai/ringzero) — Rust `no_std` Limine OS running the `llm.asm` engine in ring 0.
-- [`jpr5/llm.asm`](https://github.com/jpr5/llm.asm) — AArch64 Linux port of Phase 01 in pure A64 assembly (AWS Graviton, Apple silicon), byte-identical to the x86 engine in its exact mode, plus an HTTP front end and amd64/arm64 container images.
-- [`sapotero/llm.asm-macos`](https://github.com/sapotero/llm.asm-macos) — native macOS (Apple silicon) port of Phase 01 in AArch64 assembly.
-- [`sidx04/llm.asm` (`riscv` branch)](https://github.com/sidx04/llm.asm/tree/riscv) — RISC-V (RV64GC, LP64D) Linux port of Phase 01 in pure riscv64 assembly, built on the AArch64 port above.
-- [`pochi111222/llm.asm-extended`](https://github.com/pochi111222/llm.asm-extended) — UEFI-native bare-metal OS based on `llm.asm`, with 64-bit memory management above 4 GiB and 1-4 core inference.
-
-Want to port `llm.asm` to a new GPU? Start with the [GPU porting guide](00-engine/PORTING_GPU.md). For examples of working Linux ports, see [NVIDIA Ada (`sm89`)](00-engine/PORTING_SM89.md) and [AMD RDNA 4 on Radeon AI PRO R9700 (`gfx1201`)](00-engine/kernels/gfx1201/README.md#how-the-port-works).
-
-Building an external port, language binding, or downstream OS? Host it in your own repository and open an issue or PR with a link to list it here.
-
 ## Contributing
 
-We keep `main` strictly focused on zero-bloat x86-64 assembly, hand-assembled GPU SASS, bare-metal OSes, hypervisors, and in-kernel ML with hard numerical verification. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a PR.
+We keep `main` strictly focused on zero-bloat x86-64 assembly, hand-assembled GPU SASS, bare-metal OSes, hypervisors, and in-kernel ML with hard numerical verification. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a PR, or start with the [GPU porting guide](00-engine/PORTING_GPU.md) and [NVIDIA Ada (`sm89`) port notes](00-engine/PORTING_SM89.md).
 
 **License:** [MIT + NO CLAUDE (`MITNC-1.0`)](LICENSE). Third-party contributions merged before the license change remain available under the original MIT License, see [`NOTICE`](NOTICE).
-
----
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=alesha-pro/llm.asm&type=Date)](https://star-history.com/#alesha-pro/llm.asm&Date)
