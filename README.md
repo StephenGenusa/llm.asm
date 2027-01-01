@@ -5,7 +5,7 @@
 ### Beyond Linux. Beyond CUDA. Beyond the Operating System.
 
 **A self-evolving Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ada/Ampere (`SM89`/`SM86`) SASS, tuned for the RTX 4090.**  
-Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux, zero CUDA, zero NVIDIA driver, and zero `libc`** — running **`Qwen4-35B-A3B`** (up to **258 tok/s** greedy / **241 tok/s** sampled with adaptive K=1 MTP, `64K` context in 24 GB VRAM) while writing, verifying, and hot-reloading persistent Ring-0 Tiny-C apps, libraries, and callable tools in a split-pane framebuffer.
+Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux, zero CUDA, zero `nvidia.ko`, and zero `libc`** (and ships static zero-`libc`/zero-`libcuda.so` Linux binaries measuring up to **258 tok/s** greedy / **241 tok/s** sampled on **`Qwen4-35B-A3B`** with adaptive K=1 MTP, `64K` context in 24 GB VRAM) while writing, verifying, and hot-reloading persistent Ring-0 Tiny-C apps, libraries, and callable tools in a split-pane framebuffer.
 
 [![Architecture](https://img.shields.io/badge/arch-x86--64%20NASM%20%2B%20SM89%2FSM86%20SASS-38bdf8?style=flat-square)](00-engine/)
 [![Boot](https://img.shields.io/badge/boot-UEFI%20Ring--0%20%7C%20Zero%20Linux-4ade80?style=flat-square)](00-engine/baremetal/)
