@@ -384,7 +384,11 @@ graph_init:
     RANGE hkey,1,32
     RANGE hvalue,1,64
     RANGE rope_dim,2,256
+%ifdef Q4_BLOCKS
     RANGE max_seq,1,65536
+%else
+    RANGE max_seq,1,131072
+%endif
     test byte [dim],31
     jnz bad_shape
     test byte [rope_dim],1

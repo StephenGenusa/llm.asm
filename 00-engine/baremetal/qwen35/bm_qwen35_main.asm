@@ -244,10 +244,12 @@ bm_qwen35_entry:
 %endif
     call bm_extract_gguf_meta
 
-    ; Auto-size max_seq (64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
-    ; Prefer FP16 KV when it fits 64K; when VRAM is tight (e.g. 35B MoE on 24 GB)
-    ; and Q8_0 KV (9/8 bytes/elem, 43.75% smaller) fits a larger power-of-2
-    ; context window (or saves headroom at the 2K floor), switch to Q8_0 KV.
+    ; Auto-size max_seq (128K -> 64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
+    ; Multi-model boot picker compatible:
+    ;   - Indexed Qwen4 (q4_has_indexer != 0): stays on FP16 KV (<= 64K) so sparse QSA + MTP stay active.
+    ;   - Non-indexed models (Qwen3.5-9B/27B/35B-A3B, etc.): scales up to 128K (131072), preferring
+    ;     FP16 when 128K fits and switching to native SM89 FP8 (1.0 B/elem) on AD10x (or Q8_0 on GA10x)
+    ;     whenever compressed KV strictly enlarges the context window.
     mov rax,[bm_env_ptr]
     mov rbx,[rax+ENV_VRAM_FREE]
     mov rcx,[data_bytes]
@@ -279,10 +281,15 @@ bm_qwen35_entry:
     shl rax,2
     imul rax,[kvwidth]                  ; rax = bytes_per_tok_fp16
 %ifdef GSQ_MMQ
-    mov ecx,8192                        ; leave room for QSA caches and MTP snapshots
+    mov r11d,8192                       ; leave room for QSA caches and MTP snapshots
 %else
-    mov rcx,65536
+    mov r11d,131072                     ; up to 128K for non-indexed models
+    cmp byte [q4_has_indexer],0
+    je .ctx_cap_ok
+    mov r11d,65536                      ; indexed Qwen4 sparse union shmem caps at 64K
+.ctx_cap_ok:
 %endif
+    mov rcx,r11
 .ctx_try_fp16:
     mov rdx,rax
     imul rdx,rcx
@@ -297,8 +304,10 @@ bm_qwen35_entry:
 %ifdef GSQ_MMQ
     jmp .ctx_pick_fp16                  ; GSQ-RCO/MTP uses FP16 KV (capped at 8192)
 %else
-    cmp r10,65536
-    je .ctx_pick_fp16                   ; 64K already fits in FP16 -> keep exact FP16
+    cmp byte [q4_has_indexer],0
+    jne .ctx_pick_fp16                  ; indexed Qwen4 requires FP16 KV for sparse QSA + MTP
+    cmp r10,r11
+    je .ctx_pick_fp16                   ; max cap already fits in FP16 -> keep exact FP16
 %endif
 %ifdef SASS_SM89_FP8
     ; Tight VRAM on Ada SM89: prefer native FP8 E4M3 KV (1.0 B/elem, 50% smaller than FP16)
@@ -306,7 +315,7 @@ bm_qwen35_entry:
     mov rax,[kvwidth]
     imul rax,r9
     shl rax,1                           ; rax = bytes_per_tok_fp8 (full_layers * 2 * kvwidth * 1)
-    mov rcx,65536
+    mov rcx,r11
 .ctx_try_fp8:
     mov rdx,rax
     imul rdx,rcx
@@ -321,6 +330,9 @@ bm_qwen35_entry:
     ja .ctx_pick_fp8                    ; FP8 strictly enlarges max_seq -> use FP8
     jmp .ctx_pick_fp16
 .ctx_floor_q8:
+    mov r10d,2048
+    cmp byte [q4_has_indexer],0
+    jne .ctx_pick_fp16                  ; keep indexed Qwen4 on FP16 even at 2K floor
     mov ecx,2048
 .ctx_pick_fp8:
     mov byte [kv_half],3
@@ -340,7 +352,7 @@ bm_qwen35_entry:
     imul rax,rax,9
     imul rax,r9
     shl rax,1                           ; rax = bytes_per_tok_q8
-    mov rcx,65536
+    mov rcx,r11
 .ctx_try_q8:
     mov rdx,rax
     imul rdx,rcx
@@ -355,6 +367,9 @@ bm_qwen35_entry:
     ja .ctx_pick_q8                     ; Q8_0 strictly enlarges max_seq -> use Q8_0
     jmp .ctx_pick_fp16
 .ctx_floor_q8:
+    mov r10d,2048
+    cmp byte [q4_has_indexer],0
+    jne .ctx_pick_fp16                  ; keep indexed Qwen4 on FP16 even at 2K floor
     mov ecx,2048
 .ctx_pick_q8:
     mov byte [kv_half],2
@@ -852,7 +867,7 @@ bm_hist_put:
     push rdi
     mov rdi,[position]
     lea rcx,[rdi+rdx]
-    cmp rcx,65536                       ; sample_history capacity
+    cmp rcx,131072                      ; sample_history capacity
     ja .out
     lea rdi,[sample_history+rdi*4]
     mov rcx,rdx

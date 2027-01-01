@@ -19,7 +19,7 @@ alignb 8
 sample_heap:    resq 262144
 sample_mass:    resq 262144
 sample_ids:     resd 262144
-sample_history: resd 65536
+sample_history: resd 131072
 sample_seen:    resd 8192
 %ifndef BAREMETAL_BRIDGE
 sample_logit_sys: resq 1                ; cached sysmem logits: 0 = not tried yet, -1 = allocation failed

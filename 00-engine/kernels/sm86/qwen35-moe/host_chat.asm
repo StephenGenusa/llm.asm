@@ -153,11 +153,11 @@ run_turn:
     jb .full
     cmp qword [processed],0
     je .end
-    ; Always populate sample_history[position..] (clamped to 65536) for repeat_penalty & SuffixDrafter
+    ; Always populate sample_history[position..] (clamped to 131072) for repeat_penalty & SuffixDrafter
     mov rdi,[position]
     mov rcx,[processed]
     lea rax,[rdi+rcx]
-    cmp rax,65536
+    cmp rax,131072
     ja .skip_hist_pf
     lea rdi,[sample_history+rdi*4]
     mov rsi,text_ids
@@ -202,7 +202,7 @@ run_turn:
     call sys_write_str
 .commit:
     mov rcx,[position]
-    cmp rcx,65536
+    cmp rcx,131072
     jae .skip_hist_tok
     mov eax,[next_id]
     mov [sample_history+rcx*4],eax

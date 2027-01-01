@@ -782,6 +782,8 @@ qwen4_init_layer:
     jne bad_shape
     mov [r13+IDX_KN],rax
     mov byte [q4_has_indexer],1
+    cmp qword [max_seq],65536
+    ja bad_shape                    ; sparse k_idx_group_union shmem caps indexed Qwen4 at 64K
 .no_idx_layer:
     pop rbx
     ret
@@ -954,6 +956,8 @@ qwen4_alloc.no_mtp_alloc:
     mov qword [q4_idx_state_bytes],0
     cmp byte [q4_has_indexer],0
     je .no_idx_alloc
+    cmp qword [max_seq],65536
+    ja bad_shape                    ; sparse k_idx_group_union shmem caps indexed Qwen4 at 64K
     mov rax,[max_seq]
     shr rax,2
     add rax,64
@@ -3050,7 +3054,7 @@ mtp_decode_step_and_head:
 %ifndef INDEXED_MTP
 %ifndef Q4_SLOT_MTP
     mov rax,[position]
-    cmp rax,65536
+    cmp rax,131072
     jae .mtp_sd_fill
     mov edx,[mtp_vtoks+0]
     mov [sample_history+rax*4],edx
@@ -3204,7 +3208,7 @@ mtp_decode_step_and_head:
     jne .mtp_sample_done
     mov ebx,1
     mov rcx,[position]
-    cmp rcx,65536
+    cmp rcx,131072
     jae .mtp_sample_no_hist
     mov [sample_history+rcx*4],r12d
 .mtp_sample_no_hist:
