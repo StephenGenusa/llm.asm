@@ -464,6 +464,7 @@ qwen4_init_meta:
     jne .no_mtp
 %ifndef SASS_SM120
 %ifdef INDEXED_MTP
+    xor ebx,ebx
     cmp byte [mtp_requested],0
     je .legacy_indexer
     cmp qword [mtp_n_layers],1
@@ -486,6 +487,39 @@ qwen4_init_meta:
     jne bad_shape
     jmp .check_nextn
 .legacy_indexer:
+%ifndef GSQ_MMQ
+%ifndef BAREMETAL_BRIDGE
+    ; Auto-enable indexed adaptive K=1 MTP by default on Linux CLI when all
+    ; prerequisites hold (greedy FP16 KV + PLE + indexed Qwen4, not serving/bench/dump).
+    cmp byte [serve_abi_mode],0
+    jne .no_auto_mtp
+    cmp byte [bench_mode],0
+    jne .no_auto_mtp
+    cmp byte [dump_mode],0
+    jne .no_auto_mtp
+    cmp qword [mtp_n_layers],1
+    jne .no_auto_mtp
+    cmp qword [q4_idx_topk],2048
+    jne .no_auto_mtp
+    cmp qword [ple_table_base],0
+    je .no_auto_mtp
+    cmp qword [dim],2048
+    jne .no_auto_mtp
+    cmp qword [hc_lr],256
+    jne .no_auto_mtp
+    cmp qword [hdim],256
+    jne .no_auto_mtp
+    cmp qword [gqa_shift],3
+    jne .no_auto_mtp
+    cmp byte [kv_half],1
+    jne .no_auto_mtp
+    cmp dword [temperature],0
+    jne .no_auto_mtp
+    mov ebx,1
+    jmp .check_nextn
+.no_auto_mtp:
+%endif
+%endif
 %endif
 %ifdef Q4_SLOT_MTP
     cmp byte [slot_mtp_on],0
@@ -530,6 +564,17 @@ qwen4_init_meta:
     jz .no_mtp
     mov [mtp_hcu_t],rax
     mov byte [mtp_ready],1
+%ifndef SASS_SM120
+%ifdef INDEXED_MTP
+%ifndef GSQ_MMQ
+%ifndef BAREMETAL_BRIDGE
+    test ebx,ebx
+    jz .no_mtp
+    mov byte [mtp_requested],1
+%endif
+%endif
+%endif
+%endif
 .no_mtp:
     pop rbx
     ret
@@ -1618,11 +1663,14 @@ emit_hc_read:
     xor r8d,r8d
 %ifdef SASS_SM120
     mov r9d,HC_PREFER_4W
-%else
+%elifndef Q4_FUSE_HC_Q8
     ; Ada 120+-SM class (RTX 4090 / L40S): 4 warps/row across K=8192; 30xx stays 1-warp
     xor r9d,r9d
     cmp dword [gpu_sm_count],120
     setae r9b
+%else
+    ; Match k_resident_hc_q8's 1-warp reduction order so batch>1 verify stays bit-exact.
+    xor r9d,r9d
 %endif
     call emit_fast_gemv
 
@@ -1636,10 +1684,12 @@ emit_hc_read:
     xor r8d,r8d
 %ifdef SASS_SM120
     mov r9d,HC_PREFER_4W
-%else
+%elifndef Q4_FUSE_HC_Q8
     xor r9d,r9d
     cmp dword [gpu_sm_count],120
     setae r9b
+%else
+    xor r9d,r9d
 %endif
     call emit_fast_gemv
 .no_inj:

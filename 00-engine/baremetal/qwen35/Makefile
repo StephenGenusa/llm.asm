@@ -7,7 +7,10 @@ SHARED := ../../../shared
 BUILD := build
 # -DGPU_TARGET_* from ../Makefile: selects gpu_strings.inc names (RTX 3090 / RTX 4090).
 TARGET_DEFINES ?=
-ASM := nasm -Werror -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
+# Enable fused Q8 hyper-connection reads (#662) by default on bare-metal SM86/AD10X
+# (falls back automatically on non-Qwen4 models and GSQ builds).
+SASS_DEFINES ?= -DQ4_RESIDENT_DECODE
+ASM := nasm -Werror $(filter -DQ4_RESIDENT_DECODE,$(SASS_DEFINES)) -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
 .DEFAULT_GOAL := all
 
 # Match the Linux SM86 IQ codebook and kernel profile. MTP_K is an

@@ -76,7 +76,7 @@ $(BIN)/asm-llm-gpu: FORCE | $(BIN)
 	cp -f $(KERNELS)/dense/build/asm-llm-gpu $@
 
 $(BIN)/qwen35: FORCE | $(BIN)
-	$(MAKE) -C $(KERNELS)/qwen35-moe SASS_DEFINES="$(SASS_DEFINES)"
+	$(MAKE) -C $(KERNELS)/qwen35-moe $(if $(SASS_DEFINES),SASS_DEFINES="$(SASS_DEFINES)")
 	cp -f $(KERNELS)/qwen35-moe/build/qwen35 $@
 
 $(BIN)/multi-arch: FORCE | $(BIN)

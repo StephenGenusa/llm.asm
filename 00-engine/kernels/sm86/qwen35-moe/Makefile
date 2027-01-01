@@ -2,6 +2,11 @@ BASE := ../dense
 SHARED := ../../../../shared
 BUILD := build
 # make SASS_DEFINES=-DSASS_SM120 builds for the RTX 5090 (see ../../../PORTING_SM120.md).
+# Default SM86/SM89 performance profile (overridable via SASS_DEFINES=...):
+#   -DQ4_RESIDENT_DECODE : fused Q8 hyper-connection reads (#662)
+#   -DINDEXED_MTP        : fixed K=1 MTP for indexed Qwen4 weights (#684)
+#   -DADAPTIVE_MTP       : adaptive pause + cache-only block-40 update (#410)
+SASS_DEFINES ?= -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP
 ASM := nasm $(ASMFLAGS) $(SASS_DEFINES) -Werror -f elf64 -I./ -I$(BUILD)/ -I../../../runtime/http-server/ -I$(BASE)/ -I$(SHARED)/
 ifneq ($(filter -DGSQ_MMQ,$(SASS_DEFINES)),)
 ifeq ($(GGML_COMMON),)
@@ -30,8 +35,15 @@ $(BUILD)/gsq_layout_probe.o: tests/gsq_probe.asm $(BUILD)/main.o
 	$(ASM) -DGSQ_TEST_LAYOUTS -o $@ $<
 $(BUILD)/gsq_probe $(BUILD)/gsq_panel $(BUILD)/gsq_group_probe $(BUILD)/gsq_layout_probe: $(BUILD)/%: $(BUILD)/%.o $(filter-out $(BUILD)/main.o,$(OBJS))
 	ld -static -nostdlib -z noexecstack -o $@ $^
-.PHONY: all verify clean FORCE
+.PHONY: all serving-wide serving-slot-mtp verify clean FORCE
 all: $(BUILD)/qwen35
+# Multi-request serving builds (opt-in mutually-exclusive serving profiles):
+#   serving-wide     : 16-slot wide batch + batched shared expert (#661)
+#   serving-slot-mtp : 2-slot K=1 MTP verification (#655)
+serving-wide:
+	$(MAKE) BUILD=$(BUILD)/serving-wide SASS_DEFINES="-DQ4_MIXED -DQ4_HTTP -DQ4_BATCH_WIDE -DQ4_MOE_WALK -DQ4_WIDE_MOE -DQ4_MOE_X4 -DQ4_SHARED_DOWN" $(BUILD)/serving-wide/qwen35
+serving-slot-mtp:
+	$(MAKE) BUILD=$(BUILD)/serving-slot-mtp SASS_DEFINES="-DQ4_MIXED -DQ4_SLOT_MTP" $(BUILD)/serving-slot-mtp/qwen35
 clean:
 	rm -rf $(BUILD)
 $(BUILD):
