@@ -146,7 +146,106 @@ http_slice_eq:
     ret
 
 http_istarts:
+    push rbx
     xor eax,eax
+.lp:
+    test ecx,ecx
+    jz .yes
+    mov bl,[rdi]
+    mov bh,[rsi]
+    test bl,bl
+    jz .no
+    cmp bl,'A'
+    jb .c1
+    cmp bl,'Z'
+    ja .c1
+    add bl,32
+.c1:
+    cmp bh,'A'
+    jb .c2
+    cmp bh,'Z'
+    ja .c2
+    add bh,32
+.c2:
+    cmp bl,bh
+    jne .no
+    inc rdi
+    inc rsi
+    dec ecx
+    jmp .lp
+.yes:
+    mov eax,1
+.no:
+    pop rbx
+    ret
+
+; Mock FAT32 directory + file reader for /system load & /prompt tests
+fat_cd:
+    test rsi,rsi
+    jnz .dir
+    mov dword [mock_fat_in_prompts],0
+    xor eax,eax
+    ret
+.dir:
+    push rdi
+    mov rdi,rsi
+    lea rsi,[k_os_prompts_dir]
+    call cstr_eq
+    pop rdi
+    test eax,eax
+    jz .nf
+    mov dword [mock_fat_in_prompts],1
+    xor eax,eax
+    ret
+.nf:
+    mov eax,FAT_E_NOTFOUND
+    ret
+
+fat_read:
+    ; rsi = filename, rdi = dst, edx = room -> eax = FAT_OK/err, edx = size
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13d,edx
+    cmp dword [mock_fat_in_prompts],1
+    jne .nf
+    push rsi
+    mov rdi,rsi
+    lea rsi,[k_mock_sys_fname]
+    call cstr_eq
+    pop rsi
+    test eax,eax
+    jnz .do_sys
+    push rsi
+    mov rdi,rsi
+    lea rsi,[k_mock_task_fname]
+    call cstr_eq
+    pop rsi
+    test eax,eax
+    jnz .do_task
+.nf:
+    mov eax,FAT_E_NOTFOUND
+    xor edx,edx
+    jmp .done
+.do_sys:
+    lea rsi,[k_mock_sys_body]
+    mov ecx,K_MOCK_SYS_LEN
+    jmp .copy
+.do_task:
+    lea rsi,[k_mock_task_body]
+    mov ecx,K_MOCK_TASK_LEN
+.copy:
+    cmp ecx,r13d
+    ja .nf
+    mov edx,ecx
+    mov rdi,r12
+    rep movsb
+    xor eax,eax
+.done:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 json_skip_ws:
@@ -635,11 +734,7 @@ poweroff:
 reboot:
 tui_hud_refresh:
 wm_bg_pump:
-wm_chat_emit:
-wm_chat_nl:
-wm_chat_print_u64:
 wm_chat_putn:
-wm_chat_puts:
 wm_chat_set_tag:
 wm_clear_chat:
 wm_draw_chat_mode_chip:
@@ -651,6 +746,65 @@ wm_redraw_all:
 wm_render_right_pane:
 wm_toggle_focus:
     xor eax,eax
+    ret
+
+wm_chat_emit:
+    cmp dword [wm_cap_on],0
+    je .done
+    mov ecx,[wm_cap_len]
+    cmp ecx,4090
+    jae .done
+    lea rdx,[wm_cap_buf]
+    mov [rdx+rcx],al
+    inc ecx
+    mov byte [rdx+rcx],0
+    mov [wm_cap_len],ecx
+.done:
+    ret
+
+wm_chat_nl:
+    mov al,10
+    jmp wm_chat_emit
+
+wm_chat_puts:
+    cmp dword [wm_cap_on],0
+    je .done
+    push rbx
+    mov rbx,rdi
+.lp:
+    mov al,[rbx]
+    test al,al
+    jz .end
+    call wm_chat_emit
+    inc rbx
+    jmp .lp
+.end:
+    pop rbx
+.done:
+    ret
+
+wm_chat_print_u64:
+    cmp dword [wm_cap_on],0
+    je .done
+    push rbx
+    sub rsp,32
+    mov rax,rdi
+    lea rbx,[rsp+31]
+    mov byte [rbx],0
+    mov ecx,10
+.dlp:
+    xor edx,edx
+    div rcx
+    add dl,'0'
+    dec rbx
+    mov [rbx],dl
+    test rax,rax
+    jnz .dlp
+    mov rdi,rbx
+    call wm_chat_puts
+    add rsp,32
+    pop rbx
+.done:
     ret
 
 mock_refresh_info:
@@ -943,6 +1097,30 @@ _start:
     call cstr_eq
     test eax,eax
     jnz run_tool_run_budget
+
+    mov rdi,r12
+    lea rsi,[k_cmd_sys_inline]
+    call cstr_eq
+    test eax,eax
+    jnz run_sys_cmd_inline
+
+    mov rdi,r12
+    lea rsi,[k_cmd_sys_load]
+    call cstr_eq
+    test eax,eax
+    jnz run_sys_cmd_load
+
+    mov rdi,r12
+    lea rsi,[k_cmd_prompt_file]
+    call cstr_eq
+    test eax,eax
+    jnz run_prompt_file_cmd
+
+    mov rdi,r12
+    lea rsi,[k_cmd_tui_ttft]
+    call cstr_eq
+    test eax,eax
+    jnz run_tui_stats_ttft
 
     jmp fail
 
@@ -2411,6 +2589,321 @@ run_tool_run_budget:
     mov eax,60
     syscall
 
+; Mock HAL hooks for /system, /prompt, and TUI TTFT stats tests
+mock_enc_one:
+    ; LLM_OPS_ENCODE(rdi=text, rsi=len, rdx=out_ids, rcx=cap) -> rax=1
+    mov dword [rdx],1
+    mov eax,1
+    ret
+
+mock_reset_nop:
+    ret
+
+mock_prefill_nop:
+    ret
+
+mock_greedy_ttft:
+    mov qword [ag_ttft_ms],42
+    mov eax,151645                      ; IM_END
+    ret
+
+setup_sys_mock_hal:
+    lea rax,[mock_enc_one]
+    mov [llm_ops_table+LLM_OPS_ENCODE],rax
+    lea rax,[mock_reset_nop]
+    mov [llm_ops_table+LLM_OPS_RESET],rax
+    lea rax,[mock_prefill_nop]
+    mov [llm_ops_table+LLM_OPS_PREFILL],rax
+    lea rax,[mock_greedy_ttft]
+    mov [llm_ops_table+LLM_OPS_GREEDY_HEAD],rax
+    mov dword [llm_info_cur+LLM_INFO_TOK_IM_END],151645
+    mov qword [q35_hud_metrics+HM_CTX_POS],12
+    mov qword [q35_hud_metrics+HM_CTX_MAX],4096
+    ret
+
+run_sys_cmd_inline:
+    call setup_sys_mock_hal
+    mov byte [agent_kv_started],1
+    lea rdi,[k_t_sys_set]
+    call agent_cmd_system
+    mov r12d,eax                        ; handled_set
+    movzx r13d,byte [agent_kv_started]  ; kv_after_set (must be 0)
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+65000]
+    lea rsi,[k_sc_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_sc_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+
+    ; Emit system prompt with tools_en=1
+    push rdi
+    lea rdi,[agent_tok_ids]
+    mov esi,1024
+    mov edx,1
+    call agent_emit_sys_prompt
+    pop rdi
+    lea rsi,[k_sc_j2]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_tool_resp]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_tool_resp]
+    call json_escape_append
+
+    ; Emit system prompt with tools_en=0
+    push rdi
+    lea rdi,[agent_tok_ids]
+    mov esi,1024
+    xor edx,edx
+    call agent_emit_sys_prompt
+    pop rdi
+    lea rsi,[k_sc_j3]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_tool_resp]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_tool_resp]
+    call json_escape_append
+
+    ; Capture /system show output
+    mov dword [wm_cap_len],0
+    mov byte [wm_cap_buf],0
+    mov dword [wm_cap_on],1
+    push rdi
+    lea rdi,[k_t_sys_show]
+    call agent_cmd_system
+    pop rdi
+    mov dword [wm_cap_on],0
+    lea rsi,[k_sc_j4]
+    call http_buf_puts
+    lea rsi,[wm_cap_buf]
+    mov edx,[wm_cap_len]
+    call json_escape_append
+
+    ; Run /system clear and re-emit
+    push rdi
+    lea rdi,[k_t_sys_clear]
+    call agent_cmd_system
+    mov r12d,eax
+    lea rdi,[agent_tok_ids]
+    mov esi,1024
+    mov edx,1
+    call agent_emit_sys_prompt
+    pop rdi
+    lea rsi,[k_sc_j5]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_sc_j6]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_tool_resp]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_tool_resp]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_sys_cmd_load:
+    call setup_sys_mock_hal
+    lea rdi,[k_t_sys_ld_ok]
+    call agent_cmd_system
+    mov r12d,eax
+    lea rdi,[agent_tok_ids]
+    mov esi,1024
+    xor edx,edx
+    call agent_emit_sys_prompt
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+32000]
+    lea rsi,[k_sl_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_sl_j1]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_tool_resp]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_tool_resp]
+    call json_escape_append
+
+    ; Failed load must preserve previous agent_custom_sys
+    push rdi
+    lea rdi,[k_t_sys_ld_miss]
+    call agent_cmd_system
+    mov r12d,eax
+    lea rdi,[agent_tok_ids]
+    mov esi,1024
+    xor edx,edx
+    call agent_emit_sys_prompt
+    pop rdi
+    lea rsi,[k_sl_j2]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_sl_j3]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_tool_resp]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_tool_resp]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_prompt_file_cmd:
+    call setup_sys_mock_hal
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+32000]
+
+    ; 1. Explicit /PROMPTS/TASK.TXT
+    push rdi
+    lea rdi,[k_t_pf_path]
+    call agent_cmd_prompt_file
+    cmp eax,2
+    sete al
+    movzx r12d,al
+    pop rdi
+    lea rsi,[k_pf_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_pf_j1]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_prompt_file_buf]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_prompt_file_buf]
+    call json_escape_append
+
+    ; 2. Bare TASK.TXT fallback into /PROMPTS
+    mov byte [agent_prompt_file_buf],0
+    push rdi
+    lea rdi,[k_t_pf_bare]
+    call agent_cmd_prompt_file
+    cmp eax,2
+    sete al
+    movzx r12d,al
+    pop rdi
+    lea rsi,[k_pf_j2]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_pf_j3]
+    call http_buf_puts
+    push rdi
+    lea rdi,[agent_prompt_file_buf]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[agent_prompt_file_buf]
+    call json_escape_append
+
+    ; 3. Missing file -> not loaded (rc != 2)
+    push rdi
+    lea rdi,[k_t_pf_miss]
+    call agent_cmd_prompt_file
+    cmp eax,2
+    sete al
+    movzx r12d,al
+    pop rdi
+    lea rsi,[k_pf_j4]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+
+    ; 4. Bare /prompt -> usage (rc != 2)
+    push rdi
+    lea rdi,[k_os_c_prompt]
+    call agent_cmd_prompt_file
+    cmp eax,2
+    sete al
+    movzx r12d,al
+    pop rdi
+    lea rsi,[k_pf_j5]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_tui_stats_ttft:
+    call setup_sys_mock_hal
+    mov dword [wm_cap_len],0
+    mov byte [wm_cap_buf],0
+    mov dword [wm_cap_on],1
+    lea rdi,[k_s_ok]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+    mov dword [wm_cap_on],0
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+8192]
+    lea rsi,[k_tt_j0]
+    call http_buf_puts
+    lea rsi,[wm_cap_buf]
+    mov edx,[wm_cap_len]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
 fail:
     mov edi,1
     mov eax,60
@@ -2610,6 +3103,42 @@ k_ov_j3:            db ',"out":"',0
 k_ov_j4:            db '"}',0
 k_poll_j0:          db '{"polls":',0
 k_poll_j1:          db '}',0
+k_cmd_sys_inline:   db 'sys_cmd_inline',0
+k_cmd_sys_load:     db 'sys_cmd_load',0
+k_cmd_prompt_file:  db 'prompt_file_cmd',0
+k_cmd_tui_ttft:     db 'tui_stats_ttft',0
+k_mock_sys_fname:   db 'SYS.TXT',0
+k_mock_task_fname:  db 'TASK.TXT',0
+k_mock_sys_body:    db 'System from FAT32 file.'
+K_MOCK_SYS_LEN      equ ($ - k_mock_sys_body)
+k_mock_task_body:   db 'Line 1',10,'Line',0,'2 ok'
+K_MOCK_TASK_LEN     equ ($ - k_mock_task_body)
+k_t_sys_set:        db '/system Be concise and factual.',0
+k_t_sys_show:       db '/system show',0
+k_t_sys_clear:      db '/system clear',0
+k_t_sys_ld_ok:      db '/system load /PROMPTS/SYS.TXT',0
+k_t_sys_ld_miss:    db '/system load /PROMPTS/NOPE.TXT',0
+k_t_pf_path:        db '/prompt /PROMPTS/TASK.TXT',0
+k_t_pf_bare:        db '/prompt TASK.TXT',0
+k_t_pf_miss:        db '/prompt NOPE.TXT',0
+k_sc_j0:            db '{"handled_set":',0
+k_sc_j1:            db ',"kv_after_set":',0
+k_sc_j2:            db ',"emitted_tools":"',0
+k_sc_j3:            db '","emitted_notools":"',0
+k_sc_j4:            db '","show_out":"',0
+k_sc_j5:            db '","handled_clear":',0
+k_sc_j6:            db ',"emitted_after_clear":"',0
+k_sl_j0:            db '{"handled_ok":',0
+k_sl_j1:            db ',"emitted":"',0
+k_sl_j2:            db '","handled_miss":',0
+k_sl_j3:            db ',"after_miss":"',0
+k_pf_j0:            db '{"rc_path":',0
+k_pf_j1:            db ',"buf_path":"',0
+k_pf_j2:            db '","rc_fallback":',0
+k_pf_j3:            db ',"buf_fallback":"',0
+k_pf_j4:            db '","rc_miss":',0
+k_pf_j5:            db ',"rc_usage":',0
+k_tt_j0:            db '{"chat_out":"',0
 
 section .bss
 alignb 8
@@ -2639,3 +3168,7 @@ mock_lib_not_loaded: resb 1
 alignb 4
 use_real_c_app:     resd 1
 thk_natural_at:     resd 1
+mock_fat_in_prompts: resd 1
+wm_cap_on:          resd 1
+wm_cap_len:         resd 1
+wm_cap_buf:         resb 4096

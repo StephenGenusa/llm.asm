@@ -361,6 +361,37 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertIn("on_tool(char *arg)", out)
         self.assertIn("tool_out(char *s)", out)
 
+    def test_slash_system_inline_show_clear_and_emit(self):
+        data = self.run_tool("sys_cmd_inline")
+        self.assertEqual(data["handled_set"], 1)
+        self.assertEqual(data["kv_after_set"], 0)
+        self.assertIn("Be concise and factual.", data["emitted_tools"])
+        self.assertIn("Be concise and factual.", data["emitted_notools"])
+        self.assertIn("Be concise and factual.", data["show_out"])
+        self.assertEqual(data["handled_clear"], 1)
+        self.assertNotIn("Be concise and factual.", data["emitted_after_clear"])
+
+    def test_slash_system_load_from_fat_and_missing_preserves_prev(self):
+        data = self.run_tool("sys_cmd_load")
+        self.assertEqual(data["handled_ok"], 1)
+        self.assertIn("System from FAT32 file.", data["emitted"])
+        self.assertEqual(data["handled_miss"], 1)
+        # Failed load must NOT clobber the previous custom system prompt
+        self.assertIn("System from FAT32 file.", data["after_miss"])
+
+    def test_slash_prompt_file_root_subdir_and_missing(self):
+        data = self.run_tool("prompt_file_cmd")
+        self.assertEqual(data["rc_path"], 1)
+        self.assertEqual(data["buf_path"], "Line 1\nLine 2 ok")
+        self.assertEqual(data["rc_fallback"], 1)
+        self.assertEqual(data["buf_fallback"], "Line 1\nLine 2 ok")
+        self.assertEqual(data["rc_miss"], 0)
+        self.assertEqual(data["rc_usage"], 0)
+
+    def test_tui_turn_stats_includes_ttft(self):
+        data = self.run_tool("tui_stats_ttft")
+        self.assertIn("| ttft 42 ms | ctx=", data["chat_out"])
+
 
 if __name__ == "__main__":
     unittest.main()

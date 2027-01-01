@@ -459,6 +459,7 @@ ag_tc_close_ptr:    resq 1
 ag_tot_prompt_toks: resq 1
 ag_tot_comp_toks:   resq 1
 ag_final_tps10:     resq 1
+ag_ttft_ms:         resq 1
 ag_finish_reason:   resq 1
 ag_tc_open_len:     resd 1
 ag_tc_close_len:    resd 1
@@ -487,6 +488,10 @@ ag_tmp_key:         resb 64
 ag_kv_keys:         resb 16 * 32
 ag_kv_vals:         resb 16 * 64
 agent_input_buf:    resb 1024
+agent_custom_sys:   resb 4096
+%ifdef USB_MSC
+agent_prompt_file_buf: resb 16384
+%endif
 app_last_err:       resb 128
 app_tmp_meta:       resb 64
 reserve_align 64

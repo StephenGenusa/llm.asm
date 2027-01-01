@@ -17,6 +17,8 @@
 %define AGENT_FIND_CAP          4096    ; 4 KiB decoded find argument
 %define AGENT_TOOL_ARG_CAP      2048    ; 2 KiB tool_run(name, arg) argument
 %define AGENT_TOOL_OUT_CAP      4096    ; 4 KiB tool_run captured tool_out() buffer
+%define AGENT_CUSTOM_SYS_CAP    4096    ; 4 KiB custom /system prompt buffer
+%define AGENT_PROMPT_FILE_CAP   16384   ; 16 KiB /prompt <file> buffer
 %define AGENT_MAX_KV_PAIRS      16
 %ifndef COMPACT_BUILD_CAP
 %define COMPACT_BUILD_CAP       12288
@@ -3830,7 +3832,7 @@ agent_run_steps:
     push r13
     push r14
     push r15
-    sub rsp,72
+    sub rsp,88
     ; [rsp+0]  = cur_prefill_cnt
     ; [rsp+8]  = max_gen_per_step
     ; [rsp+16] = gen_ticks_total (u64)
@@ -3841,6 +3843,7 @@ agent_run_steps:
     ; [rsp+48] = timed_dec_toks (u64: full llm_hal_decode_step count only)
     ; [rsp+56] = think_budget (u64)
     ; [rsp+64] = think_cnt (u64)
+    ; [rsp+72] = ttft_pm_t0 (u32)
 
     mov [rsp+0],rdi
     mov [rsp+8],rsi
@@ -3854,10 +3857,12 @@ agent_run_steps:
     mov byte [ag_stop_req],0
     mov qword [ag_tot_comp_toks],0
     mov qword [ag_final_tps10],0
+    mov qword [ag_ttft_ms],0
     mov qword [ag_finish_reason],0
     mov qword [rsp+16],0
     mov dword [rsp+28],0
     mov qword [rsp+48],0
+    mov dword [rsp+72],0
 
     ; Cache active family's TC_OPEN / TC_CLOSE pointers & lengths
     mov rdi,[agent_fam_ptr]
@@ -3903,6 +3908,14 @@ agent_run_steps:
     xor edi,edi
     call tui_hud_refresh
 
+    cmp dword [rsp+28],0
+    jne .no_ttft_t0
+    mov dx,[timer_port]
+    test dx,dx
+    jz .no_ttft_t0
+    in eax,dx
+    mov [rsp+72],eax
+.no_ttft_t0:
     lea rdi,[agent_tok_ids]
     mov rsi,r12
     call llm_hal_prefill
@@ -3915,6 +3928,20 @@ agent_run_steps:
     ;    so 0.7 ms greedy_head never spikes PEAK tok/s on 1-token turns!)
     call llm_hal_greedy_head
     mov r13d,eax
+    cmp dword [rsp+28],0
+    jne .no_ttft_t1
+    mov dx,[timer_port]
+    test dx,dx
+    jz .no_ttft_t1
+    in eax,dx
+    sub eax,[rsp+72]
+    and eax,0xffffff
+    imul rax,rax,1000
+    xor edx,edx
+    mov ecx,3579545
+    div rcx
+    mov [ag_ttft_ms],rax
+.no_ttft_t1:
 
     ; In TUI with thinking enabled, show live violet [THINK] header if model didn't immediately close </think>
     cmp dword [rsp+40],0
@@ -4416,7 +4443,7 @@ agent_run_steps:
     mov edi,3
     call tui_hud_refresh
 
-    add rsp,72
+    add rsp,88
     pop r15
     pop r14
     pop r13
@@ -4460,8 +4487,19 @@ agent_emit_sys_prompt:
 .sp_put_e:
     call http_buf_puts
     test ebx,ebx
-    jz .sp_emit
+    jz .sp_custom
     lea rsi,[k_agent_sys_prompt]
+    call http_buf_puts
+.sp_custom:
+    cmp byte [agent_custom_sys],0
+    je .sp_emit
+    lea rax,[agent_tool_resp]
+    cmp rdi,rax
+    je .sp_c_put
+    lea rsi,[k_os_sys_nl2]
+    call http_buf_puts
+.sp_c_put:
+    lea rsi,[agent_custom_sys]
     call http_buf_puts
 .sp_emit:
     mov byte [rdi],0
@@ -4728,7 +4766,7 @@ agent_run_tui_turn:
     call compact_tail_finish_turn
 
     call wm_chat_nl
-    ; Print compact amber stats: [XX tok | XXX.X tok/s | ctx=YYY/65536]
+    ; Print compact amber stats: [XX tok | XXX.X tok/s | ttft YYY ms | ctx=ZZZ/65536]
     mov edi,CTAG_AMBER
     call wm_chat_set_tag
     lea rdi,[k_os_stat0]
@@ -4747,6 +4785,10 @@ agent_run_tui_turn:
     mov al,'.'
     call wm_chat_emit
     pop rdi
+    call wm_chat_print_u64
+    lea rdi,[k_os_stat_ttft]
+    call wm_chat_puts
+    mov rdi,[ag_ttft_ms]
     call wm_chat_print_u64
     lea rdi,[k_os_stat2]
     call wm_chat_puts
@@ -4987,6 +5029,7 @@ os_main_run:
     call compact_clear_tail
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
+    mov byte [agent_custom_sys],0
     mov byte [agent_effort],1
     mov byte [agent_no_think],0
     mov dword [q35_hud_metrics+HM_THINK_ON],1
@@ -5024,6 +5067,7 @@ os_main_run:
 %endif
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
+    mov byte [agent_custom_sys],0
     mov byte [agent_effort],1
     mov byte [agent_no_think],0
     mov dword [q35_hud_metrics+HM_THINK_ON],1
@@ -6143,6 +6187,25 @@ os_main_run:
 .chk_reboot_cmd2:
 %endif
     lea rdi,[agent_input_buf]
+    call agent_cmd_system
+    test eax,eax
+    jnz .os_lp
+
+%ifdef USB_MSC
+    lea rdi,[agent_input_buf]
+    call agent_cmd_prompt_file
+    cmp eax,1
+    je .os_lp
+    cmp eax,2
+    jne .chk_reboot_cmd3
+    lea rdi,[agent_prompt_file_buf]
+    mov esi,12288
+    movzx edx,byte [agent_tools_on]
+    call agent_run_tui_turn
+    jmp .os_lp
+.chk_reboot_cmd3:
+%endif
+    lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_reboot]
     call tc_streq
     test eax,eax
@@ -6170,3 +6233,529 @@ os_main_run:
     pop r12
     pop rbx
     ret
+
+%ifdef USB_MSC
+; ----------------------------------------------------------------------------
+; agent_fat_read_path(rdi=path_zstr, rsi=dst, edx=cap) -> eax=FAT_OK/err, edx=len
+; Reads a UTF-8 file from USB FAT32 into dst (NUL-terminated, embedded NULs
+; scrubbed to spaces). Supports root names, /DIR/FILE paths, and automatic
+; fallback to /PROMPTS/<name> when path has no directory separator.
+; Always restores FAT cwd to root before returning.
+; ----------------------------------------------------------------------------
+agent_fat_read_path:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,40                          ; [rsp+0..31] segment scratch, [rsp+32] has_slash
+    mov r12,rdi                         ; path_zstr
+    mov r13,rsi                         ; dst
+    mov r14d,edx                        ; cap (must be >= 2)
+    xor r15d,r15d                       ; out len
+    cmp r14d,2
+    jb .bad_name
+
+    ; Skip leading spaces
+.skip_sp:
+    mov al,[r12]
+    cmp al,' '
+    je .sp_inc
+    cmp al,9
+    jne .sp_done
+.sp_inc:
+    inc r12
+    jmp .skip_sp
+.sp_done:
+    cmp byte [r12],0
+    je .bad_name
+
+    ; Compute trimmed end in rbx
+    mov rdi,r12
+    call ag_zlen
+    mov rbx,rax
+.trim_r:
+    test rbx,rbx
+    jz .bad_name
+    mov al,[r12+rbx-1]
+    cmp al,' '
+    je .trim_dec
+    cmp al,9
+    jne .trim_ok
+.trim_dec:
+    dec rbx
+    jmp .trim_r
+.trim_ok:
+    ; Check whether path contains any '/' or '\'
+    mov dword [rsp+32],0
+    xor ecx,ecx
+.chk_sl:
+    cmp rcx,rbx
+    jae .walk_start
+    mov al,[r12+rcx]
+    cmp al,'/'
+    je .mark_sl
+    cmp al,'\'
+    jne .nxt_sl
+.mark_sl:
+    mov dword [rsp+32],1
+    jmp .walk_start
+.nxt_sl:
+    inc rcx
+    jmp .chk_sl
+
+.walk_start:
+    ; Always start from FAT root
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .out_err
+
+    ; Skip leading slashes
+    mov rbp,r12
+    lea r15,[r12+rbx]
+.lead_sl:
+    cmp rbp,r15
+    jae .bad_name_root
+    mov al,[rbp]
+    cmp al,'/'
+    je .lead_inc
+    cmp al,'\'
+    jne .seg_lp
+.lead_inc:
+    inc rbp
+    jmp .lead_sl
+
+.seg_lp:
+    ; Copy next path segment [rbp..sep) into [rsp+0..31]
+    xor ecx,ecx
+.seg_cp:
+    cmp rbp,r15
+    jae .seg_end
+    mov al,[rbp]
+    cmp al,'/'
+    je .seg_end
+    cmp al,'\'
+    je .seg_end
+    cmp ecx,30
+    jae .bad_name_root
+    mov [rsp+rcx],al
+    inc ecx
+    inc rbp
+    jmp .seg_cp
+.seg_end:
+    test ecx,ecx
+    jz .bad_name_root
+    mov byte [rsp+rcx],0
+    ; Skip any slashes after this segment
+    xor edx,edx
+.after_sl:
+    cmp rbp,r15
+    jae .seg_dispatch
+    mov al,[rbp]
+    cmp al,'/'
+    je .asl_inc
+    cmp al,'\'
+    jne .seg_dispatch
+.asl_inc:
+    mov edx,1
+    inc rbp
+    jmp .after_sl
+.seg_dispatch:
+    cmp rbp,r15
+    jae .final_file
+    ; Intermediate directory: cd without creating
+    mov rsi,rsp
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .out_root
+    jmp .seg_lp
+
+.final_file:
+    test edx,edx
+    jnz .bad_name_root                  ; trailing slash = directory, not file
+    mov rsi,rsp
+    mov rdi,r13
+    lea edx,[r14d-1]
+    call fat_read
+    test eax,eax
+    jz .read_ok
+    ; Fallback: bare filename without '/' not found in root -> try /PROMPTS/<name>
+    cmp eax,FAT_E_NOTFOUND
+    jne .out_root
+    cmp dword [rsp+32],0
+    jne .out_root
+    lea rsi,[k_os_prompts_dir]
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .fallback_nf
+    mov rsi,rsp
+    mov rdi,r13
+    lea edx,[r14d-1]
+    call fat_read
+    test eax,eax
+    jz .read_ok
+    jmp .out_root
+.fallback_nf:
+    mov eax,FAT_E_NOTFOUND
+    jmp .out_root
+
+.read_ok:
+    mov r15d,edx                        ; bytes read
+    ; Scrub embedded NUL bytes to spaces and NUL-terminate
+    xor ecx,ecx
+.scrub:
+    cmp ecx,r15d
+    jae .term
+    cmp byte [r13+rcx],0
+    jne .scrub_nxt
+    mov byte [r13+rcx],' '
+.scrub_nxt:
+    inc ecx
+    jmp .scrub
+.term:
+    mov byte [r13+r15],0
+    xor eax,eax
+    jmp .out_root
+
+.bad_name:
+    mov eax,FAT_E_NOTFOUND
+.out_err:
+    xor edx,edx
+    jmp .ret
+.bad_name_root:
+    mov eax,FAT_E_NOTFOUND
+.out_root:
+    push rax
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    pop rax
+    mov edx,r15d
+.ret:
+    add rsp,40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endif
+
+; ----------------------------------------------------------------------------
+; agent_cmd_system(rdi=cmd_zstr) -> eax = 1 if /system handled, 0 otherwise
+; Supports:
+;   /system                  | /system show
+;   /system clear
+;   /system load <file>      (when USB_MSC enabled)
+;   /system <text>
+; ----------------------------------------------------------------------------
+agent_cmd_system:
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    lea rsi,[k_os_c_system]
+    call tc_streq
+    test eax,eax
+    jnz .do_show
+    mov rdi,r12
+    lea rsi,[k_os_c_system_sp]
+    mov ecx,8
+    call http_istarts
+    test eax,eax
+    jz .not_mine
+
+    lea rbx,[r12+8]
+.sp:
+    cmp byte [rbx],' '
+    je .sp_inc
+    cmp byte [rbx],9
+    jne .sp_done
+.sp_inc:
+    inc rbx
+    jmp .sp
+.sp_done:
+    cmp byte [rbx],0
+    je .do_show
+    mov rdi,rbx
+    lea rsi,[k_os_c_sys_show]
+    call tc_streq
+    test eax,eax
+    jnz .do_show
+    mov rdi,rbx
+    lea rsi,[k_os_c_sys_clear]
+    call tc_streq
+    test eax,eax
+    jnz .do_clear
+
+%ifdef USB_MSC
+    mov rdi,rbx
+    lea rsi,[k_os_c_sys_load]
+    mov ecx,5
+    call http_istarts
+    test eax,eax
+    jnz .do_load
+%endif
+
+    ; Set custom system prompt from inline text at rbx
+    mov rdi,rbx
+    call ag_zlen
+    cmp rax,AGENT_CUSTOM_SYS_CAP-1
+    jbe .cp_ok
+    mov eax,AGENT_CUSTOM_SYS_CAP-1
+.cp_ok:
+    mov r13,rax
+    lea rdi,[agent_custom_sys]
+    mov rsi,rbx
+    mov rcx,r13
+    rep movsb
+    mov byte [rdi],0
+    ; Reset KV cleanly so the new system prompt takes effect on the next turn
+    call llm_hal_reset
+    call compact_clear_tail
+    mov byte [agent_kv_started],0
+    mov byte [agent_need_im_end],0
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_sys_set0]
+    call wm_chat_puts
+    mov rdi,r13
+    call wm_chat_print_u64
+    lea rdi,[k_os_sys_set1]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+
+.do_show:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    cmp byte [agent_custom_sys],0
+    jne .show_custom
+    lea rdi,[k_os_sys_def]
+    call wm_chat_puts
+    jmp .show_end
+.show_custom:
+    lea rdi,[agent_custom_sys]
+    call ag_zlen
+    mov r13,rax
+    lea rdi,[k_os_sys_hdr0]
+    call wm_chat_puts
+    mov rdi,r13
+    call wm_chat_print_u64
+    lea rdi,[k_os_sys_hdr1]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    lea rdi,[agent_custom_sys]
+    call wm_chat_puts
+    call wm_chat_nl
+.show_end:
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+
+.do_clear:
+    mov byte [agent_custom_sys],0
+    call llm_hal_reset
+    call compact_clear_tail
+    mov byte [agent_kv_started],0
+    mov byte [agent_need_im_end],0
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_sys_clr]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+
+%ifdef USB_MSC
+.do_load:
+    lea rbx,[rbx+5]
+.ld_sp:
+    cmp byte [rbx],' '
+    je .ld_sp_inc
+    cmp byte [rbx],9
+    jne .ld_sp_done
+.ld_sp_inc:
+    inc rbx
+    jmp .ld_sp
+.ld_sp_done:
+    cmp byte [rbx],0
+    je .do_usage
+    ; Load into staging buffer first so errors never clobber existing agent_custom_sys
+    mov rdi,rbx
+    lea rsi,[agent_prompt_file_buf]
+    mov edx,AGENT_CUSTOM_SYS_CAP
+    call agent_fat_read_path
+    test eax,eax
+    jnz .ld_err
+    mov r13d,edx
+    lea rdi,[agent_custom_sys]
+    lea rsi,[agent_prompt_file_buf]
+    mov ecx,r13d
+    rep movsb
+    mov byte [rdi],0
+    call llm_hal_reset
+    call compact_clear_tail
+    mov byte [agent_kv_started],0
+    mov byte [agent_need_im_end],0
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_sys_ld0]
+    call wm_chat_puts
+    mov rdi,r13
+    call wm_chat_print_u64
+    lea rdi,[k_os_sys_ld1]
+    call wm_chat_puts
+    mov rdi,rbx
+    call wm_chat_puts
+    lea rdi,[k_os_sys_ld2]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.ld_err:
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_sys_err]
+    call wm_chat_puts
+    pop rax
+    call app_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.do_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_sys_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+%endif
+
+.not_mine:
+    xor eax,eax
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+%ifdef USB_MSC
+; ----------------------------------------------------------------------------
+; agent_cmd_prompt_file(rdi=cmd_zstr) -> eax: 0=not /prompt, 1=handled (err/usage),
+;                                             2=loaded into agent_prompt_file_buf
+; ----------------------------------------------------------------------------
+agent_cmd_prompt_file:
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    lea rsi,[k_os_c_prompt]
+    call tc_streq
+    test eax,eax
+    jnz .usage
+    mov rdi,r12
+    lea rsi,[k_os_c_prompt_sp]
+    mov ecx,8
+    call http_istarts
+    test eax,eax
+    jz .not_mine
+    lea rbx,[r12+8]
+.sp:
+    cmp byte [rbx],' '
+    je .sp_inc
+    cmp byte [rbx],9
+    jne .sp_done
+.sp_inc:
+    inc rbx
+    jmp .sp
+.sp_done:
+    cmp byte [rbx],0
+    je .usage
+    mov rdi,rbx
+    lea rsi,[agent_prompt_file_buf]
+    mov edx,AGENT_PROMPT_FILE_CAP
+    call agent_fat_read_path
+    test eax,eax
+    jnz .err
+    test edx,edx
+    jz .empty
+    mov r13d,edx
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_pf_ok0]
+    call wm_chat_puts
+    mov rdi,r13
+    call wm_chat_print_u64
+    lea rdi,[k_os_pf_ok1]
+    call wm_chat_puts
+    mov rdi,rbx
+    call wm_chat_puts
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,2
+    jmp .ret
+.empty:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_pf_empty]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.err:
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_pf_err]
+    call wm_chat_puts
+    pop rax
+    call app_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_pf_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.not_mine:
+    xor eax,eax
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
