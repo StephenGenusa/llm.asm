@@ -504,6 +504,15 @@ chat_sb_col:        resd 1
 chat_sb_saved:      resd 1                ; scratch: anchor captured flag
 chat_log_seq:       resq 1                ; monotonic count of chars pushed to chat_log_buf
 chat_view_anchor:   resq 1                ; seq of first char on top visible scrolled line
+wm_cursor_seq:      resq 1                ; 0=off, else (seq+1) of active line-edit cursor
+wm_line_log_seq:    resq 1                ; chat_log_seq snapshot at start of wm_read_chat_line
+wm_line_log_head:   resd 1
+wm_line_log_count:  resd 1
+wm_hist_count:      resd 1
+wm_hist_head:       resd 1
+wm_hist_draft_len:  resd 1
+wm_hist_draft:      resb 1024
+wm_hist_buf:        resb 32 * 1024        ; 32-entry prompt history ring (1024 B each)
 reserve_align 4096
 web_ui_ram_buf:     resb 65536
 reserve_align 4096

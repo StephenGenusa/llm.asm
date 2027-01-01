@@ -2221,15 +2221,25 @@ xk_hid_to_key:
     je .k_pgdn
     cmp bl,0x4a                         ; Home
     je .k_home
+    cmp bl,0x4c                         ; Delete
+    je .k_del
     cmp bl,0x4d                         ; End
     je .k_end
-    ; Ctrl+W (HID 0x1a = 'w')
+    ; Ctrl hotkeys
     test byte [xhci_mods],0x11          ; LCtrl or RCtrl
     jz .printable
-    cmp bl,0x1a
+    cmp bl,0x1a                         ; Ctrl+W
     je .k_ctrl_w
     cmp bl,0x06                         ; Ctrl+C -> Esc
     je .k_esc
+    cmp bl,0x04                         ; Ctrl+A
+    je .k_ctrl_a
+    cmp bl,0x08                         ; Ctrl+E
+    je .k_ctrl_e
+    cmp bl,0x0e                         ; Ctrl+K
+    je .k_ctrl_k
+    cmp bl,0x18                         ; Ctrl+U
+    je .k_ctrl_u
 .printable:
     cmp bl,0x38                         ; max table entry ('/')
     ja .k_none
@@ -2254,6 +2264,21 @@ xk_hid_to_key:
            pop rbx
            ret
 .k_ctrl_w: mov eax,23
+           pop rbx
+           ret
+.k_ctrl_a: mov eax,1
+           pop rbx
+           ret
+.k_ctrl_e: mov eax,5
+           pop rbx
+           ret
+.k_ctrl_k: mov eax,11
+           pop rbx
+           ret
+.k_ctrl_u: mov eax,21
+           pop rbx
+           ret
+.k_del:    mov eax,0x8b
            pop rbx
            ret
 .k_up:     mov eax,0x81

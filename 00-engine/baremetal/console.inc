@@ -695,6 +695,8 @@ read_key_dual:
     je .vt_tilde_pgup
     cmp al,'6'                          ; \x1b[6~ Page Down
     je .vt_tilde_pgdn
+    cmp al,'3'                          ; \x1b[3~ Delete
+    je .vt_tilde_del
     cmp al,'4'                          ; \x1b[4~ End
     je .vt_tilde_end
     cmp al,'2'                          ; \x1b[24~ F12
@@ -767,6 +769,14 @@ read_key_dual:
     je .ps2_norm
     cmp al,0x11                         ; Ctrl+W
     je .ret_ctrl_w
+    cmp al,0x1e                         ; Ctrl+A
+    je .ret_ctrl_a
+    cmp al,0x12                         ; Ctrl+E
+    je .ret_ctrl_e
+    cmp al,0x25                         ; Ctrl+K
+    je .ret_ctrl_k
+    cmp al,0x16                         ; Ctrl+U
+    je .ret_ctrl_u
 .ps2_norm:
     cmp al,0x3a
     jae .poll
@@ -803,6 +813,8 @@ read_key_dual:
     je .ret_home
     cmp al,0x4f                         ; End
     je .ret_end
+    cmp al,0x53                         ; Delete
+    je .ret_del
     jmp .poll
 .sh_on:
     mov byte [ps2_shift],1
@@ -837,6 +849,18 @@ read_key_dual:
 .ret_ctrl_w:
     mov al,23
     jmp .done
+.ret_ctrl_a:
+    mov al,1
+    jmp .done
+.ret_ctrl_e:
+    mov al,5
+    jmp .done
+.ret_ctrl_k:
+    mov al,11
+    jmp .done
+.ret_ctrl_u:
+    mov al,21
+    jmp .done
 .ret_up:
     mov al,0x81
     jmp .done
@@ -866,6 +890,11 @@ read_key_dual:
     call com1_read_timeout
 .ret_end:
     mov al,0x88
+    jmp .done
+.vt_tilde_del:
+    call com1_read_timeout
+.ret_del:
+    mov al,0x8b
     jmp .done
 .ret_f1:
     mov al,0x91

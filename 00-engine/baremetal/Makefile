@@ -551,6 +551,13 @@ chat-store-test: build/libchat_store_test.so tests/test_chat_store.py
 shot-store-test: build/libshot_store_test.so tests/test_shot_store.py
 	python3 tests/test_shot_store.py build/libshot_store_test.so
 
+build/libwm_input_test.so: tests/native_wm_input.asm os/wm_split.inc os/theme.inc os/tiny_c.inc os/doc_fs.inc os/lib_fs.inc os/app_fs.inc os/os_data.inc hal/llm_ops.inc os/chat_families.inc state.inc | build
+	nasm -Werror -f elf64 $< -o build/native_wm_input.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_wm_input.o
+
+wm-input-test: build/libwm_input_test.so tests/test_wm_input.py
+	python3 tests/test_wm_input.py build/libwm_input_test.so
+
 fat-test: build/libfat_test.so tests/test_fat.py
 	python3 tests/test_fat.py build/libfat_test.so
 

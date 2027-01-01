@@ -33,7 +33,11 @@
 %define WM_FOCUS_RIGHT      1
 
 ; Virtual keycodes (returned by extended read_key_dual in console.inc)
+%define KEY_CTRL_A          1
+%define KEY_CTRL_E          5
 %define KEY_TAB             9
+%define KEY_CTRL_K          11
+%define KEY_CTRL_U          21
 %define KEY_CTRL_W          23
 %define KEY_ESC             27
 %define KEY_UP              0x81
@@ -46,6 +50,7 @@
 %define KEY_END             0x88
 %define KEY_WHEEL_UP        0x89        ; mouse wheel over the chat: 3 lines, not a page
 %define KEY_WHEEL_DN        0x8A
+%define KEY_DEL             0x8B
 %define KEY_F1              0x91
 %define KEY_F2              0x92
 %define KEY_F3              0x93
@@ -53,6 +58,11 @@
 %ifndef KEY_MOUSE
 %define KEY_MOUSE           0xA0
 %endif
+
+; Prompt history ring buffer (32 entries x 1024 bytes)
+%define WM_HIST_MAX         32
+%define WM_HIST_MASK        31
+%define WM_HIST_STRIDE      1024
 
 ; Chat history ring (char, color tag): 1M entries * 2 bytes = 2 MiB. Feeds the
 ; PgUp/PgDn scrollback and the theme/font redraw.
@@ -87,6 +97,10 @@ wm_init:
     mov dword [chat_view_off],0
     mov qword [chat_log_seq],0
     mov qword [chat_view_anchor],0
+    mov qword [wm_cursor_seq],0
+    mov dword [wm_hist_count],0
+    mov dword [wm_hist_head],0
+    mov dword [wm_hist_draft_len],0
     mov byte [wm_cur_ctag],CTAG_TEXT
     call net_now_ms
     mov [wm_last_tick_ms],rax
@@ -308,9 +322,11 @@ wm_chat_replay:
     mov ebx,[chat_log_head]
     sub ebx,r15d
     and ebx,CHAT_LOG_MASK
+    mov r14,[chat_log_seq]
+    sub r14,r15                         ; r14 = seq of current ring entry
 .rp_lp:
     test r15d,r15d
-    jz .done
+    jz .rp_end_cursor
     lea rax,[chat_log_buf]
     movzx ecx,byte [rax+rbx*2]          ; ch
     movzx edi,byte [rax+rbx*2+1]        ; ctag
@@ -321,17 +337,38 @@ wm_chat_replay:
     je .rp_nl
     cmp [chat_sb_line],ebp
     jb .rp_adv
+    ; If line-edit cursor sits on this character, draw a 2px accent bar before glyph
+    mov rax,[wm_cursor_seq]
+    test rax,rax
+    jz .rp_glyph
+    dec rax
+    cmp rax,r14
+    jne .rp_glyph
+    push rcx
+    push rdi
+    call chat_font_cell                 ; edx = cell height
+    mov edi,[cursor_x]
+    mov esi,[cursor_y]
+    mov ecx,edx
+    mov edx,2
+    mov r8d,[os_theme+TH_ACCENT]
+    call fb_rect
+    pop rdi
+    pop rcx
+.rp_glyph:
     push rcx
     call os_theme_tag_color
     mov [foreground],eax
     pop rax
     call glyph
 .rp_adv:
+    inc r14
     inc dword [chat_sb_col]
     cmp [chat_sb_col],r12d
     jb .rp_lp
     jmp .rp_line_done
 .rp_nl:
+    inc r14
     cmp [chat_sb_line],ebp
     jb .rp_line_done
     mov al,13
@@ -342,6 +379,20 @@ wm_chat_replay:
     inc dword [chat_sb_line]
     mov dword [chat_sb_col],0
     jmp .rp_lp
+.rp_end_cursor:
+    mov rax,[wm_cursor_seq]
+    test rax,rax
+    jz .done
+    dec rax
+    cmp rax,r14
+    jne .done
+    call chat_font_cell
+    mov edi,[cursor_x]
+    mov esi,[cursor_y]
+    mov ecx,edx
+    mov edx,2
+    mov r8d,[os_theme+TH_ACCENT]
+    call fb_rect
 
 .done:
     ; Restore current active tag color
@@ -1868,17 +1919,209 @@ wm_toggle_focus:
     ret
 
 ; ----------------------------------------------------------------------------
-; wm_read_chat_line(rdi=buf, esi=max_len) -> rax = len (NUL-terminated)
-; Dual-pane keyboard & focus router! Global hotkeys work in BOTH panes;
-; keys in FOCUS_RIGHT drive App Launcher or active C app's on_key(k)!
+; Prompt history ring helpers + live line-edit redraw
 ; ----------------------------------------------------------------------------
-wm_read_chat_line:
+; wm_hist_push(rdi=buf, esi=len) — pushes non-empty line, skipping consecutive dup.
+wm_hist_push:
     push rbx
     push r12
     push r13
+    test esi,esi
+    jle .done
+    cmp esi,WM_HIST_STRIDE-1
+    jbe .len_ok
+    mov esi,WM_HIST_STRIDE-1
+.len_ok:
     mov r12,rdi
     mov r13d,esi
+    ; Skip exact consecutive duplicate of most recent entry
+    cmp dword [wm_hist_count],0
+    je .store
+    mov eax,[wm_hist_head]
+    dec eax
+    and eax,WM_HIST_MASK
+    shl eax,10                          ; * 1024
+    lea rbx,[wm_hist_buf]
+    add rbx,rax
+    xor ecx,ecx
+.dup_lp:
+    cmp ecx,r13d
+    jae .dup_end
+    mov al,[r12+rcx]
+    cmp al,[rbx+rcx]
+    jne .store
+    inc ecx
+    jmp .dup_lp
+.dup_end:
+    cmp byte [rbx+rcx],0
+    je .done
+.store:
+    mov eax,[wm_hist_head]
+    mov ebx,eax
+    inc eax
+    and eax,WM_HIST_MASK
+    mov [wm_hist_head],eax
+    shl ebx,10
+    lea rdi,[wm_hist_buf]
+    add rdi,rbx
+    mov rsi,r12
+    mov ecx,r13d
+    rep movsb
+    mov byte [rdi],0
+    cmp dword [wm_hist_count],WM_HIST_MAX
+    jae .done
+    inc dword [wm_hist_count]
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; wm_hist_load(edi=age_idx [0=newest], rsi=dst, edx=max_len) -> eax = copied len
+wm_hist_load:
+    push rbx
+    mov eax,[wm_hist_head]
+    dec eax
+    sub eax,edi
+    and eax,WM_HIST_MASK
+    shl eax,10
+    lea rbx,[wm_hist_buf]
+    add rbx,rax
+    xor ecx,ecx
+.lp:
+    cmp ecx,edx
+    jae .end
+    mov al,[rbx+rcx]
+    test al,al
+    jz .end
+    mov [rsi+rcx],al
+    inc ecx
+    jmp .lp
+.end:
+    mov byte [rsi+rcx],0
+    mov eax,ecx
+    pop rbx
+    ret
+
+; wm_chat_redraw_line(rdi=buf, esi=len, edx=cursor, ecx=show_cursor)
+; Re-syncs chat_log_buf to the prompt checkpoint + buf[0..len), repaints GOP
+; chat pane cleanly, and updates COM1 serial line with cursor position.
+wm_chat_redraw_line:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; buf
+    mov r13d,esi                        ; len
+    mov r14d,edx                        ; cursor
+    mov r15d,ecx                        ; show_cursor
+
+    ; Restore chat_log_buf to exact snapshot before this input line began
+    mov eax,[wm_line_log_head]
+    mov [chat_log_head],eax
+    mov eax,[wm_line_log_count]
+    mov [chat_log_count],eax
+    mov rax,[wm_line_log_seq]
+    mov [chat_log_seq],rax
+
+    ; Push buf[0..len) into chat_log_buf
     xor ebx,ebx
+.log_lp:
+    cmp ebx,r13d
+    jae .log_done
+    mov al,[r12+rbx]
+    call wm_chat_log_push
+    inc ebx
+    jmp .log_lp
+.log_done:
+    ; Set optional cursor marker seq for wm_chat_replay
+    mov qword [wm_cursor_seq],0
+    test r15d,r15d
+    jz .gop
+    mov rax,[wm_line_log_seq]
+    mov edx,r14d
+    add rax,rdx
+    inc rax
+    mov [wm_cursor_seq],rax
+.gop:
+    cmp byte [draw_enabled],0
+    je .serial
+    ; Clear Left Chat interior and replay cleanly (zero wrap/erase artifacts)
+    mov edi,WM_LEFT_X + 4
+    mov esi,WM_LEFT_Y + 4
+    mov edx,WM_LEFT_W - 8
+    mov ecx,WM_LEFT_H - 8
+    add ecx,[wm_extra_h]
+    mov r8d,[os_theme+TH_BG_CHAT]
+    call fb_rect
+    call wm_chat_replay
+.serial:
+    ; Update COM1 serial terminal cleanly: CR + CSI K + "> " + buf + BS*(len-cursor)
+    mov al,13
+    call emit_serial_only
+    mov al,27
+    call emit_serial_only
+    mov al,'['
+    call emit_serial_only
+    mov al,'K'
+    call emit_serial_only
+    mov al,'>'
+    call emit_serial_only
+    mov al,' '
+    call emit_serial_only
+    xor ebx,ebx
+.ser_lp:
+    cmp ebx,r13d
+    jae .ser_bs
+    mov al,[r12+rbx]
+    call emit_serial_only
+    inc ebx
+    jmp .ser_lp
+.ser_bs:
+    mov ebx,r13d
+    sub ebx,r14d
+.bs_lp:
+    test ebx,ebx
+    jle .done
+    mov al,8
+    call emit_serial_only
+    dec ebx
+    jmp .bs_lp
+.done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; wm_read_chat_line(rdi=buf, esi=max_len) -> rax = len (NUL-terminated)
+; Dual-pane keyboard & focus router with prompt history (Up/Down) and cursor
+; line editing (Left/Right/Home/End/Delete/Ctrl+A/E/U/K).
+; ----------------------------------------------------------------------------
+wm_read_chat_line:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; buf
+    mov r13d,esi                        ; max_len
+    xor ebx,ebx                         ; ebx = len
+    xor r14d,r14d                       ; r14d = cursor
+    mov r15d,-1                         ; r15d = history index (-1 = live draft)
+    mov byte [r12],0
+    ; Snapshot chat_log_buf right after prompt prefix ("You> ")
+    mov eax,[chat_log_head]
+    mov [wm_line_log_head],eax
+    mov eax,[chat_log_count]
+    mov [wm_line_log_count],eax
+    mov rax,[chat_log_seq]
+    mov [wm_line_log_seq],rax
+    mov qword [wm_cursor_seq],0
 .rd:
     call read_key_dual
     movzx eax,al
@@ -1903,14 +2146,25 @@ wm_read_chat_line:
     cmp byte [wm_focus],WM_FOCUS_RIGHT
     je .right_key
 
-    ; === FOCUS_CHAT: normal chat line input ===
+    ; === FOCUS_CHAT: scrollback vs line editing ===
+    ; When live and input is non-empty, Home/End act as line-start / line-end!
+    cmp dword [chat_view_off],0
+    jne .try_scroll
+    test ebx,ebx
+    jz .try_scroll
+    cmp eax,KEY_HOME
+    je .ed_home
+    cmp eax,KEY_END
+    je .ed_end
+.try_scroll:
     push rax
     mov edi,eax
-    call wm_chat_scroll_key             ; PgUp / PgDn / Home / End
+    call wm_chat_scroll_key             ; PgUp / PgDn / Home / End / Wheel
     test eax,eax
     pop rax
     jnz .rd
-    call wm_chat_go_live                ; typing shows the live chat again
+    call wm_chat_go_live                ; editing snaps back to live chat
+
     cmp eax,13
     je .enter
     cmp eax,10
@@ -1919,21 +2173,77 @@ wm_read_chat_line:
     je .back
     cmp eax,127
     je .back
+    cmp eax,KEY_DEL
+    je .ed_del
+    cmp eax,KEY_LEFT
+    je .ed_left
+    cmp eax,KEY_RIGHT
+    je .ed_right
+    cmp eax,KEY_HOME
+    je .ed_home
+    cmp eax,KEY_END
+    je .ed_end
+    cmp eax,KEY_CTRL_A
+    je .ed_home
+    cmp eax,KEY_CTRL_E
+    je .ed_end
+    cmp eax,KEY_CTRL_U
+    je .ed_ctrl_u
+    cmp eax,KEY_CTRL_K
+    je .ed_ctrl_k
+    cmp eax,KEY_UP
+    je .hist_up
+    cmp eax,KEY_DOWN
+    je .hist_down
+
+    ; Printable ASCII insert at cursor
     cmp eax,32
     jb .rd
     cmp eax,126
     ja .rd
     cmp ebx,r13d
     jae .rd
+    cmp r14d,ebx
+    jne .ins_mid
+    ; Fast append at end of line (zero full-pane redraw)
     mov [r12+rbx],al
     inc ebx
+    inc r14d
+    mov byte [r12+rbx],0
     call wm_chat_emit
     jmp .rd
 
+.ins_mid:
+    ; Shift buf[cursor..len-1] right by 1
+    mov ecx,ebx
+.ins_sh:
+    cmp ecx,r14d
+    jbe .ins_put
+    mov dl,[r12+rcx-1]
+    mov [r12+rcx],dl
+    dec ecx
+    jmp .ins_sh
+.ins_put:
+    mov [r12+r14],al
+    inc ebx
+    inc r14d
+    mov byte [r12+rbx],0
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    mov ecx,1
+    call wm_chat_redraw_line
+    jmp .rd
+
 .back:
-    test ebx,ebx
+    test r14d,r14d
     jz .rd
+    cmp r14d,ebx
+    jne .back_mid
+    ; Fast backspace at end of line
     dec ebx
+    dec r14d
+    mov byte [r12+rbx],0
     mov al,8
     call wm_chat_log_push
     mov al,8
@@ -1950,12 +2260,194 @@ wm_read_chat_line:
     pop rbx
     jmp .rd
 
+.back_mid:
+    dec r14d
+.del_at_cur:
+    ; Delete char at r14d, shift buf[r14d+1..ebx-1] left by 1
+    mov ecx,r14d
+.del_sh:
+    lea edx,[ecx+1]
+    cmp edx,ebx
+    jae .del_done
+    mov al,[r12+rdx]
+    mov [r12+rcx],al
+    inc ecx
+    jmp .del_sh
+.del_done:
+    dec ebx
+    mov byte [r12+rbx],0
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    xor ecx,ecx
+    cmp r14d,ebx
+    setb cl
+    call wm_chat_redraw_line
+    jmp .rd
+
+.ed_del:
+    cmp r14d,ebx
+    jae .rd
+    jmp .del_at_cur
+
+.ed_left:
+    test r14d,r14d
+    jz .rd
+    dec r14d
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    mov ecx,1
+    call wm_chat_redraw_line
+    jmp .rd
+
+.ed_right:
+    cmp r14d,ebx
+    jae .rd
+    inc r14d
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    xor ecx,ecx
+    cmp r14d,ebx
+    setb cl
+    call wm_chat_redraw_line
+    jmp .rd
+
+.ed_home:
+    test r14d,r14d
+    jz .rd
+    xor r14d,r14d
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    mov ecx,1
+    call wm_chat_redraw_line
+    jmp .rd
+
+.ed_end:
+    cmp r14d,ebx
+    jae .rd
+    mov r14d,ebx
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    xor ecx,ecx
+    call wm_chat_redraw_line
+    jmp .rd
+
+.ed_ctrl_u:
+    test ebx,ebx
+    jz .rd
+    xor ebx,ebx
+    xor r14d,r14d
+    mov byte [r12],0
+    mov rdi,r12
+    xor esi,esi
+    xor edx,edx
+    xor ecx,ecx
+    call wm_chat_redraw_line
+    jmp .rd
+
+.ed_ctrl_k:
+    cmp r14d,ebx
+    jae .rd
+    mov ebx,r14d
+    mov byte [r12+rbx],0
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    xor ecx,ecx
+    call wm_chat_redraw_line
+    jmp .rd
+
+.hist_up:
+    cmp dword [wm_hist_count],0
+    je .rd
+    cmp r15d,-1
+    jne .hu_older
+    ; Save current live draft before entering history
+    mov eax,ebx
+    cmp eax,WM_HIST_STRIDE-1
+    jbe .hd_ok
+    mov eax,WM_HIST_STRIDE-1
+.hd_ok:
+    mov [wm_hist_draft_len],eax
+    lea rdi,[wm_hist_draft]
+    mov rsi,r12
+    mov ecx,eax
+    rep movsb
+    mov byte [rdi],0
+    xor r15d,r15d
+    jmp .hist_apply
+.hu_older:
+    lea eax,[r15d+1]
+    cmp eax,[wm_hist_count]
+    jae .rd
+    mov r15d,eax
+.hist_apply:
+    mov edi,r15d
+    mov rsi,r12
+    mov edx,r13d
+    call wm_hist_load
+    mov ebx,eax
+    mov r14d,eax
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    xor ecx,ecx
+    call wm_chat_redraw_line
+    jmp .rd
+
+.hist_down:
+    cmp r15d,-1
+    je .rd
+    test r15d,r15d
+    jz .hd_restore
+    dec r15d
+    jmp .hist_apply
+.hd_restore:
+    mov r15d,-1
+    mov eax,[wm_hist_draft_len]
+    cmp eax,r13d
+    jbe .hr_ok
+    mov eax,r13d
+.hr_ok:
+    mov ebx,eax
+    mov r14d,eax
+    mov rdi,r12
+    lea rsi,[wm_hist_draft]
+    mov ecx,ebx
+    rep movsb
+    mov byte [r12+rbx],0
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,r14d
+    xor ecx,ecx
+    call wm_chat_redraw_line
+    jmp .rd
+
 .enter:
     mov byte [r12+rbx],0
+    ; If cursor bar was visible (mid-line), clear cursor & repaint cleanly before newline
+    cmp qword [wm_cursor_seq],0
+    je .ent_nl
+    mov rdi,r12
+    mov esi,ebx
+    mov edx,ebx
+    xor ecx,ecx
+    call wm_chat_redraw_line
+.ent_nl:
+    mov rdi,r12
+    mov esi,ebx
+    call wm_hist_push
     call wm_chat_nl
     mov rax,rbx
+    pop r15
+    pop r14
     pop r13
     pop r12
+    pop rbp
     pop rbx
     ret
 
