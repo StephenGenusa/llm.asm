@@ -239,12 +239,12 @@ msg_usage:
 
 msg_banner_pid1:
     db 27, "[1;36m========================================================================", 10
-    db "  asm-llm GPU OS v2  |  Pure x86-64 NASM PID 1 + Ampere SM86 SASS", 10
+    db "  asm-llm GPU OS v2  |  Pure x86-64 NASM PID 1 + SM86/SM89 SASS", 10
     db "  Native GGUF + ASMBIN | 0 libs / 0 CUDA / PID 1 | FP16 KV-Cache", 10
     db "========================================================================", 27, "[0m", 10, 0
 
 msg_banner_cli:
-    db 27, "[1;36m=== asm-llm GPU OS v2 (Standalone) | Pure NASM + SM86 SASS | 0 libs / 0 CUDA ===", 27, "[0m", 10, 0
+    db 27, "[1;36m=== asm-llm GPU OS v2 (Standalone) | Pure NASM + SM86/SM89 SASS | 0 libs / 0 CUDA ===", 27, "[0m", 10, 0
 
 msg_rdy_top:        db 27, "[1;36m========================================================================", 10, 0
 msg_rdy_title:      db "  asm-llm GPU OS v2  |  ", 27, "[1;37m", 0
@@ -320,7 +320,7 @@ msg_gpu_vram:       db " | VRAM: ", 0
 msg_gpu_mib:        db " MiB | GSP: ", 0
 msg_gpu_bar1:       db " | BAR1: ", 0
 msg_mib_nl:         db " MiB", 10, 0
-msg_gpu_unknown:    db "NVIDIA Ampere GPU", 0
+msg_gpu_unknown:    db "NVIDIA Ampere/Ada GPU", 0
 msg_fw_unknown:     db "GSP-RM", 0
 msg_sim_vram:       db "[INFO] Simulating VRAM limit: ", 0
 msg_sim_vram2:      db " MiB (physical: ", 0
@@ -392,7 +392,7 @@ msg_stats_tot_dec:  db "  Total dec:  ", 0
 msg_stats_in:       db " tok in ", 0
 msg_stats_ms:       db " ms (", 0
 msg_stats_tps:      db " tok/s)", 10, 0
-msg_stats_bin:      db "  Userspace:  Pure x86-64 NASM + SM86 SASS (0 libs, 0 CUDA, ", 0
+msg_stats_bin:      db "  Userspace:  Pure x86-64 NASM + SM86/SM89 SASS (0 libs, 0 CUDA, ", 0
 msg_stats_bin_end:  db " KB static ELF)", 10, 0
 
 msg_lspci_hdr:      db "--- PCI Devices (/sys/bus/pci/devices) ---", 10, 0
@@ -406,7 +406,7 @@ msg_off:            db "OFF", 10, 0
 ; One-shot benchmark messages (compatible with 07-gpu-sass)
 msg_prompt_tok:     db "[..] Prompt tokens: ", 0
 msg_sep:            db 10, "--- Output ---", 10, 0
-msg_os_stats1:      db 10, "--- Perf (Pure NASM + SM86 SASS, 0 libs, 0 CUDA) ---", 10, "Prefill: ", 0
+msg_os_stats1:      db 10, "--- Perf (Pure NASM + SM86/SM89 SASS, 0 libs, 0 CUDA) ---", 10, "Prefill: ", 0
 msg_os_dec_hdr:     db "Decode:  ", 0
 msg_tok_hdr:        db "Gen token IDs: ", 0
 

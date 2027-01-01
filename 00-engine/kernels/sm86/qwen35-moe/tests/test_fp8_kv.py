@@ -204,9 +204,21 @@ def main():
             ["make", "-s", "-C", str(ROOT), f"BUILD={d}", f"SASS_DEFINES={FP8_DEFINES}", str(obj)],
             check=True,
         )
-        # Verify SM89 SASS encoding & hazard audit on all kernels including FP8 KV
+        # Verify SM89 SASS encoding & hazard audit on all kernels including FP8 KV,
+        # and enforce --strict (0 warnings, 0 errors) on all 4 new FP8 attention kernels.
         subprocess.run(
             [sys.executable, str(SASS_VERIFY), "verify", "--arch", "SM89", str(obj)],
+            check=True,
+        )
+        subprocess.run(
+            [
+                sys.executable, str(SASS_VERIFY), "verify", "--arch", "SM89", "--strict",
+                "--kernel", "k_attn_gate_128_fp8",
+                "--kernel", "k_attn_gate_256_fp8",
+                "--kernel", "k_attn_gate_256_stripes_fp8",
+                "--kernel", "k_attn_gate_256_prefill_fp8",
+                str(obj),
+            ],
             check=True,
         )
         k = Kernels.from_object(obj, arch="SM89")

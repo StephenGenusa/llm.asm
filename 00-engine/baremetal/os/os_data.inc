@@ -417,9 +417,9 @@ db 'void text(int x,int y,char *s,int rgb);  // 8x8',10
 db 'void text2(int x,int y,char *s,int rgb); // 16x16',10
 db 'void num(int x,int y,int v,int rgb);     // 8x8 int',10
 db 'void num2(int x,int y,int v,int rgb);    // 16x16 int',10
-db 'int strlen(char *s); char *itoa(int v,char *buf); int strcmp(char *a,char *b); char *strcpy(char *d,char *s); char *strcat(char *d,char *s); char *memcpy(char *d,char *s,int n); void memset(char *d,int v,int n);',10
+db 'int strlen(char *s); int atoi(char *s); char *itoa(int v,char *buf); int strcmp(char *a,char *b); int strncmp(char *a,char *b,int n); char *strcpy(char *d,char *s); char *strcat(char *d,char *s); char *memcpy(char *d,char *s,int n); int memcmp(char *a,char *b,int n); void memset(char *d,int v,int n);',10
 db 'int snprintf(char *buf,int cap,char *fmt,...); // %d %i %u %x %X %c %s %% + width/0/- (max 8 args)',10
-db 'int abs(int x); int rand(); int clamp(int v,int lo,int hi); int isqrt(int x);',10
+db 'int abs(int x); int min(int a,int b); int max(int a,int b); int rand(); int clamp(int v,int lo,int hi); int isqrt(int x); int fp_mul(int a,int b); int fp_div(int a,int b); // Q16.16 fixed-point',10
 db 'int sin256(int a); int cos256(int a); int atan2_256(int dy,int dx); // angle 0..255 (full circle), sin/cos -> -256..256',10
 db 'int win_w(); int win_h(); int time_ms(); int rtc_hms(); int rtc_ymd(); // HHMMSS, YYYYMMDD (0 if unset)',10
 db 'int gpu_temp();    // degrees C',10
@@ -438,7 +438,7 @@ db 'void on_key(int k){if(k==43)n++; if(k==45)n--;}',10
 db 'void on_mouse(int b){int x=mouse_x(); int y=mouse_y(); if(b==1 && x>=20 && x<100 && y>=110 && y<140)n++;} // click inside the button',10
 db 'void on_draw(){clear(0x0d1117);text2(20,20,"CNT",0x38bdf8);num2(20,60,n,0x4ade80);rect(20,110,80,30,0x1f6feb);text(52,121,"+1",0xffffff);}',10
 db 'For clickable buttons: draw each with rect()+text() in on_draw and test mouse_x()/mouse_y() against the same rectangles in on_mouse.',10
-db 'Use tools ONLY when asked to inspect/change the OS, theme, apps, or Web UI, or to fetch a URL. For greetings or casual chat (hi, hey, dude, general questions), reply directly in plain text with NO tool calls. After tools finish, always give a brief plain-text reply. Keep reasoning brief: outline the plan in a few bullets, NEVER write full C code listings inside thinking, and emit the tool call right away. For complex apps, write a minimal working v1 with app_write first, then expand it with app_patch. Write concise, complete C using ONLY int/char/void/bool (NO float, NO double, NO struct, NO typedef; use int arrays and fixed-point math for 3D) and fix any compiler line error if reported.',0
+db 'Use tools ONLY when asked to inspect/change the OS, theme, apps, or Web UI, or to fetch a URL. For greetings or casual chat (hi, hey, dude, general questions), reply directly in plain text with NO tool calls. After tools finish, always give a brief plain-text reply. Keep reasoning brief: outline the plan in a few bullets, NEVER write full C code listings inside thinking, and emit the tool call right away. For complex apps, write a minimal working v1 with app_write first, then expand it with app_patch. Write concise, complete C using ONLY int/char/void/bool/struct (NO float, NO double, NO typedef; pass structs by pointer, use fp_mul/fp_div Q16.16 fixed-point math) and fix any compiler line error if reported.',0
 K_AGENT_SYS_PROMPT_LEN equ ($ - k_agent_sys_prompt - 1)
 
 ; Tool names & argument JSON keys

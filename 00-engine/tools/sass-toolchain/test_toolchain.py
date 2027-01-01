@@ -944,6 +944,28 @@ class Sm89L2PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             assemble("F2FP.F16.E4M3.UNPACK_B R11, R0", arch="SM86")
 
+    def test_verify_strict_and_kernel_filter(self):
+        cli = Path(__file__).with_name("sass.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "warn.bin"
+            good = Path(tmp) / "clean.bin"
+            # Missing wait=1 before reading R2 -> scoreboard-RAW warning
+            bad.write_bytes(assemble("LDG.E R2, [R4.64] | wr=0 stall=4\nIADD3 R3, R2, RZ, RZ | stall=6\nEXIT"))
+            good.write_bytes(assemble("LDG.E R2, [R4.64] | wr=0 stall=4\nIADD3 R3, R2, RZ, RZ | wait=1 stall=6\nEXIT"))
+            r_default = subprocess.run([sys.executable, "-B", cli, "verify", "--arch", "SM89", bad],
+                                       capture_output=True, text=True)
+            self.assertEqual(r_default.returncode, 0, r_default.stdout + r_default.stderr)
+            r_strict_bad = subprocess.run([sys.executable, "-B", cli, "verify", "--arch", "SM89", "--strict", bad],
+                                          capture_output=True, text=True)
+            self.assertEqual(r_strict_bad.returncode, 1, r_strict_bad.stdout + r_strict_bad.stderr)
+            r_strict_good = subprocess.run([sys.executable, "-B", cli, "verify", "--arch", "SM89", "--strict", good],
+                                           capture_output=True, text=True)
+            self.assertEqual(r_strict_good.returncode, 0, r_strict_good.stdout + r_strict_good.stderr)
+            r_filter_none = subprocess.run([sys.executable, "-B", cli, "verify", "--arch", "SM89",
+                                            "--strict", "--kernel", "nonexistent", bad],
+                                           capture_output=True, text=True)
+            self.assertEqual(r_filter_none.returncode, 0, r_filter_none.stdout + r_filter_none.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

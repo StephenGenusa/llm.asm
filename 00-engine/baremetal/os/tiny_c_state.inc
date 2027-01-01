@@ -57,6 +57,10 @@ tc_funcs:       resb 128 * 56
 tc_loops:       resb 16 * 24
 ; Switch case table (128 entries * 16 bytes: val(dq), pc(dd), sw_depth(dd))
 tc_cases:       resb 128 * 16
+; Struct table (16 entries * 816 bytes: name[32], size(dd), nfields(dd), fields[16*48], pad[8])
+tc_struct_cnt:  resd 1
+tc_struct_pad:  resd 1
+tc_structs:     resb 16 * 816
 
 ; VM runtime scratch state (used during tiny_c_exec, naturally 8-byte aligned)
 tc_eval_stk:    resq 512

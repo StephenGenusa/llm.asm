@@ -1305,6 +1305,114 @@ def test_on_tool_and_tool_out():
     print("PASS Phase 2.1 (on_tool, tool_out, stateful globals, arg OOB guard, truncation, sandbox safety)")
 
 
+def test_tier3_structs_and_builtins():
+    # 1. Global/local structs, arrays, pointers, ->, nested structs, sizeof, #include library
+    geom_h = r"""
+    struct Vec {
+        int x;
+        int y;
+        char tag[12];
+    };
+    struct Box {
+        struct Vec lo;
+        struct Vec hi;
+    };
+    int vec_dot(struct Vec *a, struct Vec *b) {
+        return a->x * b->x + a->y * b->y;
+    }
+    int lib_selftest() {
+        struct Vec u;
+        u.x = 3; u.y = 4;
+        return (vec_dot(&u, &u) == 25 && sizeof(struct Vec) == 20) ? 0 : 1;
+    }
+    """
+    app = r"""
+    #include "geom.h"
+    struct Vec g_pts[4];
+    struct Box g_box;
+
+    int main() {
+        if (sizeof(struct Vec) != 20) return 1;
+        if (sizeof(struct Vec *) != 4) return 2;
+        if (sizeof(g_pts) != 80) return 3;
+        if (sizeof(g_box) != 40) return 4;
+
+        struct Vec local_v;
+        local_v.x = 10;
+        local_v.y = 20;
+        strcpy(local_v.tag, "hero");
+
+        struct Vec *p = &local_v;
+        p->x += 5;
+        if (local_v.x != 15 || strcmp(p->tag, "hero") != 0) return 5;
+
+        g_pts[2].x = 7;
+        g_pts[2].y = 9;
+        strcpy(g_pts[2].tag, "p2");
+        struct Vec *q = g_pts;
+        q += 2;
+        if (q->x != 7 || q->y != 9 || q->tag[1] != '2') return 6;
+        if (vec_dot(p, q) != 15 * 7 + 20 * 9) return 7;
+
+        g_box.lo.x = -5;
+        g_box.hi.y = 42;
+        struct Box *bp = &g_box;
+        if (bp->lo.x != -5 || bp->hi.y != 42) return 8;
+        return 0;
+    }
+    """
+    rc, out, err = run_c(app, libs={"geom.h": geom_h})
+    assert rc == 0 and main_ret(out) == 0, f"structs failed: rc={rc}\n{out}\n{err}"
+
+    # 2. Tier 3 built-ins: min, max, fp_mul, fp_div, atoi, strncmp, memcmp
+    bi_code = r"""
+    int main() {
+        if (min(-10, 5) != -10 || min(7, 3) != 3) return 1;
+        if (max(-10, 5) != 5 || max(7, 3) != 7) return 2;
+        // Q16.16: 1.5 = 98304, 2.5 = 163840 -> 3.75 = 245760
+        if (fp_mul(98304, 163840) != 245760) return 3;
+        // Large Q16.16 multiply that would overflow 32-bit int (1000.0 * 100.0 = 100000.0)
+        if (fp_mul(1000 * 65536, 100 * 65536) != 100000 * 65536) return 4;
+        // Negative fp_mul & fp_div: (-3.75) / 1.5 = -2.5 (-163840)
+        if (fp_div(-245760, 98304) != -163840) return 5;
+        if (atoi("  -42abc") != -42 || atoi("+123") != 123 || atoi("0") != 0) return 6;
+        if (strncmp("hello", "help", 3) != 0) return 7;
+        if (strncmp("hello", "help", 4) >= 0) return 8;
+        if (strncmp("abc", "xyz", 0) != 0) return 9;
+        char b1[4] = {1, 0, 10, 20};
+        char b2[4] = {1, 0, 15, 20};
+        if (memcmp(b1, b2, 2) != 0) return 10;
+        if (memcmp(b1, b2, 3) >= 0) return 11;
+        if (memcmp(b1, b2, 0) != 0) return 12;
+        return 0;
+    }
+    """
+    rc, out, err = run_c(bi_code)
+    assert rc == 0 and main_ret(out) == 0, f"tier3 builtins failed: rc={rc}\n{out}\n{err}"
+
+    # 3. Safety & diagnostics: fp_div by 0, OOB atoi/memcmp, 16* pointer depth (BUGS L1), bad struct ops
+    rc, out, _ = run_c("int main() { return fp_div(65536, 0); }")
+    assert rc == 3 and "VM_FAULT=2:" in out, f"fp_div(0) fault failed: rc={rc}\n{out}"
+
+    rc, out, _ = run_c("int main() { return atoi(0); }")
+    assert rc == 3 and "VM_FAULT=3:" in out, f"atoi(0) OOB failed: rc={rc}\n{out}"
+
+    rc, out, _ = run_c('int main() { return memcmp("ab", -16, 32); }')
+    assert rc == 3 and "VM_FAULT=3:" in out, f"memcmp wrap OOB failed: rc={rc}\n{out}"
+
+    for bad_src in (
+        "int ****************p; int main() { return 0; }",  # BUGS L1: 16 pointer stars
+        "struct A { int x; }; int main() { struct A a; return a.nope; }",
+        "struct A { int x; }; int main() { struct A a; return a->x; }",
+        "struct A { int x; }; int main() { struct A a; struct A *p = &a; return p.x; }",
+        "struct A { int x; }; int main() { struct A a; struct A b; a = b; return 0; }",
+    ):
+        rc, out, _ = run_c(bad_src)
+        assert rc == 2 and "COMPILE_ERR:" in out, f"Expected compile error for {bad_src!r}: rc={rc}\n{out}"
+
+    print("PASS Tier 3 (structs, ., ->, nested structs, sizeof, min/max/fp_mul/fp_div/atoi/strncmp/memcmp, L1 ptr depth)")
+
+
 if __name__ == "__main__":
     test_arithmetic_and_precedence()
     test_constant_operator_precedence()
@@ -1329,4 +1437,5 @@ if __name__ == "__main__":
     test_high_mileage_draw_and_rtc()
     test_includes_selftest_and_capacity()
     test_on_tool_and_tool_out()
+    test_tier3_structs_and_builtins()
     print("ALL TINY_C TESTS PASS")

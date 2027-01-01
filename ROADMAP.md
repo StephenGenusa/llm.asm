@@ -65,8 +65,8 @@ Target hardware: **NVIDIA GeForce RTX 4090** (`AD102`, `10de:2684`, `SM89`, 128 
 - **Remaining (optional):**
   - [ ] Evaluate SM89 FP8 GEMM prefill kernels (`QMMA.16832`) if FP8 GGUF weight tensors are added.
 
-### 5. Bare-Metal RTX 4090 OS & `00-engine` Quality Polish
-- **Plan:**
+### 5. Bare-Metal RTX 4090 OS & `00-engine` Quality Polish — **DONE**
+- **Completed & Verified:**
   - [x] Fix `BUGS.md` `M8` (`00-engine/Makefile`: `test-cpu: linux` so `make -C 00-engine test-cpu` runs cleanly without `/mnt/ssd`), update GitHub About/Description and `README.md` for RTX 4090, and remove stale RTX 3090 HUD note in `00-engine/PORTING_SM89.md`.
-  - [ ] Fix remaining `00-engine` items from [BUGS.md](BUGS.md) (`M2` SASS hazard verifier strictness/SM120 list, stale Ampere banner strings in `boot-legacy`).
-  - [ ] Tier 3 Tiny-C extensions from [runs/TIER1_TIER2_PLAN.md](runs/TIER1_TIER2_PLAN.md) (`struct`, fixed/float math or `float`, dynamic buffer helpers) with strict host TDD and AD10X EFI verification.
+  - [x] Fix `BUGS.md` `M2` (`00-engine/tools/sass-toolchain/sass.py`: added `--strict` warning-as-error mode and `--kernel NAME` filtering with unit tests in `test_toolchain.py` (`53/53`) and `--strict` zero-warning enforcement on all 4 new SM89 FP8 attention kernels in `test_fp8_kv.py`), `BUGS.md` `L1` (15-level pointer depth guard in `os/tiny_c.inc`), and stale Ampere-only banner strings in `boot-legacy/boot-iso/pid1_gpu_os.asm`.
+  - [x] Tier 3 Tiny-C extensions (`00-engine/baremetal/os/tiny_c.inc`, `os/tiny_c_state.inc`, `os/os_data.inc`): full `struct` support (global/local structs, nested structs, struct arrays, `.` and `->`, `sizeof(struct T)`, `#include` library structs + `lib_selftest()`, safe struct-by-value assign diagnostics) plus 7 sandbox-checked pure-VM built-ins (`min`, `max`, Q16.16 `fp_mul`/`fp_div`, `atoi`, `strncmp`, `memcmp`), verified across all host bare-metal test suites and `TARGET=nvidia-ad10x` UEFI build (`-Wall -Werror`).

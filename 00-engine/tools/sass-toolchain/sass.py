@@ -117,6 +117,9 @@ def main():
     v.add_argument("inputs", type=Path, nargs="+")
     v.add_argument("--nvdisasm", metavar="EXEC", help="also reconstruct every word from NVIDIA's disassembly")
     v.add_argument("--json", action="store_true", help="emit complete findings as JSON lines")
+    v.add_argument("--strict", action="store_true", help="fail with exit code 1 on any warning as well as error")
+    v.add_argument("--kernel", action="append", default=[], metavar="NAME",
+                   help="restrict reported and checked findings to named kernel(s)")
     args = p.parse_args()
     if args.command == "asm":
         source = args.input.read_text()
@@ -145,12 +148,16 @@ def main():
             sys.stdout.write(output)
         return 0
     audited = skipped = kernels = slots = errors = warnings = notes = 0
+    kernel_filter = set(args.kernel)
     for path in inventory(args.inputs):
         image = read_image(path)
         if image is None:
             skipped += 1
             continue
         evidence = verify(image, args.arch, args.nvdisasm)
+        if kernel_filter:
+            evidence["findings"] = [f for f in evidence["findings"] if f["kernel"] in kernel_filter]
+            evidence["counts"] = dict(Counter(f["code"] for f in evidence["findings"]))
         audited += 1
         kernels += evidence["kernels"]
         slots += evidence["slots"]
@@ -172,7 +179,8 @@ def main():
     summary = dict(arch=args.arch, images=audited, host_objects=skipped, kernels=kernels,
                    slots=slots, errors=errors, warnings=warnings, notes=notes)
     print(json.dumps(dict(summary=summary)) if args.json else summary)
-    return 2 if not audited else int(errors != 0)
+    failed = (errors != 0) or (args.strict and warnings != 0)
+    return 2 if not audited else int(failed)
 
 
 if __name__ == "__main__":

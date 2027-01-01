@@ -33,6 +33,13 @@
 %define TC_MAX_FUNCS        128
 %define TC_MAX_LOOPS        16
 %define TC_MAX_CASES        128
+%define TC_MAX_STRUCTS      16
+%define TC_MAX_FIELDS       16
+%define ST_SZ               816
+%define ST_NAME             0           ; 32 bytes
+%define ST_SIZE             32          ; dd (total 4-byte aligned size)
+%define ST_NFIELDS          36          ; dd
+%define ST_FIELDS           40          ; 16 * SYM_SZ (48) = 768 bytes
 
 ; Struct offsets
 %define TC_META_CODE_LEN    0
@@ -75,10 +82,13 @@
 %define TY_CHAR             1
 %define TY_UCHAR            2
 %define TY_INT              3
+%define TY_STRUCT           4
 %define TY_BASE_MASK        0x0F
 %define TY_PTR_SHIFT        4
 %define TY_PTR_MASK         0xF0
 %define TY_IS_ARRAY         0x100
+%define TY_STRUCT_SHIFT     12
+%define TY_STRUCT_MASK      0xF000
 
 ; Token codes
 %define TK_EOF              0
@@ -107,6 +117,7 @@
 %define TK_LONG             159
 %define TK_SHORT            160
 %define TK_BOOL             161
+%define TK_STRUCT           162
 
 %define TK_EQ               170
 %define TK_NE               171
@@ -128,6 +139,7 @@
 %define TK_XOREQ            187
 %define TK_SHLEQ            188
 %define TK_SHREQ            189
+%define TK_ARROW            190
 
 ; VM Opcodes
 %define OP_HALT             0
@@ -215,6 +227,13 @@
 %define SYS_RTC_HMS         38
 %define SYS_RTC_YMD         39
 %define SYS_TOOL_OUT        40
+%define SYS_MIN             41
+%define SYS_MAX             42
+%define SYS_FP_MUL          43
+%define SYS_FP_DIV          44
+%define SYS_ATOI            45
+%define SYS_STRNCMP         46
+%define SYS_MEMCMP          47
 
 ; Runtime fault codes
 %define TC_FAULT_NONE       0
@@ -1307,9 +1326,15 @@ tc_next:
     jmp .ret
 .chk_meq:
     cmp r13d,'='
-    jne .single
+    jne .chk_arrow
     inc qword [tc_src_cur]
     mov dword [tc_tok],TK_SUBEQ
+    jmp .ret
+.chk_arrow:
+    cmp r13d,'>'
+    jne .single
+    inc qword [tc_src_cur]
+    mov dword [tc_tok],TK_ARROW
     jmp .ret
 .chk_star:
     cmp r12d,'*'
@@ -1689,13 +1714,209 @@ tc_is_type_tok:
     je .y
     cmp edi,TK_BOOL
     je .y
+    cmp edi,TK_STRUCT
+    je .y
     xor eax,eax
     ret
 .y:
     mov eax,1
     ret
 
-; tc_parse_base_type() -> eax = base type (TY_INT/TY_CHAR/TY_UCHAR/TY_VOID)
+; tc_find_struct(rdi=name) -> eax = struct index (0..15) or -1
+tc_find_struct:
+    push rbx
+    push r12
+    xor ebx,ebx
+.lp:
+    cmp ebx,[tc_struct_cnt]
+    jae .nf
+    imul r12,rbx,ST_SZ
+    lea rsi,[tc_structs]
+    add rsi,r12
+    call tc_streq
+    test eax,eax
+    jnz .hit
+    inc ebx
+    jmp .lp
+.hit:
+    mov eax,ebx
+    pop r12
+    pop rbx
+    ret
+.nf:
+    mov eax,-1
+    pop r12
+    pop rbx
+    ret
+
+; tc_parse_struct_type() -> eax = TY_STRUCT | (sid << TY_STRUCT_SHIFT)
+; Current token is TK_STRUCT. Parses either `struct Tag { fields... }` or `struct Tag`.
+tc_parse_struct_type:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,64                          ; [rsp+0..35] tag[36], [rsp+40] field_ty, [rsp+44] elem_sz, [rsp+48] field_sz
+    call tc_next                        ; consume 'struct'
+    cmp dword [tc_tok],TK_ID
+    je .got_tag
+    lea rdi,[k_tc_err_ident]
+    jmp tc_error
+.got_tag:
+    lea rdi,[rsp]
+    lea rsi,[tc_ident]
+    call tc_strcpy31
+    call tc_next
+    cmp dword [tc_tok],'{'
+    jne .lookup_only
+
+    ; Define new struct Tag { ... }
+    lea rdi,[rsp]
+    call tc_find_struct
+    cmp eax,-1
+    je .new_st
+    lea rdi,[k_tc_err_dupstruct]
+    jmp tc_error
+.new_st:
+    mov ebx,[tc_struct_cnt]
+    cmp ebx,TC_MAX_STRUCTS
+    jb .st_slot
+    lea rdi,[k_tc_err_toomanystruct]
+    jmp tc_error
+.st_slot:
+    inc dword [tc_struct_cnt]
+    imul r12,rbx,ST_SZ
+    lea r13,[tc_structs]
+    add r13,r12                         ; r13 = struct entry ptr
+    mov rdi,r13
+    lea rsi,[rsp]
+    call tc_strcpy31
+    xor r14d,r14d                       ; r14d = cur_off
+    xor r15d,r15d                       ; r15d = nfields
+    call tc_next                        ; consume '{'
+    call tc_enter_depth
+.fld_lp:
+    cmp dword [tc_tok],'}'
+    je .fld_done
+    cmp dword [tc_tok],TK_EOF
+    jne .fld_ty
+    lea rdi,[k_tc_err_rbrace]
+    jmp tc_error
+.fld_ty:
+    mov edi,[tc_tok]
+    call tc_is_type_tok
+    test eax,eax
+    jnz .fld_ty_ok
+    lea rdi,[k_tc_err_decl]
+    jmp tc_error
+.fld_ty_ok:
+    call tc_parse_base_type
+    mov edi,eax
+    call tc_parse_ptr_stars
+    mov [rsp+40],eax                    ; field_ty
+    cmp dword [tc_tok],TK_ID
+    je .fld_id
+    lea rdi,[k_tc_err_ident]
+    jmp tc_error
+.fld_id:
+    cmp r15d,TC_MAX_FIELDS
+    jb .fld_slot
+    lea rdi,[k_tc_err_toomanyfld]
+    jmp tc_error
+.fld_slot:
+    imul rax,r15,SYM_SZ
+    lea rbp,[r13+ST_FIELDS]
+    add rbp,rax                         ; rbp = field SYM ptr
+    mov rdi,rbp
+    lea rsi,[tc_ident]
+    call tc_strcpy31
+    call tc_next
+    mov edi,[rsp+40]
+    call tc_type_size
+    mov [rsp+44],eax                    ; elem_sz
+    mov [rsp+48],eax                    ; field_sz
+    ; Optional [dim]
+    cmp dword [tc_tok],'['
+    jne .fld_align
+    call tc_next
+    call tc_const_expr
+    cmp rax,1
+    jl .fld_bad_dim
+    cmp rax,4096
+    ja .fld_bad_dim
+    imul eax,[rsp+44]
+    mov [rsp+48],eax                    ; field_sz = dim * elem_sz
+    mov edi,']'
+    lea rsi,[k_tc_err_rbrack]
+    call tc_expect
+    or dword [rsp+40],TY_IS_ARRAY
+    add dword [rsp+40],(1 << TY_PTR_SHIFT)
+    jmp .fld_align
+.fld_bad_dim:
+    lea rdi,[k_tc_err_arrdim]
+    jmp tc_error
+.fld_align:
+    cmp dword [rsp+44],4
+    jb .fld_off_ok
+    add r14d,3
+    and r14d,-4
+.fld_off_ok:
+    mov [rbp+SYM_OFF],r14d
+    mov eax,[rsp+40]
+    mov [rbp+SYM_TY],eax
+    mov eax,[rsp+48]
+    mov [rbp+SYM_SIZE],eax
+    mov dword [rbp+SYM_DIM2],0
+    add r14d,eax
+    cmp r14d,4096
+    jbe .fld_sz_ok
+    lea rdi,[k_tc_err_datafull]
+    jmp tc_error
+.fld_sz_ok:
+    inc r15d
+    mov edi,';'
+    lea rsi,[k_tc_err_semi]
+    call tc_expect
+    jmp .fld_lp
+.fld_done:
+    call tc_leave_depth
+    call tc_next                        ; consume '}'
+    test r14d,r14d
+    jnz .st_nz
+    mov r14d,4
+.st_nz:
+    add r14d,3
+    and r14d,-4
+    mov [r13+ST_SIZE],r14d
+    mov [r13+ST_NFIELDS],r15d
+    mov eax,ebx
+    shl eax,TY_STRUCT_SHIFT
+    or eax,TY_STRUCT
+    jmp .st_ret
+.lookup_only:
+    lea rdi,[rsp]
+    call tc_find_struct
+    cmp eax,-1
+    jne .st_found
+    lea rdi,[k_tc_err_unkstruct]
+    lea rsi,[rsp]
+    jmp tc_error_ident
+.st_found:
+    shl eax,TY_STRUCT_SHIFT
+    or eax,TY_STRUCT
+.st_ret:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; tc_parse_base_type() -> eax = base type (TY_INT/TY_CHAR/TY_UCHAR/TY_VOID/TY_STRUCT)
 tc_parse_base_type:
     push rbx
     push r12
@@ -1703,6 +1924,8 @@ tc_parse_base_type:
     xor r12d,r12d                       ; unsigned flag
 .lp:
     mov eax,[tc_tok]
+    cmp eax,TK_STRUCT
+    je .do_struct
     cmp eax,TK_CONST
     je .adv
     cmp eax,TK_STATIC
@@ -1735,6 +1958,9 @@ tc_parse_base_type:
 .adv:
     call tc_next
     jmp .lp
+.do_struct:
+    call tc_parse_struct_type
+    jmp .out
 .done:
     cmp ebx,2
     je .ret_v
@@ -1762,6 +1988,13 @@ tc_parse_ptr_stars:
 .lp:
     cmp dword [tc_tok],'*'
     jne .done
+    mov eax,ebx
+    and eax,TY_PTR_MASK
+    cmp eax,(15 << TY_PTR_SHIFT)
+    jb .ptr_ok
+    lea rdi,[k_tc_err_ptrdepth]
+    jmp tc_error
+.ptr_ok:
     add ebx,(1 << TY_PTR_SHIFT)
     call tc_next
     jmp .lp
@@ -1770,7 +2003,7 @@ tc_parse_ptr_stars:
     pop rbx
     ret
 
-; tc_type_size(edi=ty) -> eax = 1 or 4 (size of scalar/pointer variable)
+; tc_type_size(edi=ty) -> eax = 1, 4, or struct size
 tc_type_size:
     test edi,TY_PTR_MASK
     jnz .s4
@@ -1780,14 +2013,24 @@ tc_type_size:
     je .s1
     cmp eax,TY_UCHAR
     je .s1
+    cmp eax,TY_STRUCT
+    je .s_st
 .s4:
     mov eax,4
     ret
 .s1:
     mov eax,1
     ret
+.s_st:
+    mov eax,edi
+    and eax,TY_STRUCT_MASK
+    shr eax,TY_STRUCT_SHIFT
+    imul rax,rax,ST_SZ
+    lea rcx,[tc_structs]
+    mov eax,[rcx+rax+ST_SIZE]
+    ret
 
-; tc_ptr_stride(edi=ty) -> eax = pointee size (1 for char*, 4 for int*/T**)
+; tc_ptr_stride(edi=ty) -> eax = pointee size (1 for char*, 4 for int*/T**, struct size for struct T*)
 tc_ptr_stride:
     mov eax,edi
     and eax,TY_PTR_MASK
@@ -1802,11 +2045,21 @@ tc_ptr_stride:
     je .s1
     cmp eax,TY_UCHAR
     je .s1
+    cmp eax,TY_STRUCT
+    je .s_st
 .s4:
     mov eax,4
     ret
 .s1:
     mov eax,1
+    ret
+.s_st:
+    mov eax,edi
+    and eax,TY_STRUCT_MASK
+    shr eax,TY_STRUCT_SHIFT
+    imul rax,rax,ST_SZ
+    lea rcx,[tc_structs]
+    mov eax,[rcx+rax+ST_SIZE]
     ret
 
 ; tc_deref_ty(edi=ty) -> eax = ty with ptr_depth-1 and TY_IS_ARRAY cleared
@@ -2453,7 +2706,7 @@ tc_parse_primary:
     pop rbx
     ret
 
-; Postfix: primary ( '[' expr ']' | '++' | '--' )*
+; Postfix: primary ( '[' expr ']' | '.' id | '->' id | '++' | '--' )*
 tc_parse_postfix:
     push rbx
     push r12
@@ -2463,11 +2716,97 @@ tc_parse_postfix:
     mov eax,[tc_tok]
     cmp eax,'['
     je .index
+    cmp eax,'.'
+    je .member_dot
+    cmp eax,TK_ARROW
+    je .member_arrow
     cmp eax,TK_INC
     je .post_inc
     cmp eax,TK_DEC
     je .post_dec
     jmp .done
+
+.member_dot:
+    cmp dword [tc_is_lval],0
+    je .mem_bad
+    mov r12d,[tc_expr_ty]
+    test r12d,TY_PTR_MASK
+    jnz .mem_bad
+    mov eax,r12d
+    and eax,TY_BASE_MASK
+    cmp eax,TY_STRUCT
+    jne .mem_bad
+    jmp .mem_lookup
+
+.member_arrow:
+    mov r12d,[tc_expr_ty]
+    mov eax,r12d
+    and eax,TY_BASE_MASK
+    cmp eax,TY_STRUCT
+    jne .mem_bad
+    mov eax,r12d
+    and eax,TY_PTR_MASK
+    cmp eax,(1 << TY_PTR_SHIFT)
+    jne .mem_bad
+    call tc_rvalue
+    jmp .mem_lookup
+
+.mem_bad:
+    lea rdi,[k_tc_err_member]
+    jmp tc_error
+
+.mem_lookup:
+    call tc_next                        ; consume '.' or '->'
+    cmp dword [tc_tok],TK_ID
+    je .mem_id
+    lea rdi,[k_tc_err_ident]
+    jmp tc_error
+.mem_id:
+    mov eax,r12d
+    and eax,TY_STRUCT_MASK
+    shr eax,TY_STRUCT_SHIFT
+    imul rax,rax,ST_SZ
+    lea rbx,[tc_structs]
+    add rbx,rax                         ; rbx = struct entry
+    mov r13d,[rbx+ST_NFIELDS]
+    lea rbx,[rbx+ST_FIELDS]
+    xor r12d,r12d
+.mem_flp:
+    cmp r12d,r13d
+    jae .mem_nf
+    lea rdi,[tc_ident]
+    mov rsi,rbx
+    call tc_streq
+    test eax,eax
+    jnz .mem_hit
+    add rbx,SYM_SZ
+    inc r12d
+    jmp .mem_flp
+.mem_nf:
+    lea rdi,[k_tc_err_unkfield]
+    lea rsi,[tc_ident]
+    jmp tc_error_ident
+.mem_hit:
+    mov eax,[rbx+SYM_OFF]
+    test eax,eax
+    jz .mem_off0
+    push rax
+    mov edi,OP_PUSH
+    xor esi,esi
+    call tc_emit
+    mov edi,OP_IMM
+    pop rsi
+    call tc_emit
+    mov edi,OP_ADD
+    xor esi,esi
+    call tc_emit
+.mem_off0:
+    mov eax,[rbx+SYM_TY]
+    mov [tc_expr_ty],eax
+    mov dword [tc_expr_dim2],0
+    mov dword [tc_is_lval],1
+    call tc_next                        ; consume field name
+    jmp .lp
 
 .index:
     mov r12d,[tc_expr_ty]               ; base type
@@ -3238,7 +3577,14 @@ tc_parse_assign:
 .cmp_ok:
     mov r12d,[tc_expr_ty]
     test r12d,TY_IS_ARRAY
-    jz .cmp_na
+    jnz .cmp_bad_lval
+    test r12d,TY_PTR_MASK
+    jnz .cmp_na
+    mov eax,r12d
+    and eax,TY_BASE_MASK
+    cmp eax,TY_STRUCT
+    jne .cmp_na
+.cmp_bad_lval:
     lea rdi,[k_tc_err_lval]
     jmp tc_error
 .cmp_na:
@@ -3325,7 +3671,14 @@ tc_parse_assign:
 .eq_ok:
     mov r12d,[tc_expr_ty]
     test r12d,TY_IS_ARRAY
-    jz .eq_na
+    jnz .eq_bad_lval
+    test r12d,TY_PTR_MASK
+    jnz .eq_na
+    mov eax,r12d
+    and eax,TY_BASE_MASK
+    cmp eax,TY_STRUCT
+    jne .eq_na
+.eq_bad_lval:
     lea rdi,[k_tc_err_lval]
     jmp tc_error
 .eq_na:
@@ -3709,6 +4062,8 @@ tc_parse_local_decl:
     mov [rsp+0],edi
     call tc_parse_base_type
     mov [rsp+4],eax
+    cmp dword [tc_tok],';'
+    je .end_decl
 
 .decl_lp:
     mov edi,[rsp+4]
@@ -4595,6 +4950,11 @@ tc_parse_top:
 .ty_ok:
     call tc_parse_base_type
     mov [rsp+0],eax
+    cmp dword [tc_tok],';'
+    jne .top_has_decl
+    call tc_next
+    jmp .done
+.top_has_decl:
     mov edi,eax
     call tc_parse_ptr_stars
     mov [rsp+4],eax
@@ -5141,6 +5501,7 @@ tiny_c_compile:
     mov dword [tc_sw_def_pc],-1
     mov dword [tc_inc_sp],0
     mov dword [tc_inc_seen],0
+    mov dword [tc_struct_cnt],0
 
     ; Prime first token and parse all top-level declarations
     call tc_next
@@ -5541,6 +5902,20 @@ tiny_c_exec:
     je .bi_snprintf
     cmp r8d,SYS_TOOL_OUT
     je .bi_tool_out
+    cmp r8d,SYS_MIN
+    je .bi_min
+    cmp r8d,SYS_MAX
+    je .bi_max
+    cmp r8d,SYS_FP_MUL
+    je .bi_fp_mul
+    cmp r8d,SYS_FP_DIV
+    je .bi_fp_div
+    cmp r8d,SYS_ATOI
+    je .bi_atoi
+    cmp r8d,SYS_STRNCMP
+    je .bi_strncmp
+    cmp r8d,SYS_MEMCMP
+    je .bi_memcmp
     ; External host OS call: tc_os_call(edi=fn_id, rsi=args_ptr, edx=nargs, rcx=data_base)
     push r11
     mov edi,r8d
@@ -5555,6 +5930,206 @@ tiny_c_exec:
     test rax,rax
     jns .vm_loop
     neg rax
+    jmp .vm_loop
+
+.bi_min:
+    mov rax,[rsi+0]
+    mov rcx,[rsi+8]
+    cmp rax,rcx
+    cmovg rax,rcx
+    jmp .vm_loop
+
+.bi_max:
+    mov rax,[rsi+0]
+    mov rcx,[rsi+8]
+    cmp rax,rcx
+    cmovl rax,rcx
+    jmp .vm_loop
+
+.bi_fp_mul:
+    ; Q16.16 fixed-point multiply: ((int64)a * (int64)b) >> 16
+    mov rax,[rsi+0]
+    imul qword [rsi+8]
+    shrd rax,rdx,16
+    jmp .vm_loop
+
+.bi_fp_div:
+    ; Q16.16 fixed-point divide: ((int64)a << 16) / (int64)b
+    mov rcx,[rsi+8]
+    test rcx,rcx
+    jz .fault_div0
+    mov rax,[rsi+0]
+    mov rdx,rax
+    sar rdx,48                          ; top 16 sign-extended bits -> rdx
+    shl rax,16                          ; low bits shifted left 16 -> rax
+    ; Guard 128-bit/64-bit idiv overflow (including INT64_MIN / -1) by checking |rdx:rax| / |rcx|
+    cmp rcx,-1
+    jne .fpd_chk
+    mov r8,0x8000000000000000
+    cmp rax,r8
+    jne .fpd_chk
+    mov r9,-1
+    cmp rdx,r9
+    jne .fpd_chk
+    jmp .vm_loop
+.fpd_chk:
+    ; If rdx:rax fits in 64-bit quotient (i.e. |quotient| < 2^63), do idiv; else clamp to signed 64-bit max/min
+    mov r8,rdx
+    xor r8,rcx                          ; sign of result in bit 63
+    mov r9,rcx
+    test r9,r9
+    jns .fpd_pos_d
+    neg r9
+.fpd_pos_d:
+    ; Compute |rdx:rax| upper half check: if abs(rdx) >= (|rcx| >> 1), overflow risk
+    mov r10,rdx
+    test r10,r10
+    jns .fpd_pos_hi
+    not r10
+.fpd_pos_hi:
+    mov rdx,r9
+    shr rdx,1
+    cmp r10,rdx
+    jae .fpd_sat
+    mov rax,[rsi+0]
+    mov rdx,rax
+    sar rdx,48
+    shl rax,16
+    idiv rcx
+    jmp .vm_loop
+.fpd_sat:
+    mov rax,0x7fffffffffffffff
+    test r8,r8
+    jns .vm_loop
+    mov rax,0x8000000000000000
+    jmp .vm_loop
+
+.bi_atoi:
+    ; atoi(char *s = [rsi+0]) -> signed int64 (bounds-checked + step-budgeted)
+    mov r8,[rsi+0]
+    xor eax,eax                         ; acc
+    xor edx,edx                         ; neg flag
+.atoi_ws:
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    dec r11d
+    js .fault_steps
+    movzx ecx,byte [r13+r8]
+    cmp cl,' '
+    je .atoi_ws_n
+    cmp cl,9
+    je .atoi_ws_n
+    cmp cl,10
+    je .atoi_ws_n
+    cmp cl,13
+    jne .atoi_sgn
+.atoi_ws_n:
+    inc r8
+    jmp .atoi_ws
+.atoi_sgn:
+    cmp cl,'-'
+    jne .atoi_plus
+    mov edx,1
+    inc r8
+    jmp .atoi_dig
+.atoi_plus:
+    cmp cl,'+'
+    jne .atoi_dig
+    inc r8
+.atoi_dig:
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    dec r11d
+    js .fault_steps
+    movzx ecx,byte [r13+r8]
+    sub ecx,'0'
+    cmp ecx,9
+    ja .atoi_done
+    imul rax,rax,10
+    add rax,rcx
+    inc r8
+    jmp .atoi_dig
+.atoi_done:
+    test edx,edx
+    jz .vm_loop
+    neg rax
+    jmp .vm_loop
+
+.bi_strncmp:
+    ; strncmp(char *a = [rsi+0], char *b = [rsi+8], int n = [rsi+16]) -> int
+    mov r8,[rsi+0]
+    mov r9,[rsi+8]
+    mov r10,[rsi+16]
+    xor eax,eax
+    cmp r10,0
+    jle .vm_loop
+.snc_lp:
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    cmp r9,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r9,TC_DATA_TOTAL
+    jae .fault_oob
+    dec r11d
+    js .fault_steps
+    movzx eax,byte [r13+r8]
+    movzx ecx,byte [r13+r9]
+    sub eax,ecx
+    jnz .snc_ret
+    test cl,cl
+    jz .vm_loop
+    inc r8
+    inc r9
+    dec r10
+    jnz .snc_lp
+    xor eax,eax
+    jmp .vm_loop
+.snc_ret:
+    movsxd rax,eax
+    jmp .vm_loop
+
+.bi_memcmp:
+    ; memcmp(void *a = [rsi+0], void *b = [rsi+8], int n = [rsi+16]) -> int
+    mov r8,[rsi+0]
+    mov r9,[rsi+8]
+    mov r10,[rsi+16]
+    xor eax,eax
+    cmp r10,0
+    jle .vm_loop
+    cmp r8,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r8,TC_DATA_TOTAL
+    jae .fault_oob
+    cmp r9,TC_DATA_GUARD
+    jb .fault_oob
+    cmp r9,TC_DATA_TOTAL
+    jae .fault_oob
+    cmp r10,TC_DATA_TOTAL
+    ja .fault_oob
+    lea rcx,[r8+r10]
+    cmp rcx,TC_DATA_TOTAL
+    ja .fault_oob
+    lea rcx,[r9+r10]
+    cmp rcx,TC_DATA_TOTAL
+    ja .fault_oob
+.mcmp_lp:
+    dec r11d
+    js .fault_steps
+    movzx eax,byte [r13+r8]
+    movzx ecx,byte [r13+r9]
+    sub eax,ecx
+    jnz .snc_ret
+    inc r8
+    inc r9
+    dec r10
+    jnz .mcmp_lp
+    xor eax,eax
     jmp .vm_loop
 
 .bi_tool_out:
@@ -6829,6 +7404,7 @@ tc_kw_table:
     dd TK_LONG,     k_kw_long     - tc_kw_table
     dd TK_SHORT,    k_kw_short    - tc_kw_table
     dd TK_BOOL,     k_kw_bool     - tc_kw_table
+    dd TK_STRUCT,   k_kw_struct   - tc_kw_table
     dd 0, 0
 k_kw_int:       db 'int',0
 k_kw_char:      db 'char',0
@@ -6852,6 +7428,7 @@ k_kw_static:    db 'static',0
 k_kw_long:      db 'long',0
 k_kw_short:     db 'short',0
 k_kw_bool:      db 'bool',0
+k_kw_struct:    db 'struct',0
 
 align 4, db 0
 tc_builtin_table:
@@ -6896,6 +7473,13 @@ tc_builtin_table:
     dd SYS_RTC_HMS,    0, k_bi_rtc_hms    - tc_builtin_table
     dd SYS_RTC_YMD,    0, k_bi_rtc_ymd    - tc_builtin_table
     dd SYS_TOOL_OUT,   1, k_bi_tool_out   - tc_builtin_table
+    dd SYS_MIN,        2, k_bi_min        - tc_builtin_table
+    dd SYS_MAX,        2, k_bi_max        - tc_builtin_table
+    dd SYS_FP_MUL,     2, k_bi_fp_mul     - tc_builtin_table
+    dd SYS_FP_DIV,     2, k_bi_fp_div     - tc_builtin_table
+    dd SYS_ATOI,       1, k_bi_atoi       - tc_builtin_table
+    dd SYS_STRNCMP,    3, k_bi_strncmp    - tc_builtin_table
+    dd SYS_MEMCMP,     3, k_bi_memcmp     - tc_builtin_table
     dd -1, 0, 0
 k_bi_clear:      db 'clear',0
 k_bi_rect:       db 'rect',0
@@ -6938,6 +7522,13 @@ k_bi_snprintf:   db 'snprintf',0
 k_bi_rtc_hms:    db 'rtc_hms',0
 k_bi_rtc_ymd:    db 'rtc_ymd',0
 k_bi_tool_out:   db 'tool_out',0
+k_bi_min:        db 'min',0
+k_bi_max:        db 'max',0
+k_bi_fp_mul:     db 'fp_mul',0
+k_bi_fp_div:     db 'fp_div',0
+k_bi_atoi:       db 'atoi',0
+k_bi_strncmp:    db 'strncmp',0
+k_bi_memcmp:     db 'memcmp',0
 
 tc_atan256_oct:
     db 0,1,1,2,3,3,4,4,5,6,6,7,8,8,9,9
@@ -6994,7 +7585,14 @@ k_tc_err_semi:       db "Expected ';'",0
 k_tc_err_colon:      db "Expected ':'",0
 k_tc_err_while:      db "Expected 'while'",0
 k_tc_err_ident:      db 'Expected identifier',0
-k_tc_err_decl:       db 'Expected type declaration (int/char/void/bool only; no float/double/struct/typedef)',0
+k_tc_err_decl:       db 'Expected type declaration (int/char/void/bool/struct only; no float/double/typedef)',0
+k_tc_err_ptrdepth:   db 'Too many pointer indirections (>15)',0
+k_tc_err_dupstruct:  db 'Duplicate struct definition',0
+k_tc_err_toomanystruct: db 'Too many struct definitions (>16)',0
+k_tc_err_toomanyfld: db 'Too many struct fields (>16)',0
+k_tc_err_unkstruct:  db 'Unknown struct',0
+k_tc_err_member:     db 'Invalid struct member access',0
+k_tc_err_unkfield:   db 'Unknown struct field',0
 k_tc_err_undef:      db 'Undefined identifier',0
 k_tc_err_undeffn:    db 'Undefined function',0
 k_tc_err_nargs:      db 'Wrong argument count for',0
