@@ -227,7 +227,14 @@ begin_inference:
     mov qword [raw_len], 0
     mov qword [emitted], 0
     mov qword [completion_tokens], 0
+    mov dword [tc_active_tag], 0
+    mov qword [tc_start_off], 0
+    mov qword [tc_count], 0
     mov eax, [max_tokens]
+    cmp dword [json_mode], 0
+    je .no_json_flag
+    or eax, ABI_FLAG_JSON
+.no_json_flag:
     mov [ipc_tx+ABI_HEADER], eax
     mov eax, [temperature]
     mov [ipc_tx+ABI_HEADER+4], eax

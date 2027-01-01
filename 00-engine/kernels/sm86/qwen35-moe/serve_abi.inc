@@ -6,6 +6,7 @@
 
 %include "engine_abi.inc"
 %include "engine_abi_io.inc"
+%include "../../../baremetal/qwen35/json_gate.inc"
 
 %ifdef SERVE_PREFIX
 %include "serve_prefix.inc"
@@ -30,12 +31,17 @@ abi_inflight:       resd 1
 abi_active:         resd 1
 abi_need_step:      resd 1
 abi_use_sample:     resd 1
+abi_saved_k:        resd 1
+abi_json_state:     resb JG_SIZE
+abi_json_try:       resb JG_SIZE
 
 section .text
 serve_abi_loop:
 %ifdef SERVE_PREFIX
     call    prefix_init
 %endif
+    mov     eax, [rel sample_k]
+    mov     [rel abi_saved_k], eax
     mov     dword [rel abi_active], 0
     mov     dword [rel abi_need_step], 0
 .cmd_lp:
@@ -98,6 +104,7 @@ serve_abi_loop:
 .do_cancel:
     cmp     qword [rel abi_pay_len], 0
     jne     .exit_err
+    mov     qword [rel sample_gate], 0
     mov     dword [rel abi_active], 0
     mov     dword [rel abi_need_step], 0
     mov     edi, ABI_ACK
@@ -123,8 +130,15 @@ serve_abi_loop:
     cmp     rax, 1
     jne     .exit_err
 
-    ; Save max_tokens and configure per-request temperature
+    ; Save max_tokens (bit 31 = ABI_FLAG_JSON) and configure per-request temperature
+    mov     eax, [rel abi_saved_k]
+    mov     [rel sample_k], eax
+    mov     qword [rel sample_gate], 0
+    mov     byte [rel mtp_sampled_ready], 0
     mov     eax, [rel abi_rx_buf + 0]
+    mov     r8d, eax
+    and     r8d, ABI_FLAG_JSON
+    and     eax, 0x7fffffff
     mov     [rel abi_remaining], rax
     mov     eax, [rel abi_rx_buf + 4]
     and     eax, 0x7fffffff             ; clear -0.0 sign bit
@@ -132,9 +146,24 @@ serve_abi_loop:
     mov     dword [rel abi_use_sample], 0
     cmp     qword [rel abi_remaining], 0
     je      .temp_ready
+    test    r8d, r8d
+    jz      .no_json_gate
+    lea     rdi, [rel abi_json_state]
+    call    jg_reset
+    lea     rax, [rel abi_json_gate]
+    mov     [rel sample_gate], rax
+    mov     dword [rel abi_use_sample], 1
+    cmp     dword [rel temperature], 0
+    jne     .init_samp
+    ; Greedy JSON mode: use sampler with top-k=1 and temp=1.0 so sample_gate picks best valid token
+    mov     dword [rel temperature], 0x3f800000
+    mov     dword [rel sample_k], 1
+    jmp     .init_samp
+.no_json_gate:
     test    eax, eax
     jz      .temp_ready
     mov     dword [rel abi_use_sample], 1
+.init_samp:
     call    init_sampling
 .temp_ready:
 %ifndef SERVE_PREFIX
@@ -215,6 +244,7 @@ serve_abi_loop:
     call    sample_logits
 .first_ready:
     mov     [rel abi_pending_tok], eax
+    call    abi_json_advance
 .ready:
     mov     dword [rel abi_need_step], 0
     mov     dword [rel abi_active], 1
@@ -256,6 +286,7 @@ serve_abi_loop:
     call    sample_logits
 .step_ready:
     mov     [rel abi_pending_tok], eax
+    call    abi_json_advance
     mov     dword [rel abi_need_step], 0
 
 .have_tok:
@@ -312,6 +343,7 @@ serve_abi_loop:
     jmp     .cmd_lp
 
 .send_end:
+    mov     qword [rel sample_gate], 0
     mov     dword [rel abi_active], 0
     mov     dword [rel abi_need_step], 0
     mov     edi, ABI_END
@@ -324,6 +356,7 @@ serve_abi_loop:
     jmp     .cmd_lp
 
 .send_err:
+    mov     qword [rel sample_gate], 0
     mov     dword [rel abi_active], 0
     mov     dword [rel abi_need_step], 0
     mov     edi, ABI_ERROR
@@ -342,3 +375,59 @@ serve_abi_loop:
     mov     edi, 1
     mov     eax, 231
     syscall
+
+; Token-level JSON-object gate for sample_logits (preserves all registers except rax).
+abi_json_gate:
+    push    rbx
+    push    rcx
+    push    rdx
+    push    rsi
+    push    rdi
+    push    r8
+    push    r9
+    cmp     byte [rel abi_json_state + JG_MODE], JG_M_DONE
+    sete    bl
+    cmp     eax, [rel tok_end]
+    je      .verdict
+    xor     bl, 1
+    jz      .verdict
+    xor     ebx, ebx
+    mov     edi, eax
+    call    decode_token_piece
+    xor     ebx, ebx
+    test    rdx, rdx
+    jz      .verdict
+    push    rsi
+    lea     rsi, [rel abi_json_state]
+    lea     rdi, [rel abi_json_try]
+    mov     ecx, JG_SIZE
+    rep     movsb
+    pop     rsi
+    lea     rdi, [rel abi_json_try]
+    call    jg_feed
+    mov     ebx, eax
+.verdict:
+    movzx   eax, bl
+    pop     r9
+    pop     r8
+    pop     rdi
+    pop     rsi
+    pop     rdx
+    pop     rcx
+    pop     rbx
+    ret
+
+; Advance abi_json_state past sampled token eax. Preserves rax.
+abi_json_advance:
+    cmp     qword [rel sample_gate], 0
+    je      .ret
+    cmp     eax, [rel tok_end]
+    je      .ret
+    push    rax
+    mov     edi, eax
+    call    decode_token_piece
+    lea     rdi, [rel abi_json_state]
+    call    jg_feed
+    pop     rax
+.ret:
+    ret

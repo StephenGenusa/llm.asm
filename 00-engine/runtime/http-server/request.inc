@@ -9,6 +9,15 @@ include_usage: resd 1
 stop_count: resq 1
 stops: resq 4
 chat: resd 1
+json_mode: resd 1
+tools_active: resd 1
+tool_choice_none: resd 1
+append_tools_first: resd 1
+alignb 8
+tools_node: resq 1
+msg_tool_calls: resq 1
+msg_is_tool: resd 1
+msg_is_dev: resd 1
 alignb 8
 last_query: resq 1
 reason_ptr: resq 1
@@ -26,9 +35,26 @@ k_stream: db 'stream',0
 k_options: db 'stream_options',0
 k_usage: db 'include_usage',0
 k_stop: db 'stop',0
+k_response_format: db 'response_format',0
+k_type: db 'type',0
+k_tools: db 'tools',0
+k_tool_choice: db 'tool_choice',0
+k_tool_calls: db 'tool_calls',0
+k_function: db 'function',0
+k_name: db 'name',0
+k_arguments: db 'arguments',0
+v_text: db 'text',0
+v_json_object: db 'json_object',0
+v_function: db 'function',0
+v_auto: db 'auto',0
+v_none: db 'none',0
+v_required: db 'required',0
 r_system: db 'system',0
+r_developer: db 'developer',0
 r_user: db 'user',0
 r_assistant: db 'assistant',0
+r_tool: db 'tool',0
+empty_obj: db '{}'
 ten: dq 10.0
 two: dq 2.0
 section .text
@@ -148,6 +174,11 @@ parameters:
     mov dword [streaming], 0
     mov dword [include_usage], 0
     mov qword [stop_count], 0
+    mov dword [json_mode], 0
+    mov dword [tools_active], 0
+    mov dword [tool_choice_none], 0
+    mov dword [append_tools_first], 0
+    mov qword [tools_node], 0
     getkey nodes,k_model
     test rax, rax
     jz .max
@@ -217,7 +248,7 @@ parameters:
     jc .bad
 .input:
     cmp dword [chat], 0
-    jne .chat
+    jne .chat_opts
     getkey nodes,k_prompt
     test rax, rax
     jz .bad
@@ -228,6 +259,138 @@ parameters:
     mov edi, prompt
     rep movsb
     jmp .rendered
+.chat_opts:
+    ; Parse response_format: null | {"type": "text" | "json_object"}
+    getkey nodes,k_response_format
+    test rax, rax
+    jz .opt_tools
+    cmp byte [rax+J_TYPE], 'n'
+    je .opt_tools
+    cmp byte [rax+J_TYPE], '{'
+    jne .bad
+    getkey rax,k_type
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    mov r14, rax
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, v_text
+    call equal_bytes
+    je .opt_tools
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, v_json_object
+    call equal_bytes
+    jne .bad
+    mov dword [json_mode], 1
+.opt_tools:
+    ; Parse tools: null | [] | [{"type":"function","function":{"name":"...",...}}, ...]
+    getkey nodes,k_tools
+    test rax, rax
+    jz .opt_tool_choice
+    cmp byte [rax+J_TYPE], 'n'
+    je .opt_tool_choice
+    cmp byte [rax+J_TYPE], '['
+    jne .bad
+    mov rbp, [rax+J_NEXT]
+    lea r12, [rax+J_SIZE]
+    cmp r12, rbp
+    jae .opt_tool_choice
+    mov r15, rax
+.chk_tool:
+    cmp byte [r12+J_TYPE], '{'
+    jne .bad
+    getkey r12,k_type
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    mov rsi, [rax+J_DATA]
+    mov rcx, [rax+J_LEN]
+    mov edi, v_function
+    call equal_bytes
+    jne .bad
+    getkey r12,k_function
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '{'
+    jne .bad
+    getkey rax,k_name
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    cmp qword [rax+J_LEN], 0
+    je .bad
+    mov r12, [r12+J_NEXT]
+    cmp r12, rbp
+    jb .chk_tool
+    mov [tools_node], r15
+.opt_tool_choice:
+    ; Parse tool_choice: null | "auto" | "none" | "required" | {"type":"function","function":{"name":"..."}}
+    getkey nodes,k_tool_choice
+    test rax, rax
+    jz .opt_compat
+    cmp byte [rax+J_TYPE], 'n'
+    je .opt_compat
+    cmp byte [rax+J_TYPE], '"'
+    je .tc_str
+    cmp byte [rax+J_TYPE], '{'
+    jne .bad
+    mov r14, rax
+    getkey r14,k_type
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    mov rsi, [rax+J_DATA]
+    mov rcx, [rax+J_LEN]
+    mov edi, v_function
+    call equal_bytes
+    jne .bad
+    getkey r14,k_function
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '{'
+    jne .bad
+    getkey rax,k_name
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    cmp qword [rax+J_LEN], 0
+    je .bad
+    jmp .opt_compat
+.tc_str:
+    mov r14, rax
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, v_none
+    call equal_bytes
+    jne .tc_auto
+    mov dword [tool_choice_none], 1
+    jmp .opt_compat
+.tc_auto:
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, v_auto
+    call equal_bytes
+    je .opt_compat
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, v_required
+    call equal_bytes
+    jne .bad
+.opt_compat:
+    cmp qword [tools_node], 0
+    je .chat
+    cmp dword [tool_choice_none], 0
+    jne .chat
+    mov dword [tools_active], 1
+    cmp dword [json_mode], 0
+    jne .bad                          ; JSON mode cannot emit <tool_call> tags
 .chat:
     getkey nodes,k_messages
     test rax, rax
@@ -254,7 +417,10 @@ parameters:
     cmp qword [rax+J_LEN], 4
     jne .next_query
     cmp dword [rsi], 'user'
+    je .mark_query
+    cmp dword [rsi], 'tool'
     jne .next_query
+.mark_query:
     mov [last_query], r13
 .next_query:
     mov r13, [r13+J_NEXT]
@@ -263,10 +429,62 @@ parameters:
 .render:
     mov edi, prompt
     cmp dword [template_id], 2
-    jne .message
+    jne .check_tools_hdr
     put '<|begin_of_text|>'
+.check_tools_hdr:
+    cmp dword [tools_active], 0
+    je .message
+    ; Check whether first message is system/developer; if so append tools there, else prepend system turn.
+    cmp byte [r12+J_TYPE], '{'
+    jne .bad
+    push rdi
+    getkey r12,k_role
+    pop rdi
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    mov r14, rax
+    push rdi
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, r_system
+    call equal_bytes
+    pop rdi
+    je .tools_in_first
+    push rdi
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, r_developer
+    call equal_bytes
+    pop rdi
+    je .tools_in_first
+    ; No leading system message: emit a standalone system turn with <tools>
+    lea rax, [rdi+256]
+    cmp rax, prompt+ABI_MAX_PROMPT
+    ja .large
+    cmp dword [template_id], 2
+    je .prepend_llama
+    put '<|im_start|>system',10
+    mov edx, prompt+ABI_MAX_PROMPT-256
+    call emit_tools_block
+    jc .large
+    put '<|im_end|>',10
+    jmp .message
+.prepend_llama:
+    put '<|start_header_id|>system<|end_header_id|>',10,10
+    mov edx, prompt+ABI_MAX_PROMPT-256
+    call emit_tools_block
+    jc .large
+    put '<|eot_id|>'
+    jmp .message
+.tools_in_first:
+    mov dword [append_tools_first], 1
 .message:
     mov r13, rdi
+    mov dword [msg_is_tool], 0
+    mov dword [msg_is_dev], 0
+    mov qword [msg_tool_calls], 0
     cmp byte [r12+J_TYPE], '{'
     jne .bad
     getkey r12,k_role
@@ -285,17 +503,61 @@ parameters:
     role r_system
     role r_user
     role r_assistant
-    jmp .bad
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, r_developer
+    call equal_bytes
+    jne .chk_tool_role
+    mov dword [msg_is_dev], 1
+    jmp .role_ok
+.chk_tool_role:
+    mov rsi, [r14+J_DATA]
+    mov rcx, [r14+J_LEN]
+    mov edi, r_tool
+    call equal_bytes
+    jne .bad
+    mov dword [msg_is_tool], 1
 .role_ok:
-    getkey r12,k_content
+    ; Optional assistant tool_calls array
+    cmp qword [r14+J_LEN], 9
+    jne .get_content
+    getkey r12,k_tool_calls
     test rax, rax
-    jz .bad
+    jz .get_content
+    cmp byte [rax+J_TYPE], 'n'
+    je .get_content
+    cmp byte [rax+J_TYPE], '['
+    jne .bad
+    mov rdx, [rax+J_NEXT]
+    lea rcx, [rax+J_SIZE]
+    cmp rcx, rdx
+    jae .get_content
+    mov [msg_tool_calls], rax
+.get_content:
+    getkey r12,k_content
+    xor r15d, r15d
+    test rax, rax
+    jz .content_missing
+    cmp byte [rax+J_TYPE], 'n'
+    je .content_missing
     cmp byte [rax+J_TYPE], '"'
     jne .bad
     mov r15, rax
+    jmp .content_checked
+.content_missing:
+    cmp dword [msg_is_tool], 0
+    jne .content_checked              ; role "tool" allows null content -> empty
+    cmp qword [msg_tool_calls], 0
+    je .bad                           ; non-tool message without tool_calls needs string content
+.content_checked:
+    mov rax, 0
+    test r15, r15
+    jz .len_ready
+    mov rax, [r15+J_LEN]
+.len_ready:
     mov rdi, r13
-    add rdi, [rax+J_LEN]
-    add rdi, 160                      ; role + punctuation + assistant suffix
+    add rdi, rax
+    add rdi, 224                      ; role + punctuation + tool_response + assistant suffix
     cmp rdi, prompt+ABI_MAX_PROMPT
     ja .large
     mov rdi, r13
@@ -305,8 +567,17 @@ parameters:
     call copy_role
     mov al, 10
     stosb
+    cmp dword [msg_is_tool], 0
+    je .chatml_not_tool
+    put '<tool_response>',10
+.chatml_not_tool:
+    xor ecx, ecx
+    mov esi, empty_obj
+    test r15, r15
+    jz .chatml_no_text
     mov rsi, [r15+J_DATA]
     mov rcx, [r15+J_LEN]
+.chatml_no_text:
     cmp dword [template_id], 1
     jne .chatml_body
     cmp qword [r14+J_LEN], 9          ; only "assistant" has length nine
@@ -314,13 +585,46 @@ parameters:
     call qwen_assistant
     jc .large
 .chatml_body:
+    push rcx
     rep movsb
+    pop rcx
+    cmp dword [msg_is_tool], 0
+    je .chatml_chk_tc
+    put 10,'</tool_response>'
+    jmp .chatml_end
+.chatml_chk_tc:
+    cmp qword [msg_tool_calls], 0
+    je .chatml_chk_tools
+    mov edx, prompt+ABI_MAX_PROMPT-256
+    mov rsi, [msg_tool_calls]
+    call emit_history_tool_calls
+    jc .large
+    test eax, eax
+    jnz .bad
+    jmp .chatml_end
+.chatml_chk_tools:
+    cmp dword [append_tools_first], 0
+    je .chatml_end
+    mov dword [append_tools_first], 0
+    put 10,10
+    mov edx, prompt+ABI_MAX_PROMPT-256
+    call emit_tools_block
+    jc .large
+.chatml_end:
     put '<|im_end|>',10
     jmp .next
 .llama:
     put '<|start_header_id|>'
     call copy_role
     put '<|end_header_id|>',10,10
+    cmp dword [msg_is_tool], 0
+    je .llama_not_tool
+    put '<tool_response>',10
+.llama_not_tool:
+    xor ecx, ecx
+    mov esi, empty_obj
+    test r15, r15
+    jz .copied
     mov rsi, [r15+J_DATA]
     mov rcx, [r15+J_LEN]
 .left:
@@ -352,8 +656,33 @@ parameters:
     sub rcx, rax
     jmp .right
 .copy:
+    push rcx
     rep movsb
+    pop rcx
 .copied:
+    cmp dword [msg_is_tool], 0
+    je .llama_chk_tc
+    put 10,'</tool_response>'
+    jmp .llama_end
+.llama_chk_tc:
+    cmp qword [msg_tool_calls], 0
+    je .llama_chk_tools
+    mov edx, prompt+ABI_MAX_PROMPT-256
+    mov rsi, [msg_tool_calls]
+    call emit_history_tool_calls
+    jc .large
+    test eax, eax
+    jnz .bad
+    jmp .llama_end
+.llama_chk_tools:
+    cmp dword [append_tools_first], 0
+    je .llama_end
+    mov dword [append_tools_first], 0
+    put 10,10
+    mov edx, prompt+ABI_MAX_PROMPT-256
+    call emit_tools_block
+    jc .large
+.llama_end:
     put '<|eot_id|>'
 .next:
     mov r12, [r12+J_NEXT]
@@ -383,9 +712,308 @@ parameters:
     mov eax, 1004                      ; model_not_found (HTTP 404)
     ret
 copy_role:
+    cmp dword [msg_is_tool], 0
+    je .not_tool
+    put 'user'
+    ret
+.not_tool:
+    cmp dword [msg_is_dev], 0
+    je .literal
+    put 'system'
+    ret
+.literal:
     mov rsi, [r14+J_DATA]
     mov rcx, [r14+J_LEN]
     rep movsb
+    ret
+
+; Serialize a parsed JSON node tree back to compact canonical JSON.
+; Input: rdi = dst, rsi = node, rdx = limit (exclusive).
+; Output: rdi = advanced dst, CF = 1 on buffer overflow.
+json_serialize:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    mov r13, rdx
+    mov al, [r12+J_TYPE]
+    cmp al, '"'
+    je .str
+    cmp al, '{'
+    je .obj
+    cmp al, '['
+    je .arr
+    ; scalar (#, t, f, n): copy raw slice
+    mov rcx, [r12+J_LEN]
+    lea rax, [rdi+rcx]
+    cmp rax, r13
+    ja .ovf
+    mov rsi, [r12+J_DATA]
+    rep movsb
+    jmp .ok
+.str:
+    mov rcx, [r12+J_LEN]
+    lea rax, [rcx+rcx*2]
+    shl rax, 1
+    add rax, 2
+    lea rbx, [rdi+rax]
+    cmp rbx, r13
+    ja .ovf
+    mov byte [rdi], '"'
+    inc rdi
+    mov rsi, [r12+J_DATA]
+    lea rdx, [rsi+rcx]
+    mov r10d, 1
+    call escape_span
+    mov byte [rdi], '"'
+    inc rdi
+    jmp .ok
+.arr:
+    lea rax, [rdi+2]
+    cmp rax, r13
+    ja .ovf
+    mov byte [rdi], '['
+    inc rdi
+    mov rbx, [r12+J_NEXT]
+    lea r14, [r12+J_SIZE]
+    xor r15d, r15d
+.arr_lp:
+    cmp r14, rbx
+    jae .arr_end
+    test r15d, r15d
+    jz .arr_elem
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], ','
+    inc rdi
+.arr_elem:
+    mov rsi, r14
+    mov rdx, r13
+    call json_serialize
+    jc .ovf
+    mov r14, [r14+J_NEXT]
+    mov r15d, 1
+    jmp .arr_lp
+.arr_end:
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], ']'
+    inc rdi
+    jmp .ok
+.obj:
+    lea rax, [rdi+2]
+    cmp rax, r13
+    ja .ovf
+    mov byte [rdi], '{'
+    inc rdi
+    mov rbx, [r12+J_NEXT]
+    lea r14, [r12+J_SIZE]
+    xor r15d, r15d
+.obj_lp:
+    cmp r14, rbx
+    jae .obj_end
+    test r15d, r15d
+    jz .obj_pair
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], ','
+    inc rdi
+.obj_pair:
+    mov rsi, r14
+    mov rdx, r13
+    call json_serialize
+    jc .ovf
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], ':'
+    inc rdi
+    lea rsi, [r14+J_SIZE]
+    mov rdx, r13
+    call json_serialize
+    jc .ovf
+    mov r14, [r14+J_SIZE+J_NEXT]
+    mov r15d, 1
+    jmp .obj_lp
+.obj_end:
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], '}'
+    inc rdi
+.ok:
+    clc
+    jmp .ret
+.ovf:
+    stc
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Emit Qwen/ChatML # Tools block for [tools_node] at rdi (limit rdx). CF=1 if overflow.
+emit_tools_block:
+    push rbx
+    push r12
+    push r13
+    mov r13, rdx
+    lea rax, [rdi+200]
+    cmp rax, r13
+    ja .ovf
+    put '# Tools',10,10,'You may call one or more functions to assist with the user query.',10,10
+    put 'You are provided with function signatures within <tools></tools> XML tags:',10,'<tools>',10
+    mov rax, [tools_node]
+    mov rbx, [rax+J_NEXT]
+    lea r12, [rax+J_SIZE]
+.lp:
+    cmp r12, rbx
+    jae .post
+    mov rsi, r12
+    mov rdx, r13
+    call json_serialize
+    jc .ovf
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], 10
+    inc rdi
+    mov r12, [r12+J_NEXT]
+    jmp .lp
+.post:
+    lea rax, [rdi+220]
+    cmp rax, r13
+    ja .ovf
+    put '</tools>',10,10,'For each function call, return a json object with function name and arguments '
+    put 'within <tool_call></tool_call> XML tags:',10,'<tool_call>',10
+    put '{"name": <function-name>, "arguments": <args-json-object>}',10,'</tool_call>'
+    clc
+    jmp .ret
+.ovf:
+    stc
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Append assistant history tool_calls array (rsi) at rdi (limit rdx).
+; rcx = nonzero if prior text preceded the calls.
+; Output: CF=1 on overflow; else eax=0 ok, eax=1 malformed tool_call entry.
+emit_history_tool_calls:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r13, rdx
+    mov rbp, rcx
+    mov rbx, [rsi+J_NEXT]
+    lea r12, [rsi+J_SIZE]
+.lp:
+    cmp r12, rbx
+    jae .ok
+    cmp byte [r12+J_TYPE], '{'
+    jne .bad
+    push rdi
+    getkey r12,k_function
+    pop rdi
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '{'
+    jne .bad
+    mov r14, rax
+    push rdi
+    getkey r14,k_name
+    pop rdi
+    test rax, rax
+    jz .bad
+    cmp byte [rax+J_TYPE], '"'
+    jne .bad
+    cmp qword [rax+J_LEN], 0
+    je .bad
+    mov r15, rax                      ; name node
+    push rdi
+    getkey r14,k_arguments
+    pop rdi
+    mov r14, rax                      ; arguments node (optional)
+    test rbp, rbp
+    jz .no_sep
+    cmp rdi, r13
+    jae .ovf
+    mov byte [rdi], 10
+    inc rdi
+.no_sep:
+    lea rax, [rdi+64]
+    cmp rax, r13
+    ja .ovf
+    put '<tool_call>',10,'{"name": "'
+    mov rcx, [r15+J_LEN]
+    lea rax, [rcx+rcx*2]
+    shl rax, 1
+    add rax, 32
+    add rax, rdi
+    cmp rax, r13
+    ja .ovf
+    mov rsi, [r15+J_DATA]
+    lea rdx, [rsi+rcx]
+    mov r10d, 1
+    call escape_span
+    put '", "arguments": '
+    test r14, r14
+    jz .empty_args
+    cmp byte [r14+J_TYPE], 'n'
+    je .empty_args
+    cmp byte [r14+J_TYPE], '"'
+    jne .json_args
+    mov rcx, [r14+J_LEN]
+    test rcx, rcx
+    jz .empty_args
+    lea rax, [rdi+rcx+32]
+    cmp rax, r13
+    ja .ovf
+    mov rsi, [r14+J_DATA]
+    rep movsb
+    jmp .close_tc
+.json_args:
+    mov rsi, r14
+    mov rdx, r13
+    call json_serialize
+    jc .ovf
+    jmp .close_tc
+.empty_args:
+    lea rax, [rdi+32]
+    cmp rax, r13
+    ja .ovf
+    put '{}'
+.close_tc:
+    lea rax, [rdi+16]
+    cmp rax, r13
+    ja .ovf
+    put '}',10,'</tool_call>'
+    mov ebp, 1
+    mov r12, [r12+J_NEXT]
+    jmp .lp
+.ok:
+    xor eax, eax
+    clc
+    jmp .ret
+.bad:
+    mov eax, 1
+    clc
+    jmp .ret
+.ovf:
+    xor eax, eax
+    stc
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
 template_space:
     ; Width of Unicode whitespace at a validated scalar boundary, including
@@ -450,8 +1078,13 @@ qwen_assistant:
     push rdi
     getkey r12,k_reasoning
     pop rdi
+    xor ecx, ecx
+    mov esi, empty_obj
+    test r15, r15
+    jz .have_base
     mov rsi, [r15+J_DATA]
     mov rcx, [r15+J_LEN]
+.have_base:
     mov qword [reason_len], 0
     test rax, rax
     jz .inline
@@ -463,6 +1096,8 @@ qwen_assistant:
     mov [reason_len], rdx
     jmp .format
 .inline:
+    test rcx, rcx
+    jz .format
     mov r8, rsi
     lea r9, [rsi+rcx]
     xor r10d, r10d

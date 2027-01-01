@@ -14,6 +14,7 @@ $(BINARY): build/server.o
 
 test: all test-q4
 	python3 test_server.py $(BINARY)
+	python3 -B test_tools_json.py $(BINARY) -v
 
 q4: build/q4-server
 

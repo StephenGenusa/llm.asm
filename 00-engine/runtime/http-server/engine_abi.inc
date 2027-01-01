@@ -6,7 +6,8 @@
 ; CANCEL drops transient decode state and emits ACK, including after early stop.
 ; Engines inherit stderr for diagnostics. Closure of stdin means shutdown.
 %define ABI_HEADER 16
-%define ABI_BEGIN  0x1001       ; u32 max_tokens, f32 temperature, rendered UTF-8
+%define ABI_BEGIN  0x1001       ; u32 max_tokens (bit 31 = ABI_FLAG_JSON), f32 temperature, rendered UTF-8
+%define ABI_FLAG_JSON 0x80000000
 %define ABI_NEXT   0x1002       ; empty
 %define ABI_CANCEL 0x1003       ; empty
 %define ABI_EMBED  0x1006       ; u32 flags, u32 count, count * (u32 len, utf8 bytes)
