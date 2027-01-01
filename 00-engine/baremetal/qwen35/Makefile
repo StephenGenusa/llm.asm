@@ -10,7 +10,10 @@ TARGET_DEFINES ?=
 # Enable fused Q8 HC reads (#662) + adaptive K=1 indexed MTP (#684/#410 + sampled K=1)
 # + prefill-scoped SM89 L2 policies by default on bare-metal SM86/AD10X.
 SASS_DEFINES ?= -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP -DSASS_SM89_L2POL
-ASM := nasm -Werror $(filter -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP -DSASS_SM89_L2POL,$(SASS_DEFINES)) -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
+ASM := nasm -Werror $(filter -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP -DSASS_SM89_L2POL -DSASS_SM89_FP8,$(SASS_DEFINES)) -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
+ifneq ($(filter -DGPU_TARGET_AD10X,$(TARGET_DEFINES)),)
+ASM += -DSASS_SM89_FP8
+endif
 .DEFAULT_GOAL := all
 
 # Match the Linux SM86 IQ codebook and kernel profile. MTP_K is an

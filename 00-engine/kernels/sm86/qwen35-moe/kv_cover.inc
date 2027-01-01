@@ -17,6 +17,10 @@ kv_cover:
     imul rdi,[kvwidth]
     cmp byte [kv_half],2
     je .q8_bytes
+%ifdef SASS_SM89_FP8
+    cmp byte [kv_half],3
+    je .bytes_ok
+%endif
     shl rdi,2
     mov cl,[kv_half]
     shr rdi,cl

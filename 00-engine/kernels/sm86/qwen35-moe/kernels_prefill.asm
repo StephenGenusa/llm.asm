@@ -2693,7 +2693,11 @@ KERNEL %1
     KV_EXPAND4_Q8       R24, R110, 4
     KV_EXPAND4_Q8       R28, R111, 0
 %else
-    S_SHL_I             R10, R10, (8 + %2 / 2), CTRL_ALU(1)             ; nkv * 256 * 4
+%if %2 == 8
+    S_SHL_I             R10, R10, 8, CTRL_ALU(1)              ; nkv * 256 * 1
+%else
+    S_SHL_I             R10, R10, (8 + %2 / 2), CTRL_ALU(1)   ; nkv * 256 * %2
+%endif
     S_MOV_C0            R4, 0x168, CTRL_WAIT(32, 1)           ; k_cache_va (wait Q rd bar 5)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
     S_MOV_C0            R6, 0x170, CTRL_ALU(1)                ; v_cache_va
@@ -2702,8 +2706,13 @@ KERNEL %1
 %ifdef Q4_BLOCKS
     S_MOV_R             R119, R22, CTRL_ALU(1)                ; lane offset in each plane
 %else
+%if %2 == 8
+    S_IMAD_WIDE_U32_I   R4, R22, 1, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R22, 1, R6, CTRL_ALU(1)
+%else
     S_IMAD_WIDE_U32_I   R4, R22, %2, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R22, %2, R6, CTRL_ALU(1)
+%endif
 %endif
     S_MOV_I             R8, 0, CTRL_ALU(6)                    ; t = 0
     S_NOP               CTRL_WAIT(16, 1)                      ; wait Q0..Q3 load (bar 4)
@@ -2720,8 +2729,13 @@ KERNEL %1
     S_IMAD_WIDE_U32_I   R122, R120, 8, R122, CTRL_ALU(6)
     S_LDG_E_64          R4, R122, 0, CTRL_WR(1, 1)
     S_LDG_E_64          R6, R122, 2048, CTRL_WR(2, 4)
+%if %2 == 8
+    S_IMAD_WIDE_U32_I   R4, R119, 1, R4, CTRL_WAIT(6, 1)
+    S_IMAD_WIDE_U32_I   R6, R119, 1, R6, CTRL_ALU(6)
+%else
     S_IMAD_WIDE_U32_I   R4, R119, %2, R4, CTRL_WAIT(6, 1)
     S_IMAD_WIDE_U32_I   R6, R119, %2, R6, CTRL_ALU(6)
+%endif
 .apf_mapped:
 %endif
     ; Load K[t] (bar 1) and V[t] (bar 2) ONCE for all 4 queries!
@@ -2739,6 +2753,11 @@ KERNEL %1
     KV_EXPAND4 R20, 0
     KV_EXPAND4 R24, 4
     KV_EXPAND4 R28, 0
+%elif %2 == 8
+    KV_EXPAND4_FP8 R16, 2
+    KV_EXPAND4_FP8 R20, 0
+    KV_EXPAND4_FP8 R24, 4
+    KV_EXPAND4_FP8 R28, 0
 %endif
 %endif
     ; 4-way interleaved s0..s3 = dot(Q0..Q3, K[t]) (wait bar 1 = mask 2, ZERO pipeline bubbles!)
@@ -2868,6 +2887,9 @@ KERNEL %1
 ATTN_GATE_PREFILL k_attn_gate_256_prefill, 4
 ATTN_GATE_PREFILL k_attn_gate_256_prefill_half, 2
 ATTN_GATE_PREFILL k_attn_gate_256_prefill_q8, 1
+%ifdef SASS_SM89_FP8
+ATTN_GATE_PREFILL k_attn_gate_256_prefill_fp8, 8
+%endif
 
 ; Convert a GGUF Q8_0 matrix to byte and scale planes within each row.
 KERNEL k_q8_planar

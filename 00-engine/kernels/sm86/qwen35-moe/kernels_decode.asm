@@ -3007,6 +3007,8 @@ KERNEL %1
 %if %2 == 1
     S_SHF_R_U32_I       R20, R20, 3, CTRL_ALU(6)        ; elem_idx / 8
     S_IMAD_WIDE_U32_I   R6, R20, 9, R6, CTRL_ALU(2)     ; head_base = k_cache + elem_idx * 9 / 8
+%elif %2 == 8
+    S_IMAD_WIDE_U32_I   R6, R20, 1, R6, CTRL_ALU(2)     ; out_head_ptr (1 B/elem FP8 E4M3)
 %else
     S_IMAD_WIDE_U32_I   R6, R20, %2, R6, CTRL_ALU(2)    ; out_head_ptr
 %endif
@@ -3141,6 +3143,8 @@ KERNEL %1
 
 %if %2 == 2
     S_BRA               .qkr_half_rot, PRED_NP3, CTRL_ALU(5)
+%elif %2 == 8
+    S_BRA               .qkr_fp8_rot, PRED_NP3, CTRL_ALU(5)
 %elif %2 == 1
     S_BRA               .qkr_q8_rot, PRED_NP3, CTRL_ALU(5)
 %endif
@@ -3152,6 +3156,8 @@ KERNEL %1
 .qkr_tail:
 %if %2 == 2
     S_BRA               .qkr_half_tail, PRED_NP3, CTRL_WAIT(WB120(32), 5) ; SM120: STG read R24/R32 (3.7)
+%elif %2 == 8
+    S_BRA               .qkr_fp8_tail, PRED_NP3, CTRL_WAIT(WB120(32), 5)
 %elif %2 == 1
     S_BRA               .qkr_q8_k_sync, PRED_NP3, CTRL_WAIT(WB120(32), 5)
 %endif
@@ -3184,6 +3190,26 @@ KERNEL %1
     S_STG_E_U16         R24, 0, R32, CTRL_ALU(1), PRED_P0
     S_BRA               .qkr_done, PRED_NP4, CTRL_ALU(5)
     S_STG_E_U16         R24, 256, R33, CTRL_ALU(6), PRED_P1
+    FINISH
+%endif
+%if %2 == 8
+.qkr_fp8_rot:
+    S_F2FP_E4M3_PACK    R34, R31, R35, RZ, CTRL_WR(0, 1)
+    S_IMAD_WIDE_U32_I   R24, R0,  1, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R36, R22, 1, R6, CTRL_ALU(6)
+    S_SHF_R_U32_I       R35, R34, 8, CTRL_WAIT(1, 6)
+    S_STG_E_U8          R24, 0, R34, CTRL_RD(5, 1)
+    S_STG_E_U8          R36, 0, R35, CTRL_RD(5, 6)
+.qkr_fp8_tail:
+    S_ISETP_U32_R       CMP_GE, P0, R0, R13, CTRL_WAIT(32, 1)
+    S_IADD3_I           R22, R0, 128, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P1, R22, R13, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R24, R0, 1, R6, CTRL_ALU(6)
+    S_F2FP_E4M3_PACK    R32, R27, R26, RZ, CTRL_WR(0, 6)
+    S_SHF_R_U32_I       R33, R32, 8, CTRL_WAIT(1, 6)
+    S_STG_E_U8          R24, 0,   R32, CTRL_ALU(1), PRED_P0
+    S_BRA               .qkr_done, PRED_NP4, CTRL_ALU(5)
+    S_STG_E_U8          R24, 128, R33, CTRL_ALU(6), PRED_P1
     FINISH
 %endif
 %if %2 == 1
@@ -3239,6 +3265,9 @@ KERNEL %1
 %if %2 == 1
     S_SHF_R_U32_I       R20, R20, 3, CTRL_ALU(6)        ; elem_idx / 8
     S_IMAD_WIDE_U32_I   R6, R20, 9, R6, CTRL_ALU(6)     ; head_base = v_cache + elem_idx * 9 / 8
+%elif %2 == 8
+    S_IADD3_R           R20, R20, R0, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R20, 1, R6, CTRL_ALU(6)
 %else
     S_IADD3_R           R20, R20, R0, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R20, %2, R6, CTRL_ALU(6)
@@ -3250,6 +3279,12 @@ KERNEL %1
     S_SHF_R_U32_I       R33, R32, 16, CTRL_WAIT(1, 6)
     S_STG_E_U16         R6, 0, R32, CTRL_ALU(1)
     S_STG_E_U16         R6, 256, R33, CTRL_ALU(6), PRED_P4
+    FINISH
+%elif %2 == 8
+    S_F2FP_E4M3_PACK    R32, R27, R26, RZ, CTRL_WR_WAIT(0, 3, 6)
+    S_SHF_R_U32_I       R33, R32, 8, CTRL_WAIT(1, 6)
+    S_STG_E_U8          R6, 0,   R32, CTRL_ALU(1)
+    S_STG_E_U8          R6, 128, R33, CTRL_ALU(6), PRED_P4
     FINISH
 %elif %2 == 1
 .qkr_q8_store:
@@ -3316,6 +3351,9 @@ KERNEL %1
 QK_NORM_ROPE_KV k_qk_norm_rope_kv, 4
 QK_NORM_ROPE_KV k_qk_norm_rope_kv_half, 2
 QK_NORM_ROPE_KV k_qk_norm_rope_kv_q8, 1
+%ifdef SASS_SM89_FP8
+QK_NORM_ROPE_KV k_qk_norm_rope_kv_fp8, 8
+%endif
 %ifdef Q4_BATCH_WIDE
 %define WIDE_ATTN_ROW
 QK_NORM_ROPE_KV k_qk_rope_wide, 2
@@ -3342,6 +3380,8 @@ QK_NORM_ROPE_KV k_qk_rope_wide, 2
 %macro KV_LOAD4 5
 %if %5 == 4
     S_LDG_E_128         %1, %2, %3, %4
+%elif %5 == 8
+    S_LDG_E             %1, %2, (%3 / 4), %4
 %else
     S_LDG_E_64          %1, %2, (%3 / 2), %4
 %endif
@@ -3353,6 +3393,18 @@ QK_NORM_ROPE_KV k_qk_rope_wide, 2
     S_F16_TO_F32_H0     (%1+2), (%1+1), CTRL_ALU(1)
     S_F16_TO_F32_H1     (%1+1), %1, CTRL_ALU(1)
     S_F16_TO_F32_H0     %1, %1, CTRL_ALU(6)
+%endmacro
+
+; Expand four packed FP8 E4M3 bytes in %1 into four f32 values in %1..%1+3.
+; Process the high pair (bytes 2,3) first so %1 is overwritten last. Uses bar 5.
+%macro KV_EXPAND4_FP8 2
+    S_SHF_R_U32_I        (%1+1), %1, 16, CTRL_WAIT(%2, 6)
+    S_F2FP_E4M3_TO_F16X2 (%1+1), (%1+1), CTRL_WR(5, 6)
+    S_F16_TO_F32_H1      (%1+3), (%1+1), CTRL_WAIT(32, 1)
+    S_F16_TO_F32_H0      (%1+2), (%1+1), CTRL_ALU(1)
+    S_F2FP_E4M3_TO_F16X2 %1,     %1,     CTRL_WR(5, 6)
+    S_F16_TO_F32_H1      (%1+1), %1,     CTRL_WAIT(32, 1)
+    S_F16_TO_F32_H0      %1,     %1,     CTRL_ALU(6)
 %endmacro
 
 ; Expand four packed signed int8 bytes in %1 + f32 scale in %2 into four f32 values
@@ -3437,6 +3489,8 @@ KERNEL %1
     ; kv_tok_bytes = nkv * head_bytes, kv_step_bytes = 4 * kv_tok_bytes
 %if %3 == 1
     S_IMAD_I            R10, R10, (%2 * 9 / 8), RZ, CTRL_ALU(6)
+%elif %3 == 8
+    S_IMAD_I            R10, R10, %2, RZ, CTRL_ALU(6)
 %else
     S_IMAD_I            R10, R10, (%2 * %3), RZ, CTRL_ALU(6)
 %endif
@@ -3514,7 +3568,9 @@ KERNEL %1
 %else
     S_IMAD_I            R18, R18, %2, RZ, CTRL_ALU(6)
     S_IMAD_I            R18, R0, 4, R18, CTRL_ALU(6)
+%if %3 != 8
     S_SHL_I             R18, R18, (%3 / 2), CTRL_ALU(6)
+%endif
     S_IMAD_R            R18, R8, R10, R18, CTRL_ALU(6)
 %ifdef Q4_BLOCKS
     ; The warp step (4 or 32) divides the 256-token block. R49 keeps
@@ -3566,6 +3622,15 @@ KERNEL %1
     KV_EXPAND4 R24, 4
 %if %2 == 256
     KV_EXPAND4 R28, 0
+%endif
+%elif %3 == 8
+    KV_EXPAND4_FP8 R16, 2
+%if %2 == 256
+    KV_EXPAND4_FP8 R20, 0
+%endif
+    KV_EXPAND4_FP8 R24, 4
+%if %2 == 256
+    KV_EXPAND4_FP8 R28, 0
 %endif
 %endif
 %endif
@@ -3780,6 +3845,11 @@ ATTN_GATE_DECODE k_attn_gate_256_stripes, 256, 2, 1
 ATTN_GATE_DECODE k_attn_gate_128_q8, 128, 1
 ATTN_GATE_DECODE k_attn_gate_256_q8, 256, 1
 ATTN_GATE_DECODE k_attn_gate_256_stripes_q8, 256, 1, 1
+%ifdef SASS_SM89_FP8
+ATTN_GATE_DECODE k_attn_gate_128_fp8, 128, 8
+ATTN_GATE_DECODE k_attn_gate_256_fp8, 256, 8
+ATTN_GATE_DECODE k_attn_gate_256_stripes_fp8, 256, 8, 1
+%endif
 %ifdef Q4_BATCH_WIDE
 %define WIDE_ATTN_ROW
 %define VECTOR_WIDE k_attn_vector_wide

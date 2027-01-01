@@ -50,6 +50,67 @@ def rn32(x):
     return np.asarray(x, np.float64).astype(np.float32)
 
 
+def _build_e4m3_lut():
+    """Exact OCP FP8 E4M3FN lookup table: uint8 -> float16 (0x7F/0xFF = NaN)."""
+    lut = np.empty(256, dtype=np.float16)
+    for b in range(256):
+        sign = -1.0 if (b & 0x80) else 1.0
+        exp = (b >> 3) & 0xF
+        mant = b & 0x7
+        if exp == 0xF and mant == 0x7:
+            lut[b] = np.float16(np.nan)
+        elif exp == 0:
+            lut[b] = np.float16(sign * (mant / 8.0) * (2.0 ** -6))
+        else:
+            lut[b] = np.float16(sign * (1.0 + mant / 8.0) * (2.0 ** (exp - 7)))
+    return lut
+
+
+_E4M3_TO_F16_LUT = _build_e4m3_lut()
+_E4M3_POS_VALS = _E4M3_TO_F16_LUT[:0x7F].astype(np.float64)
+
+
+def _e4m3_to_f16(u8):
+    return _E4M3_TO_F16_LUT[np.asarray(u8, dtype=np.uint8)]
+
+
+def _f32_to_e4m3_satfinite(x):
+    """Exact round-to-nearest-even FP32 -> OCP E4M3FN with SATFINITE clamp."""
+    arr = np.asarray(x, dtype=np.float32)
+    out = np.empty(arr.shape, dtype=np.uint8)
+    flat_in = arr.ravel()
+    flat_out = out.ravel()
+    for i, val in enumerate(flat_in):
+        bits = int(np.float32(val).view(np.uint32))
+        sbit = 0x80 if (bits & 0x80000000) else 0
+        if np.isnan(val):
+            flat_out[i] = sbit | 0x7F
+            continue
+        av = abs(float(val))
+        if av >= 448.0:
+            flat_out[i] = sbit | 0x7E
+            continue
+        idx = int(np.searchsorted(_E4M3_POS_VALS, av, side="left"))
+        if idx == 0:
+            flat_out[i] = sbit
+        elif idx >= len(_E4M3_POS_VALS):
+            flat_out[i] = sbit | 0x7E
+        else:
+            lo_v = _E4M3_POS_VALS[idx - 1]
+            hi_v = _E4M3_POS_VALS[idx]
+            d_lo = av - lo_v
+            d_hi = hi_v - av
+            if d_lo < d_hi:
+                code = idx - 1
+            elif d_hi < d_lo:
+                code = idx
+            else:
+                # Exact tie: round to even LSB
+                code = idx if ((idx - 1) & 1) else (idx - 1)
+            flat_out[i] = sbit | code
+    return out
+
+
 class Memory:
     """Sparse 64-bit global memory in 64 KiB pages."""
     PAGE = 1 << 16
@@ -697,6 +758,21 @@ class Cta:
         self.setr(w, o[0], (v.astype(np.int64) & MASK32).astype(U32), g)
 
     def op_F2FP(self, w, m, o, g, mask, ins):
+        if "E4M3" in m and "PACK_AB_MERGE_C" in m:
+            # F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C Rd, Ra, Rb, Rc:
+            # byte0 = e4m3(Rb), byte1 = e4m3(Ra), bits[31:16] = Rc[15:0].
+            a = _f32_to_e4m3_satfinite(self.src(w, o[1], "f").astype(np.float32))
+            b = _f32_to_e4m3_satfinite(self.src(w, o[2], "f").astype(np.float32))
+            c = self.src(w, o[3]) & U32(0xFFFF)
+            self.setr(w, o[0], b.astype(U32) | (a.astype(U32) << U32(8)) | (c << U32(16)), g)
+            return
+        if "E4M3" in m and "UNPACK_B" in m:
+            # F2FP.F16.E4M3.UNPACK_B Rd, Rb: H0 = f16(Rb[7:0]), H1 = f16(Rb[15:8]).
+            raw = self.src(w, o[1])
+            lo = _e4m3_to_f16((raw & U32(0xFF)).astype(np.uint8))
+            hi = _e4m3_to_f16(((raw >> U32(8)) & U32(0xFF)).astype(np.uint8))
+            self.setr(w, o[0], pack16(lo, hi), g)
+            return
         # F2FP.F16.F32.PACK_AB Rd, Ra, Rb: hi = Ra, lo = Rb
         assert m == ["PACK_AB"] or ("F16" in m and "PACK_AB" in m), ins.text
         a = self.src(w, o[1], "f").astype(np.float32).astype(np.float16)

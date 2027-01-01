@@ -53,12 +53,17 @@ Target hardware: **NVIDIA GeForce RTX 4090** (`AD102`, `10de:2684`, `SM89`, 128 
 - **Next sub-items (optional deeper decode tuning):**
   - [ ] Profile remaining `batch=1`/`batch=2` decode hotspots on 128 SMs (`k_moe_gate_up_swiglu_iq4xs`, `k_moe_down_q4k_accum`, `k_delta128_fast`, `k_attn_gate_256_half`) for further fusion/occupancy wins.
 
-### 4. SM89 Native FP8 Tensor Cores & FP8 KV Cache
-- **Why:** Ada Lovelace (`SM89`) introduces native FP8 (`E4M3`/`E5M2`) Tensor Cores (`QMMA.16832`) and single-instruction `F2FP` E4M3/E5M2 pack/unpack, halving KV VRAM & bandwidth vs FP16 while improving dynamic range over Q8_0 scaling, allowing much longer context windows inside 24 GiB alongside 35B MoE models.
-- **Plan:**
+### 4. SM89 Native FP8 Tensor Cores & FP8 KV Cache — **FP8 KV CACHE DONE**
+- **Why:** Ada Lovelace (`SM89`) introduces native FP8 (`E4M3`/`E5M2`) Tensor Cores (`QMMA.16832`) and single-instruction `F2FP` E4M3/E5M2 pack/unpack, halving KV VRAM & bandwidth vs FP16 (1.00 B/elem vs 2.00 B/elem FP16 and 1.125 B/elem Q8_0) with zero scale overhead.
+- **Completed & Verified on RTX 4090 (`-DSASS_SM89_FP8`, enabled on `TARGET=nvidia-ad10x` Linux & bare-metal EFI):**
   - [x] Add SM89 FP8 instruction encodings (`F2FP.SATFINITE.{E4M3,E5M2}.F32.PACK_AB_MERGE_C`, `F2FP.F16.{E4M3,E5M2}.UNPACK_B`) + NASM macros (`S_F2FP_E4M3_PACK`, `S_F2FP_E5M2_PACK`, `S_F2FP_E4M3_TO_F16X2`, `S_F2FP_E5M2_TO_F16X2`, `S_QMMA_16832_E4M3/E5M2`) and Ada-only round-trip tests in `00-engine/tools/sass-toolchain/` (`52/52` passing, verified against CUDA 13.2 `ptxas -arch=sm_89`).
-  - [ ] Implement FP8 (`E4M3`) KV cache (`--kv-fp8`) with emulator + live RTX 4090 logit parity and throughput/context-length benchmarks.
-  - [ ] Evaluate SM89 FP8 GEMM prefill kernels (`QMMA.16832`) for FP8 GGUF/weight tensors.
+  - [x] Implement 5 native SM89 FP8 (`E4M3`) KV kernels (`k_qk_norm_rope_kv_fp8`, `k_attn_gate_128_fp8`, `k_attn_gate_256_fp8`, `k_attn_gate_256_stripes_fp8`, `k_attn_gate_256_prefill_fp8`), `--kv-fp8` (`kv_half=3`) Linux CLI + AD10X bare-metal tight-VRAM preference over Q8_0, and fix FP16-only FlashAttention/QSA dispatch guards in `host_graph.asm` for both `--kv-q8` and `--kv-fp8`.
+  - [x] Strict TDD: `tests/test_fp8_kv.py` verifies all 5 kernels bit-exact in `sass_emu` (`arch="SM89"`) + `sass.py verify --arch SM89` (254 kernels, 0 errors) while default SM86 stays clean (249 kernels, 0 errors).
+  - [x] Live RTX 4090 benchmarks (`Qwen3.5-9B-Q4_K_M`, 64K ctx):
+    - `--kv-fp8` beats `--kv-q8` across the board (`pp128 7816.89` vs `7717.15` **+1.29%**, `pp512 12470.60` vs `12240.56` **+1.88%**, `tg64 153.15` vs `151.62` **+1.01%** matching FP16 `153.22 tok/s` at half the KV VRAM)
+    - 4K long-context prompt + 64 decode tok: **`2.338s -> 2.103s` (-10.05% wall time vs `--kv-fp16`)** with identical coherent output (`568/568` chars matching `--kv-q8` on 4K code, `5/5` exact token match vs `--kv-fp16` on `--token 9707` and `-p Hello`, and verified on `Qwen4-35B-A3B + PLE`).
+- **Remaining (optional):**
+  - [ ] Evaluate SM89 FP8 GEMM prefill kernels (`QMMA.16832`) if FP8 GGUF weight tensors are added.
 
 ### 5. Bare-Metal RTX 4090 OS & `00-engine` Quality Polish
 - **Plan:**

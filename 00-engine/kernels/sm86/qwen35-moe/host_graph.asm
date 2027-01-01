@@ -429,6 +429,10 @@ graph_init:
     imul rax,[max_seq]
     cmp byte [kv_half],2
     je .kv_q8_sz
+%ifdef SASS_SM89_FP8
+    cmp byte [kv_half],3
+    je .kv_sz_ok                    ; FP8 E4M3: exact 1 byte/elem (half of FP16)
+%endif
     shl rax,2
     mov cl,[kv_half]
     shr rax,cl
@@ -6874,6 +6878,11 @@ emit_one_layer:
     mov eax,k_qk_norm_rope_kv_q8
     cmp byte [kv_half],2
     cmove edi,eax
+%ifdef SASS_SM89_FP8
+    mov eax,k_qk_norm_rope_kv_fp8
+    cmp byte [kv_half],3
+    cmove edi,eax
+%endif
     OP_EX edi,rsi,128,48,1024
 %ifdef SASS_SM120
 .fa_qk_done:
@@ -6902,8 +6911,8 @@ emit_one_layer:
     jb .fa_no_idx
     ; Sparse QSA attention kernels require FP16 KV, hdim == 256, and (for B <= 8) gqa == 8.
     ; Fail loudly instead of silently diverting to dense attention.
-    cmp byte [kv_half],0
-    je .fa_sparse_unsupported
+    cmp byte [kv_half],1
+    jne .fa_sparse_unsupported
     cmp qword [hdim],256
     jne .fa_sparse_unsupported
     cmp qword [batch],8
@@ -6952,8 +6961,8 @@ emit_one_layer:
     cmp qword [hdim],256
     jne .fa_attn_dec
 %ifndef SASS_SM120
-    cmp byte [kv_half],0
-    je .fa_prefill_legacy
+    cmp byte [kv_half],1
+    jne .fa_prefill_legacy
     cmp qword [batch],9
     jb .fa_attn_dec
     cmp byte [q4_step_sparse],0
@@ -7130,6 +7139,11 @@ emit_one_layer:
     mov eax,k_attn_gate_256_prefill_q8
     cmp byte [kv_half],2
     cmove edi,eax
+%ifdef SASS_SM89_FP8
+    mov eax,k_attn_gate_256_prefill_fp8
+    cmp byte [kv_half],3
+    cmove edi,eax
+%endif
     call launch_ex
     jmp .fa_wo
 
@@ -7144,8 +7158,8 @@ emit_one_layer:
     ja .fa_not_gqa8
     cmp qword [hdim],256
     jne .fa_not_gqa8
-    cmp byte [kv_half],0
-    je .fa_not_gqa8
+    cmp byte [kv_half],1
+    jne .fa_not_gqa8
     cmp qword [gqa_shift],3
     jne .fa_not_gqa8
     mov qword [args+0x40],0
@@ -7238,8 +7252,17 @@ emit_one_layer:
     mov dword [grid_z],8
     cmp byte [kv_half],2
     je .fa_stripes_q8
+%ifdef SASS_SM89_FP8
+    cmp byte [kv_half],3
+    je .fa_stripes_fp8
+%endif
     OP_EX k_attn_gate_256_stripes,[nhead],128,56,1024
     jmp .fa_merge
+%ifdef SASS_SM89_FP8
+.fa_stripes_fp8:
+    OP_EX k_attn_gate_256_stripes_fp8,[nhead],128,56,1024
+    jmp .fa_merge
+%endif
 .fa_stripes_q8:
     OP_EX k_attn_gate_256_stripes_q8,[nhead],128,64,1024
 .fa_merge:
@@ -7327,16 +7350,26 @@ emit_one_layer:
     mov edi,k_attn_gate_128
     mov eax,k_attn_gate_128_half
     mov ecx,k_attn_gate_128_q8
+%ifdef SASS_SM89_FP8
+    mov edx,k_attn_gate_128_fp8
+%endif
     cmp qword [hdim],128
     je .fa_launch_attn
     mov edi,k_attn_gate_256
     mov eax,k_attn_gate_256_half
     mov ecx,k_attn_gate_256_q8
+%ifdef SASS_SM89_FP8
+    mov edx,k_attn_gate_256_fp8
+%endif
 .fa_launch_attn:
     cmp byte [kv_half],1
     cmove edi,eax
     cmp byte [kv_half],2
     cmove edi,ecx
+%ifdef SASS_SM89_FP8
+    cmp byte [kv_half],3
+    cmove edi,edx
+%endif
     mov dword [k_block_x],128
     mov dword [k_regs],64
     mov dword [k_shmem],0x1400

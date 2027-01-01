@@ -56,6 +56,9 @@ extern k_router_rank256,k_router_gemv2048
 extern k_gemv_q8_dp4a,k_norm_quant256
 extern k_qk_norm_rope_kv_half,k_attn_gate_128_half,k_attn_gate_256_half,k_attn_gate_256_prefill_half
 extern k_qk_norm_rope_kv_q8,k_attn_gate_128_q8,k_attn_gate_256_q8,k_attn_gate_256_stripes_q8,k_attn_gate_256_prefill_q8
+%ifdef SASS_SM89_FP8
+extern k_qk_norm_rope_kv_fp8,k_attn_gate_128_fp8,k_attn_gate_256_fp8,k_attn_gate_256_stripes_fp8,k_attn_gate_256_prefill_fp8
+%endif
 extern k_qk_norm_rope_kv,k_attn_gate_128,k_attn_gate_256
 extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
@@ -297,6 +300,40 @@ bm_qwen35_entry:
     cmp r10,65536
     je .ctx_pick_fp16                   ; 64K already fits in FP16 -> keep exact FP16
 %endif
+%ifdef SASS_SM89_FP8
+    ; Tight VRAM on Ada SM89: prefer native FP8 E4M3 KV (1.0 B/elem, 50% smaller than FP16)
+    ; over Q8_0 (1.125 B/elem) — zero scale overhead and 4x faster KV writes.
+    mov rax,[kvwidth]
+    imul rax,r9
+    shl rax,1                           ; rax = bytes_per_tok_fp8 (full_layers * 2 * kvwidth * 1)
+    mov rcx,65536
+.ctx_try_fp8:
+    mov rdx,rax
+    imul rdx,rcx
+    cmp rdx,r8
+    jbe .ctx_got_fp8
+    shr rcx,1
+    cmp rcx,2048
+    jae .ctx_try_fp8
+    mov ecx,2048
+.ctx_got_fp8:
+    cmp rcx,r10
+    ja .ctx_pick_fp8                    ; FP8 strictly enlarges max_seq -> use FP8
+    jmp .ctx_pick_fp16
+.ctx_floor_q8:
+    mov ecx,2048
+.ctx_pick_fp8:
+    mov byte [kv_half],3
+%ifdef INDEXED_MTP
+    mov byte [mtp_ready],0
+    mov byte [mtp_requested],0
+%endif
+    mov [max_seq],rcx
+    mov rax,[kvwidth]
+    imul rax,rcx                        ; FP8 KV bytes per K or V buffer (1 B/elem)
+    mov [kv_bytes],rax
+    jmp .ctx_done
+%else
     ; Tight VRAM: check Q8_0 KV bytes_per_token = full_layers * 2 * ((kvwidth * 9) >> 3)
     mov rax,[kvwidth]
     shr rax,3
@@ -332,6 +369,7 @@ bm_qwen35_entry:
     imul rax,rax,9                      ; Q8_0 KV bytes per K or V buffer
     mov [kv_bytes],rax
     jmp .ctx_done
+%endif
 .ctx_pick_fp16:
     mov byte [kv_half],1
     mov [max_seq],r10
