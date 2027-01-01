@@ -521,6 +521,39 @@
     dq (0x00000000000000ff | (%4))
 %endmacro
 
+; Ada SM89 native FP8 (E4M3 / E5M2) pack, unpack, and QMMA.16832 Tensor Core macros
+; Verified against CUDA 13.2 ptxas -arch=sm_89 + nvdisasm -b SM89:
+; S_F2FP_E4M3_PACK Rd, Ra, Rb, Rc, ctrl [, pred]  (Rd = [Rc.lo16, e4m3(Ra), e4m3(Rb)])
+%macro S_F2FP_E4M3_PACK 5-6 PRED_PT
+    dq (0x023e | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000004807000 | ((%4) & 255) | (%5))
+%endmacro
+; S_F2FP_E5M2_PACK Rd, Ra, Rb, Rc, ctrl [, pred]  (Rd = [Rc.lo16, e5m2(Ra), e5m2(Rb)])
+%macro S_F2FP_E5M2_PACK 5-6 PRED_PT
+    dq (0x023e | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000004806000 | ((%4) & 255) | (%5))
+%endmacro
+; S_F2FP_E4M3_TO_F16X2 Rd, Rb, ctrl [, pred]  (low 2 E4M3 bytes of Rb -> packed f16x2 in Rd)
+%macro S_F2FP_E4M3_TO_F16X2 3-4 PRED_PT
+    dq (0xff00023e | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))
+    dq (0x00000000020006ff | (%3))
+%endmacro
+; S_F2FP_E5M2_TO_F16X2 Rd, Rb, ctrl [, pred]  (low 2 E5M2 bytes of Rb -> packed f16x2 in Rd)
+%macro S_F2FP_E5M2_TO_F16X2 3-4 PRED_PT
+    dq (0xff00023e | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))
+    dq (0x00000000020004ff | (%3))
+%endmacro
+; S_QMMA_16832_E4M3 Rd, Ra, Rb, Rc, ctrl [, pred]  (QMMA.16832.F32.E4M3.E4M3)
+%macro S_QMMA_16832_E4M3 5-6 PRED_PT
+    dq (0x027a | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000002c00 | ((%4) & 255) | (%5))
+%endmacro
+; S_QMMA_16832_E5M2 Rd, Ra, Rb, Rc, ctrl [, pred]  (QMMA.16832.F32.E5M2.E5M2)
+%macro S_QMMA_16832_E5M2 5-6 PRED_PT
+    dq (0x027a | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x000000000000ec00 | ((%4) & 255) | (%5))
+%endmacro
+
 ; S_I2IP_S8_S32_SAT Rd, Rb1, Rb0, Rold, ctrl [, pred]  (saturate & pack 2 s32->s8 + Rold.lo->hi)
 ; Verified against ptxas V12.8.93: I2IP.S8.S32.SAT R8, R32, R11, RZ => lo=0x0000000b20087239, hi=...000010ff
 %macro S_I2IP_S8_S32_SAT 5-6 PRED_PT

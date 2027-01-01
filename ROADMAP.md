@@ -54,13 +54,14 @@ Target hardware: **NVIDIA GeForce RTX 4090** (`AD102`, `10de:2684`, `SM89`, 128 
   - [ ] Profile remaining `batch=1`/`batch=2` decode hotspots on 128 SMs (`k_moe_gate_up_swiglu_iq4xs`, `k_moe_down_q4k_accum`, `k_delta128_fast`, `k_attn_gate_256_half`) for further fusion/occupancy wins.
 
 ### 4. SM89 Native FP8 Tensor Cores & FP8 KV Cache
-- **Why:** Ada Lovelace (`SM89`) introduces native FP8 (`E4M3`/`E5M2`) Tensor Cores (`HMMA`/`QGMMA` FP8) and FP8 KV cache halves KV VRAM & bandwidth vs FP16 while improving precision over Q8_0 scaling, allowing much longer context windows inside 24 GiB alongside 35B MoE models.
+- **Why:** Ada Lovelace (`SM89`) introduces native FP8 (`E4M3`/`E5M2`) Tensor Cores (`QMMA.16832`) and single-instruction `F2FP` E4M3/E5M2 pack/unpack, halving KV VRAM & bandwidth vs FP16 while improving dynamic range over Q8_0 scaling, allowing much longer context windows inside 24 GiB alongside 35B MoE models.
 - **Plan:**
-  - [ ] Add SM89 FP8 instruction encodings and verification coverage to `00-engine/tools/sass-toolchain/`.
+  - [x] Add SM89 FP8 instruction encodings (`F2FP.SATFINITE.{E4M3,E5M2}.F32.PACK_AB_MERGE_C`, `F2FP.F16.{E4M3,E5M2}.UNPACK_B`) + NASM macros (`S_F2FP_E4M3_PACK`, `S_F2FP_E5M2_PACK`, `S_F2FP_E4M3_TO_F16X2`, `S_F2FP_E5M2_TO_F16X2`, `S_QMMA_16832_E4M3/E5M2`) and Ada-only round-trip tests in `00-engine/tools/sass-toolchain/` (`52/52` passing, verified against CUDA 13.2 `ptxas -arch=sm_89`).
   - [ ] Implement FP8 (`E4M3`) KV cache (`--kv-fp8`) with emulator + live RTX 4090 logit parity and throughput/context-length benchmarks.
-  - [ ] Evaluate SM89 FP8 GEMM prefill kernels for FP8 GGUF/weight tensors.
+  - [ ] Evaluate SM89 FP8 GEMM prefill kernels (`QMMA.16832`) for FP8 GGUF/weight tensors.
 
 ### 5. Bare-Metal RTX 4090 OS & `00-engine` Quality Polish
 - **Plan:**
-  - [ ] Fix `00-engine` items from [BUGS.md](BUGS.md) (`M2` SASS hazard verifier strictness/SM120 list, `M8` `test-cpu` dependency & top-level `BOOTX64_QWEN35.EFI` copy, stale Ampere banner strings in `boot-legacy`).
+  - [x] Fix `BUGS.md` `M8` (`00-engine/Makefile`: `test-cpu: linux` so `make -C 00-engine test-cpu` runs cleanly without `/mnt/ssd`), update GitHub About/Description and `README.md` for RTX 4090, and remove stale RTX 3090 HUD note in `00-engine/PORTING_SM89.md`.
+  - [ ] Fix remaining `00-engine` items from [BUGS.md](BUGS.md) (`M2` SASS hazard verifier strictness/SM120 list, stale Ampere banner strings in `boot-legacy`).
   - [ ] Tier 3 Tiny-C extensions from [runs/TIER1_TIER2_PLAN.md](runs/TIER1_TIER2_PLAN.md) (`struct`, fixed/float math or `float`, dynamic buffer helpers) with strict host TDD and AD10X EFI verification.

@@ -136,7 +136,7 @@ verify-sass: $(SASS_DEPS)
 verify-sse2: linux
 	python3 ../scripts/check_isa.py --profile sse2 $(LINUX_BINS)
 
-test-cpu: engine
+test-cpu: linux
 	$(MAKE) -C $(RUNTIME)/http-server test
 	$(MAKE) -C $(RUNTIME)/cli BUILD=$(CLI_BUILD) $(if $(TARGET_CLI_BUILD),SSE2=$(SSE2)) test
 	$(MAKE) -C $(RUNTIME)/scheduler test

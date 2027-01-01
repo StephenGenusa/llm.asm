@@ -917,6 +917,33 @@ class Sm89L2PolicyTests(unittest.TestCase):
             self.assertEqual(ops[7].text().split(" | ")[0], "STG.E.EL.128 desc[UR4][R8.64], R24")
             self.assertEqual(assemble("\n".join(op.text() for op in ops), arch=arch), blob)
 
+    def test_sm89_fp8_f2fp_round_trip_and_ada_only(self):
+        # Exact CUDA 13.2 ptxas -arch=sm_89 machine words (with sched=CTRL_ALU(1)).
+        src = "\n".join((
+            "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C R7, R7, R4, RZ",
+            "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C R9, R5, R0, R7",
+            "F2FP.SATFINITE.E5M2.F32.PACK_AB_MERGE_C R0, R0, R5, RZ",
+            "F2FP.F16.E4M3.UNPACK_B R11, R0",
+            "F2FP.F16.E5M2.UNPACK_B R5, R0",
+            "QMMA.16832.F32.E4M3.E4M3 R8, R4.ROW, R4.COL, RZ",
+            "EXIT",
+        ))
+        blob = assemble(src, arch="SM89")
+        ops = list(instructions(blob, arch="SM89"))
+        self.assertEqual(len(ops), 7)
+        words = [struct.unpack_from("<QQ", blob, i * 16) for i in range(len(ops))]
+        self.assertEqual(words[0][0], 0x000000040707723e)
+        self.assertEqual(words[0][1] & 0xffffffff, 0x048070ff)
+        self.assertEqual(words[1][0], 0x000000000509723e)
+        self.assertEqual(words[1][1] & 0xffffffff, 0x04807007)
+        self.assertEqual(words[3][0], 0x00000000ff0b723e)
+        self.assertEqual(words[3][1] & 0xffffffff, 0x020006ff)
+        self.assertEqual(words[4][0], 0x00000000ff05723e)
+        self.assertEqual(words[4][1] & 0xffffffff, 0x020004ff)
+        self.assertEqual(assemble("\n".join(op.text() for op in ops), arch="SM89"), blob)
+        with self.assertRaises(ValueError):
+            assemble("F2FP.F16.E4M3.UNPACK_B R11, R0", arch="SM86")
+
 
 if __name__ == "__main__":
     unittest.main()

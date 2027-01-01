@@ -73,9 +73,7 @@ make verify-sass TARGET=nvidia-ga10x NVDISASM=/usr/local/cuda/bin/nvdisasm
 | 4 | GR context buffer mapping fails (`gmmu_map` overlap) | `ATTRIBUTE_CB` is `0x2201200` bytes (~34 MiB): advance the buffer VA by the mapped size instead of a fixed 16 MiB, and grow `m2_grctx_mem` from 24 MiB to 64 MiB. |
 | 5 | First GR method never completes; FECS `CTXSW_MAILBOX(0)=2`, `MAILBOX(6)=0x15`, no GSP event | Promote `MAIN` as kernel RM does: `ALIGN_UP(size, 4K) + 64 * 4K` per-subcontext headers. |
 
-Unchanged: `0xC56F`, `0xC7B5`, QMD v03_00, `gsp_ga10x.bin`, GMMU v2, the doorbell, and the whole SM86 kernel pack.
-
-Not yet done: other AD10x SKUs (4080 Super `2702`, 4080 `2704`, 4070 Ti `2782`, L40S `26B9`, L40 `26B5`, L4 `27B8`, RTX 6000 Ada `26B1`) are untested on bare metal and are not in the PCI table; console/HUD/`/health` strings still say "RTX 3090 GA102" in places.
+Unchanged: `0xC56F`, `0xC7B5`, QMD v03_00, `gsp_ga10x.bin`, GMMU v2, the doorbell, and the whole SM86 kernel pack. Per-target console, HUD, web UI, and agent text names (`RTX 4090`, `AD102`, `Ada`, `SM89`, `0xC9C0`) are selected via `00-engine/baremetal/gpu_strings.inc`.
 
 ---
 

@@ -158,6 +158,11 @@ form("IMMA.16816.S8.S8", 0x0237, 0x405400, "{D}, {A}.ROW, {B}.COL, {C}", arches=
 form("HMMA.1684.F32.TF32", 0x023c, 0x85000, "{D}, {A}, {B}, {C}", arches=SM8X)
 form("I2IP.S8.S32.SAT", 0x0239, 0x1000, "{D}, {A}, {B}, {C}", arches=SM8X)
 form("F2FP.PACK_AB", 0x023e, 0xff, "{D}, {A}, {B}", arches=SM8X)
+# Ada SM89 native FP8 (E4M3 / E5M2) pack & unpack (verified against CUDA 13.2 ptxas -arch=sm_89)
+form("F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C", 0x023e, 0x04807000, "{D}, {A}, {B}, {C}", ada_only=True)
+form("F2FP.SATFINITE.E5M2.F32.PACK_AB_MERGE_C", 0x023e, 0x04806000, "{D}, {A}, {B}, {C}", ada_only=True)
+form("F2FP.F16.E4M3.UNPACK_B", 0xff00023e, 0x020006ff, "{D}, {B}", ada_only=True)
+form("F2FP.F16.E5M2.UNPACK_B", 0xff00023e, 0x020004ff, "{D}, {B}", ada_only=True)
 for pred, bit in [("PT", 0x3800000), ("!PT", 0x7800000)]:
     form("IMNMX", 0x0817, bit | 0x200, "{D}, {A}, {I}, " + pred, arches=SM8X)
     form("IMNMX.U32", 0x0217, bit, "{D}, {A}, {B}, " + pred, arches=SM8X)

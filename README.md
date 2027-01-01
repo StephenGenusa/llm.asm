@@ -4,10 +4,10 @@
 
 ### Beyond Linux. Beyond CUDA. Beyond the Operating System.
 
-**A self-evolving Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ampere SASS.**  
-Boots straight onto an RTX 3090 from UEFI with **zero Linux, zero CUDA, zero NVIDIA driver, and zero `libc`** — running **`Qwen4-35B-A3B`** (`64K` context in `22 GB` VRAM) while writing, compiling, and hot-reloading live Ring-0 C apps in a split-pane framebuffer as you interact with them.
+**A self-evolving Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ada/Ampere (`SM89`/`SM86`) SASS, tuned for the RTX 4090.**  
+Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux, zero CUDA, zero NVIDIA driver, and zero `libc`** — running **`Qwen4-35B-A3B`** (up to **258 tok/s** greedy / **241 tok/s** sampled with adaptive K=1 MTP, `64K` context in 24 GB VRAM) while writing, verifying, and hot-reloading persistent Ring-0 Tiny-C apps, libraries, and callable tools in a split-pane framebuffer.
 
-[![Architecture](https://img.shields.io/badge/arch-x86--64%20NASM%20%2B%20SM86%20SASS-38bdf8?style=flat-square)](00-engine/)
+[![Architecture](https://img.shields.io/badge/arch-x86--64%20NASM%20%2B%20SM89%2FSM86%20SASS-38bdf8?style=flat-square)](00-engine/)
 [![Boot](https://img.shields.io/badge/boot-UEFI%20Ring--0%20%7C%20Zero%20Linux-4ade80?style=flat-square)](00-engine/baremetal/)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20libc%20%C2%B7%200%20CUDA%20%C2%B7%200%20Linux-22d3ee?style=flat-square)](CONTRIBUTING.md)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)](LICENSE)
