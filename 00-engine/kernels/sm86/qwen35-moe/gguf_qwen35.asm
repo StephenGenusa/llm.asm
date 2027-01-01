@@ -515,6 +515,14 @@ gg_open_ple:
     call sys_close
     pop rdi
     mov rsi,r13
+    ; Kick off async sequential readahead of the PLE shard while weights upload to GPU.
+    push rdi
+    push rsi
+    mov edx,3                       ; MADV_WILLNEED
+    mov eax,28                      ; SYS_madvise
+    syscall
+    pop rsi
+    pop rdi
     call gg_parse_ple_mem
     pop r13
     pop r12

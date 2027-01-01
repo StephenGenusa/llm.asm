@@ -7,10 +7,10 @@ SHARED := ../../../shared
 BUILD := build
 # -DGPU_TARGET_* from ../Makefile: selects gpu_strings.inc names (RTX 3090 / RTX 4090).
 TARGET_DEFINES ?=
-# Enable fused Q8 hyper-connection reads (#662) by default on bare-metal SM86/AD10X
-# (falls back automatically on non-Qwen4 models and GSQ builds).
-SASS_DEFINES ?= -DQ4_RESIDENT_DECODE
-ASM := nasm -Werror $(filter -DQ4_RESIDENT_DECODE,$(SASS_DEFINES)) -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
+# Enable fused Q8 HC reads (#662) + adaptive K=1 indexed MTP (#684/#410 + sampled K=1)
+# by default on bare-metal SM86/AD10X (falls back cleanly on non-Qwen4/Q8-KV/GSQ builds).
+SASS_DEFINES ?= -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP
+ASM := nasm -Werror $(filter -DQ4_RESIDENT_DECODE -DINDEXED_MTP -DADAPTIVE_MTP,$(SASS_DEFINES)) -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
 .DEFAULT_GOAL := all
 
 # Match the Linux SM86 IQ codebook and kernel profile. MTP_K is an
@@ -19,8 +19,8 @@ ifneq ($(filter -DGSQ_MMQ,$(SASS_DEFINES)),)
 ifeq ($(strip $(GGML_COMMON)),)
 $(error GSQ_MMQ requires GGML_COMMON)
 endif
-ifneq ($(TARGET_DEFINES),-DGPU_TARGET_GA10X)
-$(error GSQ_MMQ requires TARGET=nvidia-ga10x)
+ifeq ($(filter -DGPU_TARGET_GA10X -DGPU_TARGET_AD10X,$(TARGET_DEFINES)),)
+$(error GSQ_MMQ requires TARGET=nvidia-ga10x or TARGET=nvidia-ad10x)
 endif
 ASM += -DQWEN4_GSQ -DGSQ_MMQ $(filter -DMTP_K=%,$(SASS_DEFINES))
 $(BUILD)/bm_qwen35_main.o: $(BUILD)/iq.bin

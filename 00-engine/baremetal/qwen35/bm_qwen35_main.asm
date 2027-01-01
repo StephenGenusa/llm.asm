@@ -321,6 +321,10 @@ bm_qwen35_entry:
     mov ecx,2048
 .ctx_pick_q8:
     mov byte [kv_half],2
+%ifdef INDEXED_MTP
+    mov byte [mtp_ready],0
+    mov byte [mtp_requested],0
+%endif
     mov [max_seq],rcx
     mov rax,[kvwidth]
     imul rax,rcx
@@ -824,6 +828,7 @@ bm_hist_put:
 
 ; void bm_llm_set_temp(edi = temperature as f32 bits; <=0 or non-finite = greedy)
 bm_llm_set_temp:
+    mov byte [mtp_sampled_ready],0
     test edi,0x80000000                 ; negative or -0.0 -> greedy (+0.0)
     jnz .zero
     cmp edi,0x7f800000                  ; Inf/NaN -> greedy (+0.0)
@@ -838,6 +843,7 @@ bm_llm_set_temp:
 ; esi = top-p f32 bits (<=0 or non-finite = default), edx = top-k (0 = default),
 ; rcx = RNG seed (0 = leave the RNG alone))
 bm_llm_set_sampling:
+    mov byte [mtp_sampled_ready],0
     test edi,0x80000000
     jnz .t_zero
     cmp edi,0x7f800000
@@ -872,6 +878,7 @@ bm_llm_set_sampling:
 ; void bm_llm_set_json(edi = 1: JSON mode on, starting a new object; 0: off)
 ; In JSON mode the sampler only gets tokens that keep the reply one JSON object.
 bm_llm_set_json:
+    mov byte [mtp_sampled_ready],0
     xor eax,eax
     test edi,edi
     jz .set

@@ -13,6 +13,9 @@ exp_floor:      dq -708.0
 section .bss
 alignb 8
 rng_state:      resq 1
+mtp_sampled_id: resd 1
+mtp_sampled_ready: resb 1
+alignb 8
 sample_heap:    resq 262144
 sample_mass:    resq 262144
 sample_ids:     resd 262144
@@ -327,6 +330,12 @@ sample_tiles:
 %endif
 
 sample_logits:
+    cmp byte [mtp_sampled_ready],0
+    je .not_mtp_sampled
+    mov byte [mtp_sampled_ready],0
+    mov eax,[mtp_sampled_id]
+    ret
+.not_mtp_sampled:
 %ifdef RESIDENT_TOP2
     cmp qword [resident_pairs],0
     jne resident_result

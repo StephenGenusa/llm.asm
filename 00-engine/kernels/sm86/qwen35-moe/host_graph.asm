@@ -9533,8 +9533,12 @@ decode_step_and_head:
     jae bad_vocab
     cmp byte [mtp_ready],0
     je .single
-    cmp dword [temperature],0
+    cmp qword [sample_gate],0
     jne .single
+%ifdef RESIDENT_TOP2
+    cmp qword [resident_pairs],0
+    jne .single
+%endif
     jmp mtp_decode_step_and_head
 .single:
     mov eax,edi

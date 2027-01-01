@@ -483,20 +483,23 @@ qwen4_init_meta:
     jne bad_shape
     cmp byte [kv_half],1
     jne bad_shape
+%if MTP_K != 1
     cmp dword [temperature],0
     jne bad_shape
+%endif
     jmp .check_nextn
 .legacy_indexer:
 %ifndef GSQ_MMQ
+    ; Auto-enable indexed adaptive K=1 MTP by default (Linux CLI + bare-metal)
+    ; when FP16 KV + PLE + indexed Qwen4 prerequisites hold (greedy or sampled).
 %ifndef BAREMETAL_BRIDGE
-    ; Auto-enable indexed adaptive K=1 MTP by default on Linux CLI when all
-    ; prerequisites hold (greedy FP16 KV + PLE + indexed Qwen4, not serving/bench/dump).
     cmp byte [serve_abi_mode],0
     jne .no_auto_mtp
     cmp byte [bench_mode],0
     jne .no_auto_mtp
     cmp byte [dump_mode],0
     jne .no_auto_mtp
+%endif
     cmp qword [mtp_n_layers],1
     jne .no_auto_mtp
     cmp qword [q4_idx_topk],2048
@@ -513,12 +516,13 @@ qwen4_init_meta:
     jne .no_auto_mtp
     cmp byte [kv_half],1
     jne .no_auto_mtp
+%if MTP_K != 1
     cmp dword [temperature],0
     jne .no_auto_mtp
+%endif
     mov ebx,1
     jmp .check_nextn
 .no_auto_mtp:
-%endif
 %endif
 %endif
 %ifdef Q4_SLOT_MTP
@@ -567,11 +571,9 @@ qwen4_init_meta:
 %ifndef SASS_SM120
 %ifdef INDEXED_MTP
 %ifndef GSQ_MMQ
-%ifndef BAREMETAL_BRIDGE
     test ebx,ebx
     jz .no_mtp
     mov byte [mtp_requested],1
-%endif
 %endif
 %endif
 %endif
@@ -1304,6 +1306,7 @@ qwen4_emit_idx_sel:
 
 ; Reset PLE history, prev tokens & MTP state (called from clear_state when is_qwen4 == 1)
 qwen4_clear_state:
+    mov byte [mtp_sampled_ready],0
     mov dword [ple_prev],-1
     mov dword [ple_prev+4],-1
     mov qword [mtp_pos],0
@@ -2450,6 +2453,7 @@ mtp_policy_restart:
 ; Sync/rollback any unconsumed speculative queue before forward() or mismatched decode.
 ; ============================================================================
 mtp_sync_before_forward:
+    mov byte [mtp_sampled_ready],0
 %ifdef ADAPTIVE_MTP
     call mtp_policy_restart
 %endif
@@ -2947,6 +2951,10 @@ mtp_run_static_draft:
 ; MTP Speculative Decode: EDI = input token ID -> EAX = next greedy token ID.
 ; ============================================================================
 mtp_decode_step_and_head:
+%if MTP_K != 1
+    cmp dword [temperature],0
+    jne decode_step_and_head.single
+%endif
     ; 1. Fast queue check (zero GPU launches on accepted drafts!)
     mov eax,[mtp_q_head]
     cmp eax,[mtp_q_tail]
@@ -2958,6 +2966,13 @@ mtp_decode_step_and_head:
     mov [mtp_q_head],eax
     inc qword [position]
     mov eax,ecx
+%if MTP_K == 1
+    cmp dword [temperature],0
+    je .mtp_q_ret
+    mov [mtp_sampled_id],eax
+    mov byte [mtp_sampled_ready],1
+.mtp_q_ret:
+%endif
     ret
 .mtp_q_mismatch:
     push rdi
@@ -3176,6 +3191,40 @@ mtp_decode_step_and_head:
 %endif
 
     ; 5. Compare verified predictions p[0..K] against drafts d[1..K]
+%if MTP_K == 1
+    cmp dword [temperature],0
+    je .mtp_greedy_verify
+    ; Exact sampled K=1 verification: sample t0 ~ p(logits[0]); if t0 == d1,
+    ; accept d1 and sample t1 ~ p(logits[1]) with identical RNG & repeat history.
+    inc qword [position]
+    call sample_logits
+    mov r12d,eax
+    xor ebx,ebx
+    cmp r12d,[mtp_vtoks+4]
+    jne .mtp_sample_done
+    mov ebx,1
+    mov rcx,[position]
+    cmp rcx,65536
+    jae .mtp_sample_no_hist
+    mov [sample_history+rcx*4],r12d
+.mtp_sample_no_hist:
+    inc qword [position]
+    mov rax,[vocab]
+    shl rax,2
+    add [logits],rax
+    push rax
+    call sample_logits
+    pop rcx
+    sub [logits],rcx
+    mov r13d,eax
+    dec qword [position]
+.mtp_sample_done:
+    dec qword [position]
+    mov [mtp_sampled_id],r12d
+    mov byte [mtp_sampled_ready],1
+    jmp .mtp_acc_done
+.mtp_greedy_verify:
+%endif
     mov rdx,[state_va]
     mov r12d,[rdx+0x20]             ; p0
     mov r13d,[rdx+0x24]             ; p1

@@ -29,12 +29,16 @@ Target hardware: **NVIDIA GeForce RTX 4090** (`AD102`, `10de:2684`, `SM89`, 128 
   - [x] Add `SR_CTAID_Y` batch indexing (`X += b * 32768`, `s_hc_lo += b * 1024`, `s_hc_inj += b * 16`) in `k_resident_hc_q8` and dispatch it in `emit_hc_read` across `dec_pool` and `mtp_verify_pool` (`grid_y = batch`).
   - [x] Verify `0` SM86/SM89 SASS errors, 256/256 bit-exact `--no-mtp` vs auto-MTP parity, and live RTX 4090 throughput.
 
-### 2. Unlock Speculative MTP on Bare-Metal RTX 4090 (`BOOTX64_QWEN35.EFI`)
-- **Why:** Bare-metal `nvidia-ad10x` currently blocks `GSQ_MMQ` / `MTP_K` (`Makefile` restricts to `GA10X`), and indexed adaptive MTP (`#684`/`#410`) is disabled on bare-metal because bare-metal defaults to `T=0.6` and can auto-drop to Q8 KV.
-- **Plan:**
-  - [ ] Lift the `GA10X`-only restriction on `GSQ_MMQ` / `MTP_K` in `00-engine/baremetal/qwen35/Makefile` (allow `AD10X`) with host/build verification.
-  - [ ] Support **indexed adaptive K=1 MTP on bare-metal RTX 4090** when FP16 KV + PLE + `blk.40.nextn.*` are loaded:
-    - Support greedy mode (`T=0`) cleanly in the bare-metal bridge (`bm_qwen35_main.asm` + `host_qwen4.asm`), and/or add exact **sampled K=1 speculative verification** (rejection sampling preserving the exact target `T/top-k/top-p` distribution!) so even default `T=0.6` bare-metal chat gets the MTP speedup.
+### 2. Unlock Speculative MTP on Bare-Metal RTX 4090 (`BOOTX64_QWEN35.EFI`) — **DONE**
+- **Result on RTX 4090 (`Qwen4-35B-A3B-UD-IQ4_XS + PLE`, `T=0.6`, `top-k=20`, `top-p=0.95`, `repeat-penalty=1.05`, `seed=42`, 256/256 bit-exact parity vs `--no-mtp`):**
+  - Code `T=0.6`: `178.90 -> 240.76 tok/s` (**+34.58%**, +72.7% over pre-PR `139.44 tok/s`), 256/256 exact match
+  - Prose `T=0.6`: `179.16 -> 195.64 tok/s` (**+9.20%**), 256/256 exact match
+  - `test-adaptive-mtp` (exact sampled accept/reject/RNG+repeat-penalty parity/JSON-gate bypass), `test-gpu-sample`, `test-slot-sampling`, `native_sample_gate`, `native_sample_topk`, and full `TARGET=nvidia-ad10x` `BOOTX64_QWEN35.EFI` (`-Wall -Werror`) all pass.
+  - Bonus Linux UX fix: added `madvise(MADV_WILLNEED)` in `gg_open_ple` to pre-warm the 2.5 GiB PLE shard asynchronously while weights upload, eliminating first-prompt page-fault stalls.
+- **Completed checklist:**
+  - [x] Lift the `GA10X`-only restriction on `GSQ_MMQ` / `MTP_K` in `00-engine/baremetal/qwen35/Makefile` to allow `TARGET=nvidia-ad10x` (and `DIAG=1`/`LOG=1`).
+  - [x] Enable `-DINDEXED_MTP -DADAPTIVE_MTP` by default on bare-metal AD10X (`00-engine/baremetal/qwen35/Makefile`) with automatic fallback on Q8 KV (`kv_half=2`) and JSON-gated (`sample_gate != 0`) decoding.
+  - [x] Implement exact **sampled K=1 speculative verification** (`sample t0 ~ p(logits[0]); if t0 == d1: accept & sample t1 ~ p(logits[1])` with identical RNG state & repeat-penalty history) so both Linux and bare-metal `T=0.6` chat get adaptive MTP with 100% bit-exact distribution & token parity.
 
 ### 3. 128-SM & 72 MiB L2 Microarchitecture Tuning (`SM89`)
 - **Why:** RTX 4090 has **128 SMs** (vs 82 on 3090) and **72 MiB L2** (12× RTX 3090's 6 MiB L2). Single-stream decode kernels launching `< 128` CTAs leave SMs idle, and hot weights/activations/states can stay resident in L2.

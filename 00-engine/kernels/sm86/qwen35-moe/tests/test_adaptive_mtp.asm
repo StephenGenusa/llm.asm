@@ -34,6 +34,8 @@
     mov qword [pending],0
 %elifidni %1,compute_rope_angles
 %elifidni %1,flush_graph
+%elifidni %1,gpu_dma_copy
+    call fake_dma
 %else
     call %1
 %endif
@@ -56,8 +58,30 @@ restored: resd 1
 catchups: resd 1
 bridge_input: resq 1
 dummy_weight: resb tensor_size
+alignb 64
+fake_logits: resd 256
+alignb 64
+fake_stage: resd 128
+sampled_ref0: resd 1
+sampled_ref1: resd 1
+sampled_rng_ref: resq 1
 
 section .text
+fake_dma:
+    push rcx
+    push rsi
+    push rdi
+    mov rcx,rdx
+    cld
+    rep movsb
+    pop rdi
+    pop rsi
+    pop rcx
+    ret
+
+fake_gate_ok:
+    mov eax,1
+    ret
 %macro check 2
     mov edi,__LINE__
     cmp %1,%2
@@ -365,6 +389,123 @@ test_start:
     check eax,19
     check dword [drafts],0
     check dword [singles],1
+
+%ifdef INDEXED_MTP
+    ; Sampled K=1 MTP verification (T=0.6, top_k=20, top_p=0.95, repeat_penalty=1.05):
+    ; must match mtp_ready=0 token-for-token and rng_state-for-rng_state!
+    mov qword [logits],fake_logits
+    mov qword [stage],fake_stage
+    mov qword [sample_logit_sys],-1
+    mov dword [temperature],__?float32?__(0.6)
+    mov dword [sample_p],__?float32?__(0.95)
+    mov dword [sample_k],20
+    mov dword [repeat_penalty],__?float32?__(1.05)
+
+    ; Fill row 0 and row 1 with close logits so RNG + repeat_penalty both matter.
+    mov ecx,200
+    xor eax,eax
+.zlog:
+    mov dword [fake_logits+rax*4],__?float32?__(-20.0)
+    inc eax
+    dec ecx
+    jnz .zlog
+    ; Row 0 (pos N): tokens 10, 11, 12 competitive
+    mov dword [fake_logits+10*4],__?float32?__(4.0)
+    mov dword [fake_logits+11*4],__?float32?__(3.8)
+    mov dword [fake_logits+12*4],__?float32?__(3.6)
+    ; Row 1 (pos N+1): tokens 10, 25, 26 competitive (repeat penalty hits 10 if 10 won row 0!)
+    mov dword [fake_logits+(100+10)*4],__?float32?__(4.0)
+    mov dword [fake_logits+(100+25)*4],__?float32?__(3.9)
+    mov dword [fake_logits+(100+26)*4],__?float32?__(3.7)
+
+    ; Reference run with mtp_ready = 0 (2 single-token sampled steps)
+    mov byte [mtp_ready],0
+    mov qword [position],10
+    mov dword [sample_history+10*4],7
+    mov rax,0x123456789abcdef1
+    mov [rng_state],rax
+    mov edi,7
+    call decode_step_and_head
+    call sample_logits
+    mov [sampled_ref0],eax
+    mov [sample_history+11*4],eax
+    mov edi,eax
+    add qword [logits],100*4
+    call decode_step_and_head
+    call sample_logits
+    sub qword [logits],100*4
+    mov [sampled_ref1],eax
+    mov rax,[rng_state]
+    mov [sampled_rng_ref],rax
+
+    ; Sampled MTP ACCEPT: draft == sampled_ref0 -> 1 verify round, 0 GPU calls on step 2, exact RNG!
+    call mtp_policy_reset
+    mov byte [dec_long],0
+    mov byte [mtp_draft_long],0
+    mov byte [mtp_verify_long],0
+    mov byte [mtp_draft_sparse],0
+    mov byte [mtp_verify_sparse],0
+    mov byte [mtp_ready],1
+    mov byte [mtp_has_R],1
+    mov qword [position],10
+    mov qword [mtp_pos],9
+    mov dword [sample_history+10*4],7
+    mov dword [sample_history+11*4],0
+    mov rax,0x123456789abcdef1
+    mov [rng_state],rax
+    mov dword [verifies],0
+    mov dword [singles],0
+    mov qword [mtp_draft_acc],0
+    mov eax,[sampled_ref0]
+    mov [proposal],eax
+    mov edi,7
+    call decode_step_and_head
+    call sample_logits
+    check eax,[sampled_ref0]
+    check dword [verifies],1
+    check qword [mtp_draft_acc],1
+    check dword [mtp_q_tail],1
+    mov [sample_history+11*4],eax
+    mov edi,eax
+    call decode_step_and_head
+    call sample_logits
+    check eax,[sampled_ref1]
+    check dword [verifies],1
+    check dword [singles],0
+    mov rax,[rng_state]
+    check rax,[sampled_rng_ref]
+
+    ; Sampled MTP REJECT: draft != sampled_ref0 -> restores snap 0, returns sampled_ref0!
+    call mtp_sync_before_forward
+    mov qword [position],10
+    mov qword [mtp_pos],9
+    mov dword [sample_history+10*4],7
+    mov rax,0x123456789abcdef1
+    mov [rng_state],rax
+    mov dword [verifies],0
+    mov dword [restored],0
+    mov dword [proposal],50
+    mov edi,7
+    call decode_step_and_head
+    call sample_logits
+    check eax,[sampled_ref0]
+    check dword [verifies],1
+    check dword [restored],30
+    check dword [mtp_q_tail],0
+
+    ; JSON-gated sampling (sample_gate != 0) must bypass MTP and run .single safely.
+    call mtp_sync_before_forward
+    mov dword [verifies],0
+    mov dword [singles],0
+    lea rax,[fake_gate_ok]
+    mov [sample_gate],rax
+    mov edi,7
+    call decode_step_and_head
+    call sample_logits
+    check dword [verifies],0
+    check dword [singles],1
+    mov qword [sample_gate],0
+%endif
     xor edi,edi
     mov eax,60
     syscall
