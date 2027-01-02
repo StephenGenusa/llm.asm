@@ -419,7 +419,7 @@ resb 4
 %ifdef QWEN35_ENGINE
 ; --- Self-Evolving Bare-Metal OS V1 State (HAL + Theme + WM + AppFS + Agent + TinyC) ---
 reserve_align 64
-llm_ops_table:      resq 11               ; LLM_OPS_TABLE_SIZE / 8 (hal/llm_ops.inc)
+llm_ops_table:      resq 12               ; LLM_OPS_TABLE_SIZE / 8 (hal/llm_ops.inc)
 llm_info_cur:       resb 128
 os_theme:           resb 96
 wm_last_tick_ms:    resq 1
@@ -452,6 +452,9 @@ ag_arg_api_only:    resb 1                ; lib_read(name, api_only=true)
 wm_str_buf:         resb 128
 agent_fam_ptr:      resq 1
 agent_temp_milli:   resd 1                ; sampling temperature x1000 (/temp)
+agent_top_p_milli:  resd 1                ; nucleus top-p x1000 (/top-p, default 950)
+agent_top_k:        resd 1                ; top-k (/top-k, default 20)
+agent_rp_milli:     resd 1                ; repeat penalty x1000 (/repeat-penalty, default 1050)
 ag_out_cb:          resq 1
 ag_out_ctx:         resq 1
 ag_tc_open_ptr:     resq 1

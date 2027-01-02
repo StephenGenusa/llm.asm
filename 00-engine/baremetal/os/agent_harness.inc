@@ -3776,11 +3776,24 @@ ag_stream_feed:
 %else
 %define AGENT_DEFAULT_TEMP 600
 %endif
+%define AGENT_DEFAULT_TOP_P 950         ; 0.95
+%define AGENT_DEFAULT_TOP_K 20
+%define AGENT_DEFAULT_RP    1050        ; 1.05
 agent_apply_temp:
+agent_apply_sampling:
     cvtsi2ss xmm0,dword [agent_temp_milli]
     divss xmm0,[k_os_f1000]
     movd edi,xmm0
-    jmp llm_hal_set_temp
+    cvtsi2ss xmm1,dword [agent_top_p_milli]
+    divss xmm1,[k_os_f1000]
+    movd esi,xmm1
+    mov edx,[agent_top_k]
+    xor ecx,ecx
+    call llm_hal_set_sampling
+    cvtsi2ss xmm0,dword [agent_rp_milli]
+    divss xmm0,[k_os_f1000]
+    movd edi,xmm0
+    jmp llm_hal_set_repeat_penalty
 
 agent_tui_out_cb:
     ; rdi=bytes, esi=len, rdx=ctx -> eax=1
@@ -5011,6 +5024,9 @@ os_main_run:
     mov byte [agent_tools_on],1
     mov byte [agent_http_tools],0
     mov dword [agent_temp_milli],AGENT_DEFAULT_TEMP
+    mov dword [agent_top_p_milli],AGENT_DEFAULT_TOP_P
+    mov dword [agent_top_k],AGENT_DEFAULT_TOP_K
+    mov dword [agent_rp_milli],AGENT_DEFAULT_RP
     call agent_apply_temp
     call compact_init
 %ifdef USB_MSC
@@ -5117,6 +5133,9 @@ os_main_run:
     mov byte [agent_tools_on],1
     mov byte [agent_http_tools],0
     mov dword [agent_temp_milli],AGENT_DEFAULT_TEMP
+    mov dword [agent_top_p_milli],AGENT_DEFAULT_TOP_P
+    mov dword [agent_top_k],AGENT_DEFAULT_TOP_K
+    mov dword [agent_rp_milli],AGENT_DEFAULT_RP
     call agent_apply_temp
     call os_theme_init
     call app_fs_init
@@ -6233,6 +6252,11 @@ os_main_run:
 %endif
     lea rdi,[agent_input_buf]
     call agent_cmd_system
+    test eax,eax
+    jnz .os_lp
+
+    lea rdi,[agent_input_buf]
+    call agent_cmd_sampling
     test eax,eax
     jnz .os_lp
 
@@ -7489,3 +7513,304 @@ agent_cmd_export:
     pop rbx
     ret
 %endif
+
+; ----------------------------------------------------------------------------
+; In-Session Sampling Controls: /top-k, /top-p, /repeat-penalty
+; ----------------------------------------------------------------------------
+; agent_parse_milli(rdi=zstr) -> eax = value*1000 (0..999999), or -1 on invalid
+; Accepts non-negative decimals like "0", "1", "0.95", ".9", "1.05", "1.250".
+agent_parse_milli:
+    push rbx
+    xor eax,eax                         ; integer part
+    xor ecx,ecx                         ; total digits seen
+    mov rbx,rdi
+.int_lp:
+    movzx edx,byte [rbx]
+    sub edx,'0'
+    cmp edx,9
+    ja .chk_dot
+    imul eax,eax,10
+    add eax,edx
+    cmp eax,999
+    ja .bad
+    inc ecx
+    inc rbx
+    jmp .int_lp
+.chk_dot:
+    imul eax,eax,1000
+    cmp byte [rbx],'.'
+    jne .tail
+    inc rbx
+    mov r8d,100
+.frac_lp:
+    movzx edx,byte [rbx]
+    sub edx,'0'
+    cmp edx,9
+    ja .tail
+    inc ecx
+    test r8d,r8d
+    jz .frac_nxt
+    imul edx,r8d
+    add eax,edx
+    ; r8d = r8d / 10 (100 -> 10 -> 1 -> 0)
+    cmp r8d,100
+    jne .f10
+    mov r8d,10
+    jmp .frac_nxt
+.f10:
+    cmp r8d,10
+    jne .f0
+    mov r8d,1
+    jmp .frac_nxt
+.f0:
+    xor r8d,r8d
+.frac_nxt:
+    inc rbx
+    jmp .frac_lp
+.tail:
+    test ecx,ecx
+    jz .bad
+.sp_lp:
+    mov dl,[rbx]
+    test dl,dl
+    jz .ok
+    cmp dl,' '
+    je .sp_inc
+    cmp dl,9
+    jne .bad
+.sp_inc:
+    inc rbx
+    jmp .sp_lp
+.ok:
+    pop rbx
+    ret
+.bad:
+    mov eax,-1
+    pop rbx
+    ret
+
+; agent_print_milli(edi=milli): prints e.g. 950 -> "0.95", 1050 -> "1.05", 1000 -> "1.0"
+agent_print_milli:
+    push rbx
+    mov eax,edi
+    xor edx,edx
+    mov ecx,1000
+    div ecx
+    mov ebx,edx                         ; frac 0..999
+    mov edi,eax
+    call wm_chat_print_u64
+    mov al,'.'
+    call wm_chat_emit
+    mov eax,ebx
+    xor edx,edx
+    mov ecx,100
+    div ecx                             ; eax = tenths, edx = rem 0..99
+    mov ebx,edx
+    add al,'0'
+    call wm_chat_emit
+    mov eax,ebx
+    test eax,eax
+    jz .done
+    xor edx,edx
+    mov ecx,10
+    div ecx                             ; eax = hundredths, edx = thousandths
+    mov ebx,edx
+    add al,'0'
+    call wm_chat_emit
+    test ebx,ebx
+    jz .done
+    mov al,bl
+    add al,'0'
+    call wm_chat_emit
+.done:
+    pop rbx
+    ret
+
+; agent_cmd_sampling(rdi=cmd_zstr) -> eax = 1 if /top-k, /top-p, or /repeat-penalty handled
+agent_cmd_sampling:
+    push rbx
+    push r12
+    mov r12,rdi
+
+    ; --- /top-k [1..1000] ---
+    lea rsi,[k_os_c_topk]
+    mov ecx,6
+    call http_istarts
+    test eax,eax
+    jz .chk_topp
+    lea rbx,[r12+6]
+    mov al,[rbx]
+    test al,al
+    jz .topk_show
+    cmp al,' '
+    jne .chk_topp
+.tk_sp:
+    inc rbx
+    cmp byte [rbx],' '
+    je .tk_sp
+    cmp byte [rbx],0
+    je .topk_show
+    ; Parse positive integer 1..1000
+    xor eax,eax
+    xor ecx,ecx
+.tk_num:
+    movzx edx,byte [rbx]
+    sub edx,'0'
+    cmp edx,9
+    ja .tk_tail
+    imul eax,eax,10
+    add eax,edx
+    cmp eax,1000
+    ja .tk_use
+    inc ecx
+    inc rbx
+    jmp .tk_num
+.tk_tail:
+    test ecx,ecx
+    jz .tk_use
+.tk_tsp:
+    mov dl,[rbx]
+    test dl,dl
+    jz .tk_apply
+    cmp dl,' '
+    je .tk_tinc
+    cmp dl,9
+    jne .tk_use
+.tk_tinc:
+    inc rbx
+    jmp .tk_tsp
+.tk_apply:
+    cmp eax,1
+    jb .tk_use
+    mov [agent_top_k],eax
+    call agent_apply_sampling
+.topk_show:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_topk_pre]
+    call wm_chat_puts
+    mov edi,[agent_top_k]
+    call wm_chat_print_u64
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.tk_use:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_topk_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+
+    ; --- /top-p [0.01..1.0] ---
+.chk_topp:
+    mov rdi,r12
+    lea rsi,[k_os_c_topp]
+    mov ecx,6
+    call http_istarts
+    test eax,eax
+    jz .chk_rp
+    lea rbx,[r12+6]
+    mov al,[rbx]
+    test al,al
+    jz .topp_show
+    cmp al,' '
+    jne .chk_rp
+.tp_sp:
+    inc rbx
+    cmp byte [rbx],' '
+    je .tp_sp
+    cmp byte [rbx],0
+    je .topp_show
+    mov rdi,rbx
+    call agent_parse_milli
+    cmp eax,10
+    jl .tp_use
+    cmp eax,1000
+    jg .tp_use
+    mov [agent_top_p_milli],eax
+    call agent_apply_sampling
+.topp_show:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_topp_pre]
+    call wm_chat_puts
+    mov edi,[agent_top_p_milli]
+    call agent_print_milli
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.tp_use:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_topp_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+
+    ; --- /repeat-penalty [0.5..2.0] ---
+.chk_rp:
+    mov rdi,r12
+    lea rsi,[k_os_c_rp]
+    mov ecx,15
+    call http_istarts
+    test eax,eax
+    jz .no
+    lea rbx,[r12+15]
+    mov al,[rbx]
+    test al,al
+    jz .rp_show
+    cmp al,' '
+    jne .no
+.rp_sp:
+    inc rbx
+    cmp byte [rbx],' '
+    je .rp_sp
+    cmp byte [rbx],0
+    je .rp_show
+    mov rdi,rbx
+    call agent_parse_milli
+    cmp eax,500
+    jl .rp_use
+    cmp eax,2000
+    jg .rp_use
+    mov [agent_rp_milli],eax
+    call agent_apply_sampling
+.rp_show:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_rp_pre]
+    call wm_chat_puts
+    mov edi,[agent_rp_milli]
+    call agent_print_milli
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.rp_use:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_rp_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.no:
+    xor eax,eax
+.ret:
+    pop r12
+    pop rbx
+    ret

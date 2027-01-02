@@ -138,6 +138,7 @@ extern k_delta_gates_log_precompute,k_delta_chunk_prep,k_delta_chunk_state
 %define LLM_OPS_SET_TEMP        64
 %define LLM_OPS_SET_SAMPLING    72
 %define LLM_OPS_SET_JSON        80
+%define LLM_OPS_SET_REPEAT_PEN  88
 %define BM_DEF_TOP_P            __?float32?__(0.95)     ; Qwen's recommended thinking-mode settings
 %define BM_DEF_TOP_K            20
 %define BM_DEF_REPEAT_PEN       __?float32?__(1.05)     ; mild anti-loop penalty over last 64 tokens
@@ -490,6 +491,8 @@ bm_qwen35_entry:
     mov [rbx+LLM_OPS_SET_SAMPLING],rcx
     lea rcx,[bm_llm_set_json]
     mov [rbx+LLM_OPS_SET_JSON],rcx
+    lea rcx,[bm_llm_set_repeat_pen]
+    mov [rbx+LLM_OPS_SET_REPEAT_PEN],rcx
 .skip_ops:
 
     ; Bring up bare-metal NIC + DHCPv4 AFTER 20.5 GiB GPU weight upload so
@@ -924,6 +927,21 @@ bm_llm_set_sampling:
     jz .ret
     mov [rng_state],rcx
 .ret:
+    ret
+
+; void bm_llm_set_repeat_pen(edi = repeat_penalty as f32 bits; <=0 or non-finite = default)
+bm_llm_set_repeat_pen:
+    mov byte [mtp_sampled_ready],0
+    test edi,edi
+    jz .def
+    test edi,0x80000000
+    jnz .def
+    cmp edi,0x7f800000
+    jb .set
+.def:
+    mov edi,BM_DEF_REPEAT_PEN
+.set:
+    mov [repeat_penalty],edi
     ret
 
 %include "json_gate.inc"               ; jg_reset, jg_feed

@@ -31,7 +31,9 @@
 ; void(edi = 1: until switched off, the model can only write one JSON object and can only
 ;      end its turn once the object is closed; 0: off). Needs a nonzero temperature.
 %define LLM_OPS_SET_JSON        80
-%define LLM_OPS_TABLE_SIZE      88
+; void(edi = repeat_penalty f32 bits; <=0 or non-finite = engine default 1.05)
+%define LLM_OPS_SET_REPEAT_PEN  88
+%define LLM_OPS_TABLE_SIZE      96
 
 ; Model metadata struct filled by LLM_OPS_GET_INFO (128 bytes):
 %define LLM_INFO_NAME_PTR       0       ; u64 -> NUL-terminated dynamic GGUF name
@@ -116,6 +118,14 @@ llm_hal_set_sampling:
 
 llm_hal_set_json:
     mov rax,[llm_ops_table+LLM_OPS_SET_JSON]
+    test rax,rax
+    jz .none
+    jmp rax
+.none:
+    ret
+
+llm_hal_set_repeat_penalty:
+    mov rax,[llm_ops_table+LLM_OPS_SET_REPEAT_PEN]
     test rax,rax
     jz .none
     jmp rax

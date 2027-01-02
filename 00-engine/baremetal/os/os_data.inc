@@ -732,7 +732,7 @@ k_os_st_3:         db ' | layers=',0
 k_os_st_4:         db ' | experts=',0
 k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
                    db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs or the hints at the bottom to switch, an app in the launcher to run it; wheel scrolls the chat',10
-                   db 'Cmds: /reset /clear /compact [focus|auto on|off] /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
+                   db 'Cmds: /reset /clear /compact [focus|auto on|off] /effort off|low|high|xhigh /think /temp 0..2 /top-k /top-p /repeat-penalty /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
                    db '      /system [show|clear|<text>|load <file>]  /undo  /retry  /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
                    db '      /prompt <file>  /export [code] <file> (load prompt / save last reply or code block to USB FAT32)',10
@@ -817,6 +817,15 @@ k_os_undo_ok1:     db ' -> ',0
 k_os_undo_ok2:     db ' tok]',10,0
 k_os_retry_none:   db '[nothing to retry]',10,0
 k_os_retry_go:     db '[retrying last prompt...]',10,0
+k_os_c_topk:       db '/top-k',0
+k_os_c_topp:       db '/top-p',0
+k_os_c_rp:         db '/repeat-penalty',0
+k_os_topk_pre:     db '[top-k: ',0
+k_os_topp_pre:     db '[top-p: ',0
+k_os_rp_pre:       db '[repeat-penalty: ',0
+k_os_topk_use:     db 'Usage: /top-k [1..1000]',10,0
+k_os_topp_use:     db 'Usage: /top-p [0.01..1.0]',10,0
+k_os_rp_use:       db 'Usage: /repeat-penalty [0.5..2.0]',10,0
 k_os_shot_ok_pre:  db '[saved /SHOTS/',0
 k_os_shot_ok_suf:  db ']',10,0
 k_os_shot_err_pre: db '[screenshot: ',0

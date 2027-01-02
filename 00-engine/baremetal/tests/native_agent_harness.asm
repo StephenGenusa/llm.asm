@@ -1189,6 +1189,12 @@ _start:
     test eax,eax
     jnz run_export_edge_cases
 
+    mov rdi,r12
+    lea rsi,[k_cmd_sampling]
+    call cstr_eq
+    test eax,eax
+    jnz run_sampling_cmds
+
     jmp fail
 
 .run_inspect:
@@ -3348,6 +3354,132 @@ run_export_edge_cases:
     mov eax,60
     syscall
 
+mock_set_sampling:
+    mov [mock_samp_t],edi
+    mov [mock_samp_p],esi
+    mov [mock_samp_k],edx
+    ret
+
+mock_set_rp:
+    mov [mock_samp_rp],edi
+    ret
+
+run_sampling_cmds:
+    lea rax,[mock_set_sampling]
+    mov [llm_ops_table+LLM_OPS_SET_SAMPLING],rax
+    lea rax,[mock_set_rp]
+    mov [llm_ops_table+LLM_OPS_SET_REPEAT_PEN],rax
+    mov dword [agent_temp_milli],600
+    mov dword [agent_top_p_milli],950
+    mov dword [agent_top_k],20
+    mov dword [agent_rp_milli],1050
+
+    ; Valid updates
+    lea rdi,[k_t_samp_k]
+    call agent_cmd_sampling
+    mov r12d,eax                        ; rc_k
+    lea rdi,[k_t_samp_p]
+    call agent_cmd_sampling
+    mov r13d,eax                        ; rc_p
+    lea rdi,[k_t_samp_rp]
+    call agent_cmd_sampling
+    mov r15d,eax                        ; rc_rp
+
+    ; Snapshot values received by HAL
+    mov ebx,[mock_samp_k]
+    mov ebp,[mock_samp_p]
+
+    ; Invalid updates must NOT mutate settings
+    lea rdi,[k_t_samp_bad_k]
+    call agent_cmd_sampling
+    mov [mock_bad_k_rc],eax
+    lea rdi,[k_t_samp_bad_p]
+    call agent_cmd_sampling
+    mov [mock_bad_p_rc],eax
+    lea rdi,[k_t_samp_bad_rp]
+    call agent_cmd_sampling
+    mov [mock_bad_rp_rc],eax
+
+    ; Capture show outputs
+    mov dword [wm_cap_len],0
+    mov byte [wm_cap_buf],0
+    mov dword [wm_cap_on],1
+    lea rdi,[k_os_c_topk]
+    call agent_cmd_sampling
+    lea rdi,[k_os_c_topp]
+    call agent_cmd_sampling
+    lea rdi,[k_os_c_rp]
+    call agent_cmd_sampling
+    mov dword [wm_cap_on],0
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+16384]
+    lea rsi,[k_sm_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_sm_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_sm_j2]
+    call http_buf_puts
+    mov eax,r15d
+    call http_buf_u64
+    lea rsi,[k_sm_j3]
+    call http_buf_puts
+    mov eax,ebx
+    call http_buf_u64
+    lea rsi,[k_sm_j4]
+    call http_buf_puts
+    mov eax,ebp
+    call http_buf_u64
+    lea rsi,[k_sm_j5]
+    call http_buf_puts
+    mov eax,[mock_samp_rp]
+    call http_buf_u64
+    lea rsi,[k_sm_j6]
+    call http_buf_puts
+    mov eax,[mock_bad_k_rc]
+    call http_buf_u64
+    lea rsi,[k_sm_j7]
+    call http_buf_puts
+    mov eax,[mock_bad_p_rc]
+    call http_buf_u64
+    lea rsi,[k_sm_j8]
+    call http_buf_puts
+    mov eax,[mock_bad_rp_rc]
+    call http_buf_u64
+    lea rsi,[k_sm_j9]
+    call http_buf_puts
+    mov eax,[agent_top_k]
+    call http_buf_u64
+    lea rsi,[k_sm_j10]
+    call http_buf_puts
+    mov eax,[agent_top_p_milli]
+    call http_buf_u64
+    lea rsi,[k_sm_j11]
+    call http_buf_puts
+    mov eax,[agent_rp_milli]
+    call http_buf_u64
+    lea rsi,[k_sm_j12]
+    call http_buf_puts
+    lea rsi,[wm_cap_buf]
+    mov edx,[wm_cap_len]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
 fail:
     mov edi,1
     mov eax,60
@@ -3634,6 +3766,26 @@ k_ee_j0:            db '{"rc_nocode":',0
 k_ee_j1:            db ',"rc_usage1":',0
 k_ee_j2:            db ',"rc_usage2":',0
 k_ee_j3:            db ',"total_writes":',0
+k_cmd_sampling:     db 'sampling_cmds',0
+k_t_samp_k:         db '/top-k 40',0
+k_t_samp_p:         db '/top-p 0.9',0
+k_t_samp_rp:        db '/repeat-penalty 1.15',0
+k_t_samp_bad_k:     db '/top-k 0',0
+k_t_samp_bad_p:     db '/top-p 1.5',0
+k_t_samp_bad_rp:    db '/repeat-penalty 0.2',0
+k_sm_j0:            db '{"rc_k":',0
+k_sm_j1:            db ',"rc_p":',0
+k_sm_j2:            db ',"rc_rp":',0
+k_sm_j3:            db ',"got_k":',0
+k_sm_j4:            db ',"got_p_bits":',0
+k_sm_j5:            db ',"got_rp_bits":',0
+k_sm_j6:            db ',"bad_k_rc":',0
+k_sm_j7:            db ',"bad_p_rc":',0
+k_sm_j8:            db ',"bad_rp_rc":',0
+k_sm_j9:            db ',"after_bad_k":',0
+k_sm_j10:           db ',"after_bad_p_milli":',0
+k_sm_j11:           db ',"after_bad_rp_milli":',0
+k_sm_j12:           db ',"show_out":"',0
 
 section .bss
 alignb 8
@@ -3674,3 +3826,10 @@ mock_fat_cwd:       resb 64
 mock_fat_w_dir:     resb 64
 mock_fat_w_name:    resb 64
 mock_fat_w_body:    resb 4096
+mock_samp_t:        resd 1
+mock_samp_p:        resd 1
+mock_samp_k:        resd 1
+mock_samp_rp:       resd 1
+mock_bad_k_rc:      resd 1
+mock_bad_p_rc:      resd 1
+mock_bad_rp_rc:     resd 1

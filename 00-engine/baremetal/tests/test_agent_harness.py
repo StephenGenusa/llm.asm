@@ -444,6 +444,27 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertEqual(data["rc_usage2"], 1)
         self.assertEqual(data["total_writes"], 0)
 
+    def test_slash_sampling_top_k_top_p_and_repeat_penalty(self):
+        import struct
+        data = self.run_tool("sampling_cmds")
+        self.assertEqual(data["rc_k"], 1)
+        self.assertEqual(data["rc_p"], 1)
+        self.assertEqual(data["rc_rp"], 1)
+        self.assertEqual(data["got_k"], 40)
+        self.assertAlmostEqual(struct.unpack("<f", struct.pack("<I", data["got_p_bits"]))[0], 0.9, places=5)
+        self.assertAlmostEqual(struct.unpack("<f", struct.pack("<I", data["got_rp_bits"]))[0], 1.15, places=5)
+        # Invalid values must be rejected without mutating settings
+        self.assertEqual(data["bad_k_rc"], 1)
+        self.assertEqual(data["bad_p_rc"], 1)
+        self.assertEqual(data["bad_rp_rc"], 1)
+        self.assertEqual(data["after_bad_k"], 40)
+        self.assertEqual(data["after_bad_p_milli"], 900)
+        self.assertEqual(data["after_bad_rp_milli"], 1150)
+        # Show commands print current values
+        self.assertIn("40", data["show_out"])
+        self.assertIn("0.9", data["show_out"])
+        self.assertIn("1.15", data["show_out"])
+
 
 if __name__ == "__main__":
     unittest.main()

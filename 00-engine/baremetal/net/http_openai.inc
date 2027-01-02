@@ -3100,7 +3100,14 @@ http_restore_sampling:
     divss xmm0,[k_net_f1000]
     movd edi,xmm0
     xor esi,esi
-    xor edx,edx
+    mov eax,[agent_top_p_milli]
+    test eax,eax
+    jz .no_p
+    cvtsi2ss xmm1,eax
+    divss xmm1,[k_net_f1000]
+    movd esi,xmm1
+.no_p:
+    mov edx,[agent_top_k]
     xor ecx,ecx
     jmp llm_hal_set_sampling
 .ret:
