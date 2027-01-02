@@ -1,6 +1,6 @@
 # Bare-metal GPU OS and R610 firmware builders
 
-The RTX 3090 path boots from UEFI, starts the signed GA10x GSP-RM firmware, creates Ampere compute and DMA channels, and submits SM86 kernels for Qwen3.5 and Qwen4 inference. `make qwen35-efi` builds `build/BOOTX64_QWEN35.EFI`. The root README records the hardware configurations, GGUF media commands and measured decode rates. [Hardware results and media instructions](../../README.md)
+The RTX 4090 (`AD102`, `TARGET=nvidia-ad10x`) and RTX 3090 (`GA102`, `TARGET=nvidia-ga10x`) paths boot from UEFI, start the signed GSP-RM firmware, create Ada/Ampere compute and DMA channels, and submit SM89/SM86 kernels for **Qwen3.5, Qwen3.8, Qwen4, and Muse-Glimmer 1.5** inference (including multi-model USB images via `pack_usb.sh --add` with a boot-time picker and automatic `FAM_QWEN_CHATML` / `FAM_QWEN4` / `FAM_MUSE` chat framing). `make qwen35-efi` builds `build/BOOTX64_QWEN35.EFI`. The root README records the hardware configurations, GGUF media commands and measured decode rates. [Hardware results and media instructions](../../README.md)
 
 ## LAN console and API
 

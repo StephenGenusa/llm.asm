@@ -20,7 +20,7 @@ Built strictly with `nasm` + `ld -static -nostdlib` — no C/C++, no `libc`, no 
 Modern LLM inference stacks pull in gigabytes of Python, PyTorch, CUDA runtime, `libc`, and an entire Linux kernel just to stream tokens off a GPU. `llm.asm` strips the stack down to the bare silicon:
 
 - **Zero-Linux Bootable UEFI OS (`BOOTX64_QWEN35.EFI` / `BOOTX64.EFI`):** Cold-boots an NVIDIA **RTX 4090 (`AD102`)** or Ampere GPU straight from UEFI (`ExitBootServices` → private GDT/IDT/CR3 → VBIOS `FWSEC-FRTS` → SEC2 `BooterLoad` → R610 GSP-RM → GMMU v2 → Ada `0xC9C0` / Ampere `0xC7C0` Compute + `0xC7B5` DMA channels), streams `>4 GiB` GGUF + PLE weights via `EFI_BLOCK_IO_PROTOCOL`, launches a split-pane `1280x800` TUI + live `nvtop`-style GPU HUD + Tier 1–3 Tiny-C LLM-programmable sandbox (`struct`, `#include "name.h"` libraries, `on_tool`/`tool_run`), and serves a **pure-NASM bare-metal LAN OpenAI HTTP/1.1 SSE API + embedded dark-mode Web Chat UI** over Intel `e1000` / Realtek `RTL8168H` (ARP, IPv4, ICMP, UDP/DHCPv4, TCPv4, HTTP/SSE on port `8080`).
-- **Tuned for RTX 4090 (`SM89`, 128 SMs, 72 MiB L2):** Every GEMM, GEMV, IMMA/HMMA Tensor Core tile, DP4A quantized dot-product, prefill-scoped 72 MiB L2 cache policy (`-DSASS_SM89_L2POL`), native SM89 FP8 (`E4M3`) KV cache (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, greedy + sampled adaptive K=1 MTP, Gated DeltaNet recurrence, and MoE router kernel is hand-assembled directly to 128-bit SASS machine code (`254` kernels / `77,185` instruction slots, **`0` errors** in `sass.py verify --arch SM89`).
+- **Tuned for RTX 4090 (`SM89`, 128 SMs, 72 MiB L2):** Every GEMM, GEMV, IMMA/HMMA Tensor Core tile, DP4A quantized dot-product (incl. `Q4_K`/`Q5_K`/`Q6_K`/`IQ4_XS` and dense `IQ3_S`), prefill-scoped 72 MiB L2 cache policy (`-DSASS_SM89_L2POL`), native SM89 FP8 (`E4M3`) KV cache (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, greedy + sampled adaptive K=1 MTP, Gated DeltaNet recurrence (including `Hv=48` 2D-grid WY prefill and `dim <= 8192` for Qwen3.8), SWA ring-buffered attention + logit softcap (`Muse-Glimmer`), and MoE router kernel is hand-assembled directly to 128-bit SASS machine code (`268` kernels / `79,239` instruction slots, **`0` errors** in `sass.py verify --arch SM89`).
 - **Also Runs Directly on Linux (Zero `libcuda.so`, Zero `libc`):** Single static binaries talking straight to `/dev/nvidia*` NVRM ioctls with an OpenAI-compatible `epoll` HTTP/1.1 + SSE server and unified `llm-asm` CLI.
 - **Modular Hardware Target Architecture:** Clean separation between `baremetal/hal/gpu_ops.inc`, `baremetal/drivers/<vendor_arch>/`, `kernels/<isa>/`, and `targets/<target>.mk` so new GPUs (RTX 4090 SM89, RTX 5090 SM120, AMD RDNA3, Intel Arc) plug in without touching the boot loader, GGUF engine, or TUI/HUD.
 
@@ -32,6 +32,7 @@ Modern LLM inference stacks pull in gigabytes of Python, PyTorch, CUDA runtime, 
 |---|---|---|---:|---:|---:|---|
 | **RTX 4090 Linux Static (`SM89`)** | `Qwen4-35B-A3B` (`UD-IQ4_XS` + PLE) | Adaptive K=1 MTP | **65,536** (FP16 KV) | **2,456 tok/s** (`pp128`) | **252–258 tok/s** (`T=0`) · **241 tok/s** (`T=0.6`) | Pure NASM + SM89 SASS (`256/256` exact parity) |
 | **RTX 4090 Linux Static (`SM89`)** | `Qwen3.5-9B` | `Q4_K_M` (`--kv-fp8`) | **65,536** (FP8 `E4M3` KV) | **12,471 tok/s** (`pp512`) | **153.15 tok/s** (`tg64`) | Native SM89 `F2FP.E4M3` (`50%` less KV VRAM, `-10.1%` 4K wall time) |
+| **RTX 4090 Linux Static (`SM89`)** | `Muse-Glimmer-1.5-30B` (30B Dense, 39 SWA + 13 Global) | `UD-Q4_K_XL` / `UD-IQ4_XS` (`15.7 GB`) | **65,536** (FP16) · **131,072** (FP8) | — | **55.1 tok/s** (`Q4_K_XL`) · **52.2 tok/s** (`UD-IQ4_XS`) | `k_gemv_iq3s` + DP4A `IQ4_XS` + SWA ring buffer + `inkling2` (`51.9–85.0 ms` TTFT) |
 | **RTX 3090 Bare-Metal UEFI** | `Qwen3.5-35B-A3B` (256-MoE + DeltaNet) | `Q4_K_M` (20.5 GiB) | **65,536** (FP16 KV) | — | **194–226 tok/s** | **0% Linux, 0% `nvidia.ko`, 0% CUDA, 0% C** |
 | **RTX 3090 Bare-Metal UEFI** | `Qwen3-0.6B` (Dense) | `Q8_0` | 4,096 | — | **711.3 tok/s** | **0% Linux, 0% `nvidia.ko`, 0% CUDA, 0% C** |
 | **RTX 3090 Linux Static** | `Qwen3.5-35B-A3B` (256-MoE + DeltaNet) | `Q4_K_M` | **65,536** (FP16 KV) | **5,610 tok/s** (`pp512`) | **224.55 tok/s** (`tg64`) | Pure NASM + `/dev/nvidia*` (8/8 wins vs `llama.cpp` CUDA) |
@@ -85,7 +86,7 @@ The Realtek driver reuses platform PHY tuning; it does not load `rtl8168h-2.fw`.
 ```sh
 cd 00-engine
 make TARGET=nvidia-ad10x linux         # Builds RTX 4090 SM89 static binaries (incl. --kv-fp8, adaptive MTP, L2 policies)
-make TARGET=nvidia-ad10x verify-sass   # Audits all 254 SM89 kernels (77,185 slots, 0 errors)
+make TARGET=nvidia-ad10x verify-sass   # Audits all 268 SM89 kernels (79,239 slots, 0 errors)
 make verify-static                     # Proves 0 dynamic libraries / 0 libc / non-executable RW stack
 make test-cpu                          # Runs HTTP server, CLI, and scheduler CPU test suites
 
@@ -140,7 +141,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 ├── kernels/                    # GPU ISA Kernel Packs (organized by target ISA)
 │   └── sm86/                   # NVIDIA Ampere SM86 hand-assembled SASS backends
 │       ├── dense/              # Dense Qwen3 (0.6B–32B) engine (`bin/asm-llm-gpu`, ~313 KB)
-│       ├── qwen35-moe/         # Qwen3.5 MoE + Gated DeltaNet engine (`bin/qwen35`, ~411 KB)
+│       ├── qwen35-moe/         # Qwen3.5/3.8/Qwen4 & Muse-Glimmer engine (`bin/qwen35`)
 │       ├── multi-arch/         # Llama 3 / Qwen2.5 / Qwen3 / Qwen3-30B-A3B (`bin/multi-arch`, ~309 KB)
 │       ├── ops_pack.asm        # The op runtime's sm86 kernel pack (op x weight type -> kernel + arguments; ops_qwen35*.inc: Qwen3.5)
 │       └── quant-lab/          # Q2_K/Q3_K/Q5_K/IQ4_NL/IQ4_XS microkernels & roofline lab

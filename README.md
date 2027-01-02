@@ -33,8 +33,8 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 
 ### Zero Stack, Cold Silicon to Tokens
 - **No Linux, No CUDA, No `nvidia.ko`, No `libc`:** Pure UEFI x86-64 Ring-0 bootloader ([`loader.asm`](00-engine/baremetal/loader.asm)) initializes private page tables, PCIe BAR0, AD102 VBIOS `FWSEC-FRTS`, SEC2, R610 GSP-RM firmware, `GMMU v2`, and Ada `0xC9C0` Compute / `0xC7B5` DMA channels (with full Ampere `0xC7C0` support preserved).
-- **Hand-Assembled `SM89`/`SM86` SASS:** **`77,185`** custom 128-bit instruction slots across **`254` kernels** with **`0` errors** across DP4A quantized GEMV, HMMA/IMMA Tensor Core prefill, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, Gated DeltaNet recurrence, split-K attention, and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
-- **`64K`–`128K` Context in `24 GB` VRAM + Adaptive K=1 MTP:** Runs **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + PLE N-gram table, MTP `blk.40`, 4-stream Hyper-Connections, `64K` FP16 KV) with exact greedy **and sampled** K=1 speculative verification on both Linux and bare-metal RTX 4090, and scales non-indexed models (such as `Qwen3.5-9B/27B/35B-A3B`) up to **`128K` (`131,072`) context** with automatic SM89 FP8 (`E4M3`) KV (`1.00 B/elem` — 50% smaller than FP16), fully compatible with the multi-model USB boot picker.
+- **Hand-Assembled `SM89`/`SM86` SASS:** **`79,239`** custom 128-bit instruction slots across **`268` kernels** with **`0` errors** across DP4A quantized GEMV (incl. `Q4_K`/`Q5_K`/`Q6_K`/`IQ4_XS` + dense `IQ3_S`), HMMA/IMMA Tensor Core prefill, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, Gated DeltaNet recurrence (including 2D-grid WY chunked prefill for non-power-of-2 `Hv` such as `Hv=48`), sliding-window attention (SWA) ring buffers with interleaved NORM RoPE/NoPE + logit softcapping, split-K attention, and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
+- **`64K`–`128K` Context in `24 GB` VRAM + Multi-Architecture Models:** Runs **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + PLE N-gram table, MTP `blk.40`, 4-stream Hyper-Connections, `64K` FP16 KV) with exact greedy **and sampled** K=1 speculative verification; **`Qwen3.5` / `Qwen3.8`** dense & MoE models (up to `dim=8192`, `64` trunk layers + `blk.64` 1-stream NextN `--mtp`, non-power-of-2 `Hv=48` WY DeltaNet, up to `128K` context); and **`Muse-Glimmer-1.5-30B`** (`muse-glimmer`, `UD-Q4_K_XL` / `UD-IQ4_XS` with `IQ3_S` / `IQ4_XS`, 39 SWA + 13 global NoPE layers, `inkling2` tokenizer, `FAM_MUSE` chat framing, up to `128K` context in 24 GB VRAM) — all compatible with the bare-metal multi-model USB boot menu (`pack_usb.sh --add`).
 
 </td>
 <td width="50%" valign="top">
@@ -80,7 +80,15 @@ All primary benchmarks below were measured on a single **NVIDIA GeForce RTX 4090
 | **Sampled Decode (`T=0.6`, Prose)** | **`195.64 tok/s`** | Exact sampled K=1 verification (**+9.2%** vs `--no-mtp`, `256/256` exact parity) |
 | **Raw Decode (`tg64`, `--no-mtp`)** | **`186.60 tok/s`** | Batched `k_resident_hc_q8` + single-pass top-k + SM89 prefill L2 policies |
 | **Prompt Prefill (`pp128`)** | **`2,456.33 tok/s`** | **+4.57%** from prefill-scoped SM89 `L2::evict_first` + `LTC256B` (`BM_PREFILL_STEP=128`) |
-| **Custom SM89 SASS Audit** | **`254` kernels · `77,185` slots · `0` errors** | Verified by [`sass.py verify --arch SM89`](00-engine/tools/sass-toolchain/sass.py) (`--strict` 0 warnings on FP8 attention) |
+| **Custom SM89 SASS Audit** | **`268` kernels · `79,239` slots · `0` errors** | Verified by [`sass.py verify --arch SM89`](00-engine/tools/sass-toolchain/sass.py) (`--strict` 0 warnings on FP8 & Muse kernels) |
+
+### Additional Models Verified on RTX 4090 (`SM89`, 24 GB VRAM)
+
+| Model | Quant | KV / Context | Decode | TTFT | Notes |
+|---|---|---|---:|---:|---|
+| **`Muse-Glimmer-1.5-30B`** (30B Dense, 52L: 39 SWA + 13 Global) | `UD-Q4_K_XL` (`15.7 GB`) | `FP16` / **`64K`** | **`55.1 tok/s`** | **`51.9 ms`** | `156 MiB` fixed SWA ring buffer; `53.9 tok/s` thinking / `53.5 tok/s` `--no-think` via `llm-asm run` |
+| **`Muse-Glimmer-1.5-30B`** (30B Dense, mixed `IQ3_S` + `IQ4_XS` + `Q4_K`/`Q5_K`/`Q6_K`) | `UD-IQ4_XS` (`15.7 GB`) | `FP8` / **`128K`** | **`52.2 tok/s`** | **`85.0 ms`** | Native `k_gemv_iq3s` + DP4A `k_gemv_iq4xs_mmvq` + SM89 FP8 KV (`52.1 tok/s` at `64K` FP16) |
+| **`Qwen3.8`** (`dim <= 8192`, `Hv=48` WY DeltaNet, `64+1` NextN `--mtp`) | Dense & MoE (`Q4_K`/`Q8_0`) | `FP16`/`FP8` / **`128K`** | Verified | — | 8/8 GPU & SASS parity ([`test_qwen38.py`](00-engine/kernels/sm86/qwen35-moe/tests/test_qwen38.py)); bare-metal VRAM/KV wired |
 
 ### Native SM89 FP8 (`E4M3`) KV Cache on RTX 4090 (`Qwen3.5-9B-Q4_K_M`, `64K` Context)
 
@@ -128,6 +136,7 @@ flowchart LR
 | `F1` | Switch Right Pane to live `nvtop` GPU HUD (temp, P-state, PCIe link, VRAM, tok/s sparkline) |
 | `F2` | Switch Right Pane to RAM-FS App Launcher (`Up`/`Down` or `j`/`k` + `Enter`, or `1`–`9` to run) |
 | `F3` | Switch Right Pane to active C / Web app (preloaded with built-in `sysmon` on boot) |
+| `F12` | Save incremental `1280x800` framebuffer BMP screenshot to USB FAT32 (`/SHOTS/`) |
 | `Up` / `Down` | Cycle 32-entry prompt history in the Chat input (preserves unsent draft) |
 | `Left`/`Right`/`Home`/`End`/`Del`/`Ctrl+A`/`E`/`U`/`K` | Mid-line cursor editing in the Chat input (`PgUp`/`PgDn`/`Home`/`End` scroll chat history when scrolled or idle) |
 | `ESC` | Stop active generation or return focus to Left Chat pane |
@@ -141,7 +150,7 @@ flowchart LR
 - `/reset` — Factory reset: clears KV cache, chat log, custom system prompt, theme, RAM-FS apps, and Web UI; restores HUD, chat focus, default sampling, `effort=low`, and `tools=on`
 - `/clear` — Reset KV cache and clear chat log (keeps custom `/system` prompt)
 - `/checkpoint [list|save on|off|save <name>|load <name>|delete <name>]` · `/transcript save <name>` — Save, list, restore, or export compaction checkpoints (`.CHK`) and plain-text transcripts (`.TXT`) on the USB data partition (`/checkpoint save` defaults to `off`)
-- `/tools` · `/apps` · `/hud` · `/focus` · `/stats` · `/net` · `/help` · `/shell` · `/reboot` · `/shutdown` (every TUI turn also prints `[tok | tok/s | ttft ms | ctx]`)
+- `/tools` · `/apps` · `/hud` · `/focus` · `/stats` · `/net` · `/screenshot` · `/help` · `/shell` · `/reboot` · `/shutdown` (every TUI turn also prints `[tok | tok/s | ttft ms | ctx]`)
 
 #### Built-In Agent Tools (`agent_harness.inc`)
 - `inspect_os()` — Live theme, GPU telemetry, IP address, active pane/app, and installed apps
@@ -186,8 +195,15 @@ make -C 00-engine/baremetal iso \
   TARGET=nvidia-ad10x \
   ISO_OUT=llm-asm-4090-qwen4.iso
 
-# Single-GGUF models (e.g. Qwen3.5-35B-A3B):
+# Single-GGUF models (e.g. Qwen3.5-35B-A3B, Qwen3.8, or Muse-Glimmer-1.5-30B):
 make -C 00-engine iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ad10x OUT=llm-asm-4090-35b.iso
+
+# Multi-model bootable USB (boot-time picker with both Qwen4 and Muse-Glimmer-1.5-30B on one drive):
+bash 00-engine/baremetal/qwen35/pack_usb.sh \
+  /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf llm-asm-4090-multi.img \
+  00-engine/baremetal/build/BOOTX64_QWEN35.EFI 00-engine/baremetal/build/GSP.DAT \
+  /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
+  --add /path/to/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
 ```
 
 Write the resulting ISO to a USB drive or attach it as a UEFI CD-ROM (`q35`, `OVMF`, VFIO GPU passthrough, system RAM as in the table below, standard VGA/GOP `1280x800` + optional COM1 serial). Supported Intel `e1000`/`e1000e` NICs (`8086:100E`, `10D3`, `100F`, `1004`) and Realtek RTL8168H/RTL8111H (`10EC:8168`, MAC XID `0x541`, [PHY caveat](00-engine/README.md#option-1-build--boot-the-zero-linux-uefi-iso-any-ampere-rtx-30xx--a-series)) expose `:8080` via DHCPv4 with a `192.168.1.250/24` fallback. Protected routes require the boot bearer token; see the [LAN console and API](00-engine/baremetal/README.md#lan-console-and-api).
@@ -196,7 +212,8 @@ Write the resulting ISO to a USB drive or attach it as a UEFI CD-ROM (`q35`, `OV
 
 | Model | Files held in RAM | Usable system RAM needed |
 |---|---|---|
-| `Qwen3.5` single GGUF (e.g. `35B-A3B` `Q4_K_M`, 20.5 GiB) | the GGUF, in one contiguous block | GGUF size + about 0.5 GiB (a 32 GB machine is fine for `35B-A3B`) |
+| `Qwen3.5` / `Qwen3.8` single GGUF (e.g. `35B-A3B` `Q4_K_M`, 20.5 GiB) | the GGUF, in one contiguous block | GGUF size + about 0.5 GiB (a 32 GB machine is fine for `35B-A3B`) |
+| `Muse-Glimmer-1.5-30B` (`UD-Q4_K_XL` / `UD-IQ4_XS`, 15.7 GiB) | the GGUF, in one contiguous block | about 16.5 GiB (fits comfortably on a 24–32 GB machine; up to `128K` context in 24 GB VRAM) |
 | `Qwen4-35B-A3B` `UD-IQ4_XS` + PLE | 19.1 GiB GGUF (one contiguous block) + 10.7 GiB PLE shard | about 30.4 GiB (31,100 MiB): a 32 GB machine fits if its firmware leaves that much free; 48 GB is the safe choice |
 
 The PLE shard does not need one free block: when none is big enough, the loader takes it in pieces and maps them as one range. If the RAM is not there, the loader stops within seconds, before the long model read, and prints how much it needs and how much it found. (Checked in QEMU/OVMF: Qwen4 boots with 31,100 MiB of guest RAM, with the PLE shard in 9 pieces, and stops with the message at 31,000 MiB.)
@@ -206,7 +223,7 @@ The PLE shard does not need one free block: when none is big enough, the loader 
 ```bash
 cd 00-engine
 make TARGET=nvidia-ad10x linux         # Builds RTX 4090 SM89 binaries (incl. --kv-fp8, adaptive MTP, L2 policies)
-make TARGET=nvidia-ad10x verify-sass   # Audits all 254 SM89 kernels (77,185 slots, 0 errors)
+make TARGET=nvidia-ad10x verify-sass   # Audits all 268 SM89 kernels (79,239 slots, 0 errors)
 make verify-static                     # Verifies 0 dynamic libs, 0 libc, non-executable RW stack
 make test-cpu                          # Runs HTTP server, CLI, and scheduler CPU test suites
 
@@ -218,6 +235,9 @@ make test-cpu                          # Runs HTTP server, CLI, and scheduler CP
 # Run single-shot from files (-f / --prompt-file, --system-file) up to 128K context with SM89 FP8 KV:
 ./bin/qwen35 -m /path/to/Qwen3.5-9B-Q4_K_M.gguf --gpu 0 --kv-fp8 --max-seq 131072 \
   --system-file system.txt -f prompt.txt --stats
+
+# Run Muse-Glimmer-1.5-30B (UD-Q4_K_XL or UD-IQ4_XS with IQ3_S) via unified llm-asm CLI up to 128K context:
+./bin/llm-asm chat /path/to/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf -- --kv-fp16 --max-seq 65536 --no-think --stats
 
 # Or serve via OpenAI-compatible HTTP/1.1 + SSE API (with tools/tool_calls & response_format json_object):
 ./bin/llm-asm serve /path/to/model.gguf -- --port 8080
