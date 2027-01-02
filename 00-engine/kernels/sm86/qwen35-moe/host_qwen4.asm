@@ -51,6 +51,11 @@ q4_mtp_eh:      db 'blk.40.nextn.eh_proj.weight',0
 q4_mtp_hcn:     db 'blk.40.nextn.hc_head_norm.weight',0
 q4_mtp_hcd:     db 'blk.40.nextn.hc_head_down.weight',0
 q4_mtp_hcu:     db 'blk.40.nextn.hc_head_up.weight',0
+q35_suf_enorm:  db 'nextn.enorm.weight',0
+q35_suf_hnorm:  db 'nextn.hnorm.weight',0
+q35_suf_eh:     db 'nextn.eh_proj.weight',0
+q35_suf_shnorm: db 'nextn.shared_head_norm.weight',0
+q35_suf_an:     db 'attn_norm.weight',0
 
 %ifdef PAGED_MTP
 %ifndef PAGED_KV
@@ -126,6 +131,9 @@ mtp_eh_t:       resq 1
 mtp_hcn_t:      resq 1
 mtp_hcd_t:      resq 1
 mtp_hcu_t:      resq 1
+mtp_shnorm_t:   resq 1
+mtp_is_dense:   resb 1
+alignb 8
 mtp_pos:        resq 1
 mtp_fwd_ids:    resq 1
 mtp_fwd_n:      resd 1
@@ -211,8 +219,8 @@ alignb 8
 q4_idx_topk:    resq 1
 q4_idx_max_pools: resq 1
 q4_idx_state_bytes: resq 1
-idx_raw_va:     resq 64             ; per-layer [max_seq, 128] f16
-idx_pool_va:    resq 64             ; per-layer [idx_max_pools, 128] f16
+idx_raw_va:     resq 65             ; per-layer [max_seq, 128] f16
+idx_pool_va:    resq 65             ; per-layer [idx_max_pools, 128] f16
 s_idx_k:        resq 1              ; [CHUNK, 128] f32
 s_idx_q:        resq 1              ; [CHUNK, 512] f32
 s_idx_scores:   resq 1              ; [CHUNK, idx_max_pools] f32
@@ -578,7 +586,122 @@ qwen4_init_meta:
 %endif
 %endif
 .no_mtp:
+    mov byte [mtp_is_dense],0
     pop rbx
+    ret
+
+; Look up "blk.<edi>.<rsi>" in the GGUF tensor index -> RAX = tensor* (or 0).
+mtp_find_blk_tensor:
+    push rsi
+    mov ecx,edi                     ; blk index
+    lea rdi,[keybuf]
+    mov dword [rdi],'blk.'
+    add rdi,4
+    mov eax,ecx
+    cmp eax,10
+    jb .dig
+    xor edx,edx
+    mov ecx,10
+    div ecx
+    add al,'0'
+    stosb
+    mov eax,edx
+.dig:
+    add al,'0'
+    stosb
+    mov al,'.'
+    stosb
+    pop rsi
+    call append_str
+    lea rdi,[keybuf]
+    jmp gg_tensor
+
+; Called from graph_init when is_qwen4 == 0 right after reading block_count.
+; Supports both GGUF conventions for nextn_predict_layers:
+;   A) block_count includes MTP blocks (e.g. 65 = 64 trunk + 1 MTP): blk.64.nextn.eh_proj.weight exists -> nlayer -= nextn
+;   B) block_count is trunk-only (e.g. 64 trunk, blk.64.nextn.* appended) or MTP tensors stripped -> keep nlayer as-is
+qwen35_adjust_nlayer:
+    mov qword [mtp_n_layers],0
+    lea rdi,[q4_k_nextn]
+    call parameter
+    mov [mtp_n_layers],rax
+    cmp rax,1
+    jb .done
+    cmp rax,[nlayer]
+    jae .done
+    mov rdi,[nlayer]
+    sub rdi,rax                     ; candidate blk index = block_count - nextn
+    lea rsi,[q35_suf_eh]
+    call mtp_find_blk_tensor
+    test rax,rax
+    jz .done
+    mov rax,[mtp_n_layers]
+    sub [nlayer],rax
+.done:
+    ret
+
+; Called from graph_init when is_qwen4 == 0 (after final_norm is loaded).
+; Detects optional blk.<nlayer>.nextn.* tensors for dense/MoE qwen35/Qwen3.8 K=1 MTP.
+qwen35_init_mtp:
+    mov byte [mtp_ready],0
+    mov byte [mtp_is_dense],0
+    mov rax,[dim]
+    mov [hc_dim],rax
+    cmp byte [mtp_disabled],0
+    jne .done
+    cmp qword [mtp_n_layers],1
+    jb .done
+%ifndef BAREMETAL_BRIDGE
+    cmp byte [serve_abi_mode],0
+    jne .done
+    cmp byte [bench_mode],0
+    jne .done
+    cmp byte [dump_mode],0
+    jne .done
+%endif
+%if MTP_K != 1
+    cmp dword [temperature],0
+    jne .done
+%endif
+    mov edi,[nlayer]
+    lea rsi,[q35_suf_an]
+    call mtp_find_blk_tensor
+    test rax,rax
+    jz .done
+    mov edi,[nlayer]
+    lea rsi,[q35_suf_enorm]
+    call mtp_find_blk_tensor
+    test rax,rax
+    jz .done
+    mov [mtp_enorm_t],rax
+    mov edi,[nlayer]
+    lea rsi,[q35_suf_hnorm]
+    call mtp_find_blk_tensor
+    test rax,rax
+    jz .done
+    mov [mtp_hnorm_t],rax
+    mov edi,[nlayer]
+    lea rsi,[q35_suf_eh]
+    call mtp_find_blk_tensor
+    test rax,rax
+    jz .done
+    mov [mtp_eh_t],rax
+    mov edi,[nlayer]
+    lea rsi,[q35_suf_shnorm]
+    call mtp_find_blk_tensor
+    test rax,rax
+    cmovz rax,[final_norm]
+    mov [mtp_shnorm_t],rax
+    ; Validate dense NextN tensor shapes
+    SHAPE [mtp_enorm_t],[dim],1,1,1
+    SHAPE [mtp_hnorm_t],[dim],1,1,1
+    mov rcx,[dim]
+    add rcx,rcx
+    SHAPE [mtp_eh_t],rcx,[dim],1
+    SHAPE [mtp_shnorm_t],[dim],1,1,1
+    mov byte [mtp_is_dense],1
+    mov byte [mtp_ready],1
+.done:
     ret
 
 ; Load per-layer Qwen4 tensors (HC + split attn_qkv_gate + split ssm_beta_alpha)
@@ -849,20 +972,22 @@ qwen4_alloc:
 .no_host_embed:
 %endif
 
-    ; MTP (blk.40) scratch + exact zero-replay rollback snapshots
+    ; MTP (blk.<nlayer>) scratch + exact zero-replay rollback snapshots
     cmp byte [mtp_ready],0
     je .no_mtp_alloc
-%ifdef Q4_SLOT_MTP
     call allocate_mtp
     jmp .no_mtp_alloc
 allocate_mtp:
     push r12
-%endif
     xor r12d,r12d
-    ; s_mtp_eh: [MTP_CHUNK * 4, 2 * dim] f32
+    ; s_mtp_eh: [MTP_CHUNK * 4, 2 * dim] f32 (Qwen4 HC) or [MTP_CHUNK, 2 * dim] f32 (dense qwen35)
     mov [s_mtp_eh],r12
     mov rax,[dim]
-    shl rax,5                       ; 2 * dim * 4 * 4 = 32 * dim
+    shl rax,3                       ; 2 * dim * 4 = 8 * dim (1-stream)
+    cmp byte [mtp_is_dense],0
+    jne .mtp_eh_sz_ok
+    shl rax,2                       ; 4 streams = 32 * dim (Qwen4 HC)
+.mtp_eh_sz_ok:
     imul rax,MTP_CHUNK
     add rax,255
     and rax,~255
@@ -883,13 +1008,16 @@ allocate_mtp:
     mov rax,rcx
     imul rax,MTP_K
     add r12,rax
-    ; s_ple_snap: MTP_K * hc_dim * 9 * 4 bytes
+    ; s_ple_snap: MTP_K * hc_dim * 9 * 4 bytes (Qwen4 only)
     mov [s_ple_snap],r12
+    cmp byte [mtp_is_dense],0
+    jne .mtp_no_ple_snap
     mov rax,[hc_dim]
     imul rax,36*MTP_K
     add rax,255
     and rax,~255
     add r12,rax
+.mtp_no_ple_snap:
     ; s_conv_snap: MTP_K * nlinear * conv_bytes
     mov [s_conv_snap],r12
     mov rax,[conv_bytes]
@@ -944,13 +1072,9 @@ allocate_mtp:
     add rax,128*1024
     mov [mtp_rst_pools+24],rax
     mov byte [mtp_graphs_ready],0
-%ifdef Q4_SLOT_MTP
     pop r12
     ret
 qwen4_alloc.no_mtp_alloc:
-%else
-.no_mtp_alloc:
-%endif
 %ifndef SASS_SM120
     ; Allocate QSA Sparse Lightning Indexer caches & shared scratch when present
     mov qword [q4_idx_state_bytes],0
@@ -1324,6 +1448,8 @@ qwen4_clear_state:
 %ifdef ADAPTIVE_MTP
     call mtp_policy_reset
 %endif
+    cmp qword [s_ple_hist],0
+    je .clear_ret
     mov rax,[hc_dim]
     imul rax,36
     mov rdi,[stage]
@@ -1337,6 +1463,8 @@ qwen4_clear_state:
     mov rdx,[hc_dim]
     imul rdx,36
     jmp gpu_dma_copy
+.clear_ret:
+    ret
 
 ; Convert IEEE-754 binary16 in EAX (low 16 bits) to binary32 in XMM0.
 ; Pure scalar x86-64 (zero AVX/F16C dependency; Ring-0 bare-metal safe!).
@@ -2354,7 +2482,9 @@ mtp_run_block40:
     mov rcx,r14
     call emit_rmsnorm
 
-    ; 3. hnorm(R_in) -> sR_norm [n, 4*dim] (per-stream RMSNorm)
+    ; 3. hnorm(R_in) -> sR_norm [n, 4*dim] (Qwen4) or sdn [n, dim] (dense qwen35)
+    cmp byte [mtp_is_dense],0
+    jne .b40_dense_eh
     mov rdi,r12
     mov rsi,[mtp_hnorm_t]
     mov rdx,[sR_norm]
@@ -2388,12 +2518,36 @@ mtp_run_block40:
     xor r9d,r9d
     call emit_fast_gemv
     mov [batch],r14
+    jmp .eh_ready
 
-%ifmacro MTP_DIRECT_EH 1
+.b40_dense_eh:
+    mov rdi,r12
+    mov rsi,[mtp_hnorm_t]
+    mov rdx,[sdn]
+    mov rcx,r14
+    call emit_rmsnorm
+    ARG64_AT 0x00,[sx_norm]
+    ARG64_AT 0x08,[sdn]
+    ARG64_AT 0x10,[s_mtp_eh]
+    ARG32_AT 0x18,[dim]
+    mov dword [grid_y],1
+    mov [grid_z],r14d
+    mov rsi,[dim]
+    add rsi,255
+    shr rsi,8
+    OP_EX k_mtp_pack_eh_1,rsi,256,32,1024
+    mov dword [grid_z],1
+    mov rdi,[mtp_eh_t]
+    mov rsi,[s_mtp_eh]
+    mov rdx,[sx]
+    xor ecx,ecx
+    xor r8d,r8d
+    xor r9d,r9d
+    call emit_fast_gemv
+
 .eh_ready:
-%endif
-    ; 6. Run blk.40 (QSA + MoE + HC) via emit_one_layer!
-    mov r12,[nlayer]                ; 40
+    ; 6. Run blk.<nlayer> via emit_one_layer!
+    mov r12,[nlayer]                ; 40 (Qwen4) or 64 (Qwen3.8-27B)
     mov rax,r12
     imul rax,320
     lea r13,[layers+rax]
@@ -2406,6 +2560,8 @@ mtp_run_block40:
     test ebx,ebx
     jz .mtp_b40_flush
     mov qword [batch],1
+    cmp byte [mtp_is_dense],0
+    jne .b40_dense_head
     mov rdi,[sR]
     mov rsi,[mtp_hcn_t]
     mov rdx,[mtp_hcd_t]
@@ -2413,8 +2569,17 @@ mtp_run_block40:
     xor r8d,r8d
     mov r9,[snorm]
     call emit_hc_read
-    mov rdi,[lm_head]
     mov rsi,[snorm]
+    jmp .b40_head_lm
+.b40_dense_head:
+    mov rdi,[sx]
+    mov rsi,[mtp_shnorm_t]
+    mov rdx,[sx_norm]
+    mov ecx,1
+    call emit_rmsnorm
+    mov rsi,[sx_norm]
+.b40_head_lm:
+    mov rdi,[lm_head]
     mov rdx,[logits]
     xor ecx,ecx
     xor r8d,r8d
@@ -2507,6 +2672,10 @@ mtp_after_forward:
     je .af_no_save0
     mov rdi,[s_mtp_R_save]
     mov rsi,[sR]
+    cmp byte [mtp_is_dense],0
+    je .af_s0_ok
+    mov rsi,[sx]
+.af_s0_ok:
     mov edx,[hc_dim]
     call emit_vram_copy
 .af_no_save0:
@@ -2527,6 +2696,10 @@ mtp_after_forward:
     mov rax,[qmd_pool]
     mov [target_pool],rax
     mov rdi,[sR]
+    cmp byte [mtp_is_dense],0
+    je .af_r0_ok
+    mov rdi,[sx]
+.af_r0_ok:
     mov rsi,[s_mtp_R_save]
     mov edx,[hc_dim]
     call emit_vram_copy
@@ -2570,7 +2743,12 @@ mtp_after_forward:
     mov rdi,[hc_dim]
     shl rdi,2
     imul rdi,rbx
-    add rdi,[sR]
+    mov rax,[sR]
+    cmp byte [mtp_is_dense],0
+    je .af_lp_base_ok
+    mov rax,[sx]
+.af_lp_base_ok:
+    add rdi,rax
     lea rsi,[r12+rbx*4+4]
     mov rcx,[mtp_pos]
     xor r8d,r8d
@@ -2640,6 +2818,9 @@ build_mtp_draft_graphs:
     mov rdx,[s_mtp_R_snap]
 %else
     mov rdx,[sR]
+    cmp byte [mtp_is_dense],0
+    je .bmd_sel
+    mov rdx,[sx]
 %endif
 .bmd_sel:
     push rax
@@ -2653,7 +2834,12 @@ build_mtp_draft_graphs:
     jne .embed
     mov rsi,[hc_dim]
     shl rsi,2
-    add rsi,[sR]
+    mov rax,[sR]
+    cmp byte [mtp_is_dense],0
+    je .bmd_br_ok
+    mov rax,[sx]
+.bmd_br_ok:
+    add rsi,rax
     mov rdi,[s_mtp_R_last]
     mov edx,[hc_dim]
     call emit_vram_copy
@@ -2667,6 +2853,8 @@ build_mtp_draft_graphs:
     mov ecx,1
     call emit_rmsnorm
     pop rdi                         ; R_in
+    cmp byte [mtp_is_dense],0
+    jne .draft_dense_eh
     mov rsi,[mtp_hnorm_t]
     mov rdx,[sR_norm]
     call emit_hc_norm4
@@ -2692,9 +2880,30 @@ build_mtp_draft_graphs:
     xor r9d,r9d
     call emit_fast_gemv
     mov qword [batch],1
-%ifmacro MTP_DIRECT_EH 1
+    jmp .draft_eh_ready
+.draft_dense_eh:
+    mov rsi,[mtp_hnorm_t]
+    mov rdx,[sdn]
+    mov ecx,1
+    call emit_rmsnorm
+    ARG64_AT 0x00,[sx_norm]
+    ARG64_AT 0x08,[sdn]
+    ARG64_AT 0x10,[s_mtp_eh]
+    ARG32_AT 0x18,[dim]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov rsi,[dim]
+    add rsi,255
+    shr rsi,8
+    OP_EX k_mtp_pack_eh_1,rsi,256,32,1024
+    mov rdi,[mtp_eh_t]
+    mov rsi,[s_mtp_eh]
+    mov rdx,[sx]
+    xor ecx,ecx
+    xor r8d,r8d
+    xor r9d,r9d
+    call emit_fast_gemv
 .draft_eh_ready:
-%endif
     mov r12,[nlayer]
     mov rax,r12
     imul rax,320
@@ -2713,6 +2922,8 @@ build_mtp_draft_graphs:
     jnz .bake
 %endif
     mov qword [batch],1
+    cmp byte [mtp_is_dense],0
+    jne .draft_dense_head
     mov rdi,[sR]
     mov rsi,[mtp_hcn_t]
     mov rdx,[mtp_hcd_t]
@@ -2720,8 +2931,17 @@ build_mtp_draft_graphs:
     xor r8d,r8d
     mov r9,[snorm]
     call emit_hc_read
-    mov rdi,[lm_head]
     mov rsi,[snorm]
+    jmp .draft_head_lm
+.draft_dense_head:
+    mov rdi,[sx]
+    mov rsi,[mtp_shnorm_t]
+    mov rdx,[sx_norm]
+    mov ecx,1
+    call emit_rmsnorm
+    mov rsi,[sx_norm]
+.draft_head_lm:
+    mov rdi,[lm_head]
     mov rdx,[logits]
     xor ecx,ecx
     xor r8d,r8d
@@ -2793,10 +3013,16 @@ build_mtp_verify_graph:
     call emit_forward_layers
     mov rdi,[s_mtp_R_snap]
     mov rsi,[sR]
+    cmp byte [mtp_is_dense],0
+    je .bmv_snap_ok
+    mov rsi,[sx]
+.bmv_snap_ok:
     mov edx,[hc_dim]
     imul edx,MTP_K
     call emit_vram_copy
     mov qword [batch],MTP_K+1
+    cmp byte [mtp_is_dense],0
+    jne .bmv_dense_head
     mov rdi,[sR]
     mov rsi,[out_hc_norm]
     mov rdx,[out_hc_down]
@@ -2810,8 +3036,17 @@ build_mtp_verify_graph:
     call slot_mtp_pack
 .solo:
 %endif
-    mov rdi,[lm_head]
     mov rsi,[snorm]
+    jmp .bmv_head_lm
+.bmv_dense_head:
+    mov rdi,[sx]
+    mov rsi,[final_norm]
+    mov rdx,[sx_norm]
+    mov ecx,MTP_K+1
+    call emit_rmsnorm
+    mov rsi,[sx_norm]
+.bmv_head_lm:
+    mov rdi,[lm_head]
     mov rdx,[logits]
     xor ecx,ecx
     xor r8d,r8d
@@ -2868,7 +3103,12 @@ build_mtp_graphs:
     mov rsi,[hc_dim]
     shl rsi,2
     imul rsi,MTP_K
-    add rsi,[sR]
+    mov rax,[sR]
+    cmp byte [mtp_is_dense],0
+    je .bmg_ra_ok
+    mov rax,[sx]
+.bmg_ra_ok:
+    add rsi,rax
     mov rdi,[s_mtp_R_last]
     mov edx,[hc_dim]
     call emit_vram_copy
@@ -3128,9 +3368,12 @@ mtp_decode_step_and_head:
     mov [ple_prev_snap+20],eax      ; snap[2] = [d1, d2]
 %endif
 
+    cmp byte [mtp_is_dense],0
+    jne .mtp_no_ple_stage
     lea rsi,[mtp_vtoks]
     mov edx,MTP_K+1
     call qwen4_ple_stage
+.mtp_no_ple_stage:
 
     ; 4. Trunk verify batch = K + 1 via the pre-baked mtp_verify_pool.
     ; Match the persistent decode graph when it switches to striped attention.
@@ -3377,6 +3620,10 @@ mtp_decode_step_and_head:
     je .fb_first
     mov rdi,[s_mtp_R_next]
     mov rsi,[sR]
+    cmp byte [mtp_is_dense],0
+    je .fb_n_ok
+    mov rsi,[sx]
+.fb_n_ok:
     mov edx,[hc_dim]
     call emit_vram_copy
     call flush_graph
@@ -3399,6 +3646,10 @@ mtp_decode_step_and_head:
 .fb_first:
     mov rdi,[s_mtp_R_last]
     mov rsi,[sR]
+    cmp byte [mtp_is_dense],0
+    je .fb_f_ok
+    mov rsi,[sx]
+.fb_f_ok:
     mov edx,[hc_dim]
     call emit_vram_copy
     call flush_graph

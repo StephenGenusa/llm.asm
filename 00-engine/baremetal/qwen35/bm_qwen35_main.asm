@@ -68,13 +68,13 @@ extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
-extern k_delta_gates_precompute,k_delta128_prefill,k_attn_gate_256_prefill
+extern k_delta_gates_precompute,k_delta_gates_precompute_2d,k_delta128_prefill,k_attn_gate_256_prefill
 extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
 extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
-extern k_gemv_q5k_1w,k_mtp_pack_eh,k_vram_copy_128
+extern k_gemv_q5k_1w,k_mtp_pack_eh,k_mtp_pack_eh_1,k_vram_copy_128
 extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gemv_q6k_b2
 %ifndef NO_DELTA_WY
-extern k_delta_gates_log_precompute,k_delta_chunk_prep,k_delta_chunk_state
+extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chunk_prep,k_delta_chunk_state
 %endif
 
 ; Bare-metal environment table passed by BOOTX64.EFI in RDI
@@ -262,6 +262,10 @@ bm_qwen35_entry:
     jmp .imma_est
 .bm_q35_est:
     mov rdx,350*1024*1024
+    cmp byte [mtp_ready],0
+    je .bm_q35_no_mtp_est
+    add rcx,220*1024*1024               ; dense/MoE qwen35 NextN MTP snapshots + pools
+.bm_q35_no_mtp_est:
     cmp qword [experts],0
     je .imma_est
     mov rdx,1460*1024*1024              ; ~1.43 GiB IMMA Q8 planar views on 35B MoE
@@ -338,8 +342,11 @@ bm_qwen35_entry:
 .ctx_pick_fp8:
     mov byte [kv_half],3
 %ifdef INDEXED_MTP
+    cmp byte [is_qwen4],0
+    je .ctx_fp8_keep_mtp
     mov byte [mtp_ready],0
     mov byte [mtp_requested],0
+.ctx_fp8_keep_mtp:
 %endif
     mov [max_seq],rcx
     mov rax,[kvwidth]
@@ -375,8 +382,11 @@ bm_qwen35_entry:
 .ctx_pick_q8:
     mov byte [kv_half],2
 %ifdef INDEXED_MTP
+    cmp byte [is_qwen4],0
+    je .ctx_q8_keep_mtp
     mov byte [mtp_ready],0
     mov byte [mtp_requested],0
+.ctx_q8_keep_mtp:
 %endif
     mov [max_seq],rcx
     mov rax,[kvwidth]

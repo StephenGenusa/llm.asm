@@ -1609,6 +1609,49 @@ KERNEL k_mtp_pack_eh
     FINISH
 
 ; ============================================================================
+; 12b. k_mtp_pack_eh_1
+;     1-stream (non-HC) MTP pack for dense/MoE qwen35/Qwen3.8:
+;     concatenates [enorm(emb)[b, 0..dim-1] | hnorm(hid)[b, 0..dim-1]] -> dst[b, 0..2*dim-1].
+;     grid = ((dim + 255) / 256, 1, batch), block = 256, regs = 32, shmem = 0x400
+;     c0[0x160] u64 emb_va ([batch, dim] f32)
+;     c0[0x168] u64 hid_va ([batch, dim] f32)
+;     c0[0x170] u64 dst_va ([batch, 2*dim] f32)
+;     c0[0x178] u32 dim
+; ============================================================================
+KERNEL k_mtp_pack_eh_1
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R3, SR_CTAID_Z, CTRL_WR(2, 1)   ; b (0..batch-1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(4)         ; dim
+
+    S_IMAD_I            R12, R1, 256, R0, CTRL_WAIT(7, 6) ; d
+    S_ISETP_U32_R       CMP_GE, P0, R12, R10, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(4)
+
+    ; src_idx = b * dim + d
+    S_IMAD_R            R13, R3, R10, R12, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R13, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R13, 4, R6, CTRL_ALU(1)
+    ; dst_idx = (b * 2) * dim + d
+    S_SHL_I             R16, R3, 1, CTRL_ALU(6)
+    S_IMAD_R            R16, R16, R10, R12, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R16, 4, R8, CTRL_ALU(1)
+    S_SHL_I             R17, R10, 2, CTRL_ALU(4)        ; dim * 4 bytes
+
+    S_LDG_E             R18, R4, 0, CTRL_WR(0, 1)
+    S_LDG_E             R19, R6, 0, CTRL_WR(1, 2)
+    S_STG_E             R8, 0, R18, CTRL_WR_RD_WAIT(7, 5, 1, 2)
+    S_IMAD_WIDE_U32_I   R8, R17, 1, R8, CTRL_WAIT(32, 6)
+    S_STG_E             R8, 0, R19, CTRL_WAIT(2, 6)
+    FINISH
+
+; ============================================================================
 ; 13. k_vram_copy_128
 ;     High-bandwidth 128-bit GPU->GPU copy for MTP state snapshots/rollbacks.
 ;     grid = ((n_f32 + 1023) / 1024, 1, 1), block = 256, regs = 32, shmem = 0x400

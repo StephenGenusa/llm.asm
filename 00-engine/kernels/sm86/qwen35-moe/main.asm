@@ -138,16 +138,16 @@ extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
-extern k_delta_gates_precompute,k_delta128_prefill,k_attn_gate_256_prefill
+extern k_delta_gates_precompute,k_delta_gates_precompute_2d,k_delta128_prefill,k_attn_gate_256_prefill
 extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
 extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_moe_gate_up_swiglu_iq4xs_pairs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
-extern k_gemv_q5k_1w,k_mtp_pack_eh,k_vram_copy_128
+extern k_gemv_q5k_1w,k_mtp_pack_eh,k_mtp_pack_eh_1,k_vram_copy_128
 %ifdef SASS_SM120
 extern k_gemv_q8_dp4a_pair,k_matvec_q6_k_pair,k_gemv_q5k_pair
 %endif
 extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gemv_q6k_b2
 %ifndef NO_DELTA_WY
-extern k_delta_gates_log_precompute,k_delta_chunk_prep,k_delta_chunk_state
+extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chunk_prep,k_delta_chunk_state
 %endif
 %ifndef SASS_SM120
 extern k_idx_store_and_pool_b1,k_idx_store_raw_f16,k_idx_pool_norm_rope,k_idx_q_norm_rope
@@ -633,12 +633,15 @@ _start:
     je .mtp_ok
     cmp byte [mtp_ready],1
     jne bad_shape
+    cmp byte [mtp_is_dense],1
+    je .mtp_check_serve
     cmp byte [q4_has_indexer],1
     jne bad_shape
 %ifdef GSQ_MMQ
     cmp byte [gsq_iq],1
     jne bad_shape
 %endif
+.mtp_check_serve:
     cmp byte [serve_abi_mode],0
     jne usage_error
 .mtp_ok:

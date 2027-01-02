@@ -81,9 +81,9 @@ section .bss
 ; Coverage follows each slot, but shutdown drains one process-wide stack.
 %ifdef Q4_MIXED
 %include "slot_limit.inc"
-kv_handles: resd 64*2*4096*SLOT_MAX
+kv_handles: resd 65*2*4096*SLOT_MAX
 %else
-kv_handles: resd 64*2*4096
+kv_handles: resd 65*2*4096
 %endif
 kv_count: resd 1
 section .text

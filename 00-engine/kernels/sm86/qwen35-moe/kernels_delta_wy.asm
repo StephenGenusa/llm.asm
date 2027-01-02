@@ -143,6 +143,89 @@ KERNEL k_delta_gates_log_precompute
     FINISH
 
 ; ============================================================================
+; k_delta_gates_log_precompute_2d: 2D-grid version of k_delta_gates_log_precompute
+; for arbitrary (non-power-of-2) Hv (e.g. Qwen3.8-27B Hv=48).
+; grid = (ceil(T / 128), Hv, 1), block = 128, regs = 32, shmem = 0x400
+; c0[0x160] u64 sa_va ([T, Hv] f32), 0x168 u64 sb_va ([T, Hv] f32),
+; 0x170 u64 acoef_va ([Hv] f32), 0x178 u64 dt_va ([Hv] f32),
+; 0x180 u32 T, 0x184 u32 Hv, 0x188 u64 lg_va ([T, Hv] f32),
+; 0x190 u64 ab_va (0, or [T, 2*Hv] alpha | beta rows)
+; ============================================================================
+KERNEL k_delta_gates_log_precompute_2d
+    S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R3, SR_CTAID_Y, CTRL_WR(2, 1)       ; h (0..Hv-1)
+    S_MOV_C0            R4,  0x160, CTRL_ALU(1)             ; sa_va
+    S_MOV_C0            R5,  0x164, CTRL_ALU(1)
+    S_MOV_C0            R6,  0x168, CTRL_ALU(1)             ; sb_va
+    S_MOV_C0            R7,  0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8,  0x170, CTRL_ALU(1)             ; acoef_va
+    S_MOV_C0            R9,  0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)             ; dt_va
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x180, CTRL_ALU(1)             ; T
+    S_MOV_C0            R13, 0x184, CTRL_ALU(1)             ; Hv
+    S_MOV_C0            R14, 0x188, CTRL_ALU(1)             ; lg_va
+    S_MOV_C0            R15, 0x18c, CTRL_ALU(4)
+
+    S_IMAD_I            R2, R1, 128, R0, CTRL_WAIT(3, 6)    ; t = cta_x*128 + tid
+    S_ISETP_U32_R       CMP_GE, P0, R2, R12, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(4)
+
+    S_IMAD_R            R22, R2, R13, R3, CTRL_WAIT(4, 6)   ; idx = t * Hv + h
+    S_IMAD_WIDE_U32_I   R4,  R22, 4, R4,  CTRL_ALU(1)       ; &sa[idx]
+    S_IMAD_WIDE_U32_I   R6,  R22, 4, R6,  CTRL_ALU(1)       ; &sb[idx]
+    S_IMAD_WIDE_U32_I   R8,  R3,  4, R8,  CTRL_ALU(1)       ; &acoef[h]
+    S_IMAD_WIDE_U32_I   R10, R3,  4, R10, CTRL_ALU(1)       ; &dt_bias[h]
+    S_IMAD_WIDE_U32_I   R14, R22, 4, R14, CTRL_ALU(1)       ; &lg[idx]
+
+    ; ab_va != 0 holds [T, 2*Hv] alpha | beta rows from ab_pack_gemm / P20.
+    ; Keep max register <= R29 so k_regs=32 preserves the SM89 hardware reserve.
+    S_MOV_C0            R24, 0x190, CTRL_ALU(1)             ; ab_va
+    S_MOV_C0            R25, 0x194, CTRL_ALU(1)
+    S_IMAD_R            R27, R2, R13, RZ, CTRL_ALU(5)       ; t * Hv
+    S_LOP3_R            R23, R24, R25, LOP3_OR, CTRL_ALU(1)
+    S_IADD3_R           R27, R27, R22, RZ, CTRL_ALU(5)      ; t * 2*Hv + h
+    S_ISETP_U32_I       CMP_NE, P1, R23, 0, CTRL_YLD(13)    ; P1: interleaved source
+    S_IMAD_WIDE_U32_I   R24, R27, 4, R24, CTRL_ALU(6)       ; &ab[t][h]
+    S_IMAD_WIDE_U32_I   R28, R13, 4, R24, CTRL_ALU(6)       ; &ab[t][Hv + h]
+    S_SEL_R             R24, R24, R4, P1, CTRL_ALU(1)
+    S_SEL_R             R25, R25, R5, P1, CTRL_ALU(1)
+    S_SEL_R             R28, R28, R6, P1, CTRL_ALU(1)
+    S_SEL_R             R29, R29, R7, P1, CTRL_ALU(5)
+    S_LDG_E             R16, R24, 0, CTRL_WR(0, 1)          ; alpha
+    S_LDG_E             R17, R28, 0, CTRL_WR(0, 1)          ; beta
+    S_LDG_E             R18, R8,  0, CTRL_WR(0, 1)          ; A
+    S_LDG_E             R19, R10, 0, CTRL_WR(0, 4)          ; dt_bias
+
+    ; Kahan softplus + beta_sig, identical to k_delta_gates_log_precompute
+    S_FADD_R            R16, R16, R19, CTRL_WAIT(1, 1)      ; x = alpha + dt_bias
+    S_FMUL_I            R17, R17, F32_NEG_LOG2E, CTRL_ALU(4)
+    S_FMAX_ABS_R        R20, RZ, R16, CTRL_ALU(2)           ; |x|
+    S_MUFU              MUFU_EX2, R17, R17, CTRL_WR(1, 6)   ; exp(-beta)
+    S_FMUL_I            R20, R20, F32_NEG_LOG2E, CTRL_ALU(6)
+    S_MUFU              MUFU_EX2, R20, R20, CTRL_WR(2, 4)   ; u = exp(-|x|)
+    S_FADD_I            R17, R17, F32_ONE, CTRL_WAIT(2, 1)
+    S_FADD_I            R21, R20, F32_ONE, CTRL_WAIT(4, 5)  ; 1 + u
+    S_MUFU              MUFU_RCP, R17, R17, CTRL_WR(1, 1)   ; beta_sig
+    S_FADD_I            R22, R21, 0xbf800000, CTRL_ALU(4)   ; (1+u) - 1
+    S_MUFU              MUFU_RCP, R23, R21, CTRL_WR(2, 1)   ; 1/(1+u)
+    S_FSUB_R            R22, R20, R22, CTRL_ALU(4)          ; lo = u - ((1+u)-1)
+    S_MUFU              MUFU_LG2, R20, R21, CTRL_WR(3, 1)   ; log2(1+u)
+    S_FMUL_R            R22, R22, R23, CTRL_WAIT(4, 1)      ; lo / (1+u)
+    S_FMAX_R            R16, R16, RZ, CTRL_ALU(6)           ; max(x, 0)
+    S_FFMA_I            R20, R20, F32_LN2, R22, CTRL_WAIT(8, 6) ; ln(1+u)
+    S_FADD_R            R16, R16, R20, CTRL_ALU(4)          ; softplus(x)
+    S_FMUL_R            R16, R16, R18, CTRL_ALU(4)          ; A * softplus(x)
+    S_FMUL_I            R16, R16, F32_LOG2E, CTRL_ALU(6)    ; log2(g)
+    S_MUFU              MUFU_EX2, R24, R16, CTRL_WR(2, 4)   ; g
+
+    S_STG_E             R6, 0, R17, CTRL_WAIT(2, 1)         ; beta_sig (wait bar 1)
+    S_STG_E             R14, 0, R16, CTRL_ALU(1)            ; log2(g)
+    S_STG_E             R4, 0, R24, CTRL_WAIT(4, 6)         ; g (wait bar 2)
+    FINISH
+
+; ============================================================================
 ; k_delta_chunk_prep: one CTA per (head h, chunk c) builds the chunk record.
 ; grid = (Hv, nC, 1), block = 128, regs = 96 (max R95), shmem = 0xAB00
 ; c0[0x160] u64 sq_va ([T, Hk*128] f32, L2-normalized), 0x168 u64 sk_va,

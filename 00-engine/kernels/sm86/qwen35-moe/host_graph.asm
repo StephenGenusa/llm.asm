@@ -165,8 +165,8 @@ max_seq: resq 1
 position: resq 1
 batch: resq 1
 keybuf: resb 128
-layers: resq 64*40
-state_ptrs: resq 64*2
+layers: resq 65*40
+state_ptrs: resq 65*2
 ssm_bytes: resq 1
 conv_bytes: resq 1
 kv_bytes: resq 1
@@ -325,6 +325,10 @@ section .text
 %endmacro
 graph_init:
     PARAM nlayer,'block_count'
+    cmp byte [is_qwen4],0
+    jne .nlayer_adj_done
+    call qwen35_adjust_nlayer
+.nlayer_adj_done:
     PARAM interval,'full_attention_interval'
     cmp qword [interval],0
     jne .interval
@@ -378,7 +382,7 @@ graph_init:
     PARAM temp,'ssm.conv_kernel'
     RANGE temp,4,4
     RANGE nlayer,1,64
-    RANGE dim,32,4096
+    RANGE dim,32,8192
     RANGE nhead,1,64
     RANGE nkv,1,64
     RANGE hkey,1,32
@@ -484,6 +488,7 @@ graph_init:
     cmp byte [is_qwen4],0
     jne .q4_meta
     REQUIRED final_norm,final_norm_name
+    call qwen35_init_mtp
     jmp .meta_done
 .q4_meta:
     call qwen4_init_meta
@@ -531,6 +536,8 @@ graph_init:
     je .mtp_checked
 %endif
 %ifdef CHECK_MTP_SHAPES
+    cmp byte [is_qwen4],0
+    je .mtp_checked
     cmp byte [mtp_ready],1
     jne bad_shape
     SHAPE [mtp_enorm_t],[dim],1,1,1
@@ -980,7 +987,12 @@ graph_alloc:
     cmp byte [is_qwen4],0
     je .no_q4_alloc
     call qwen4_alloc
+    jmp .alloc_mtp_done
 .no_q4_alloc:
+    cmp byte [mtp_ready],0
+    je .alloc_mtp_done
+    call allocate_mtp
+.alloc_mtp_done:
     cmp byte [use_imma],0
     je .have_imma
 %ifndef SASS_SM120
@@ -1292,7 +1304,10 @@ clear_state:
     cmp r12,[nlayer]
     jb .zero
     cmp byte [is_qwen4],0
+    jne .do_q4_clear
+    cmp byte [mtp_ready],0
     je .clear_done
+.do_q4_clear:
     call qwen4_clear_state
 .clear_done:
     ret
@@ -2989,10 +3004,6 @@ ab_pack_gemm:
     jne .no
     cmp edx,128                     ; [B, 2 Hv] rows within sgate (w_ff >= 256)
     ja .no
-    lea eax,[rdx-1]
-    test eax,edx                    ; Hv a power of two (the precompute's mask)
-    mov eax,0
-    jnz .no
     mov eax,[rbx+tensor.n]
     imul rax,[rbx+tensor.row]
     add rax,[rbx+tensor.offset]
@@ -5991,12 +6002,15 @@ emit_one_layer:
     lea esi,[r9d+3]
     shr esi,2
     mov edi,k_gemv_q8_1w
-    mov eax,k_gemv_q8_planar
+    cmp byte [use_imma],0
+    je .dn_mp_kern_ok
+    cmp qword [rax+tensor.imma],0
+    je .dn_mp_kern_ok
+    mov edi,k_gemv_q8_planar
     mov edx,k_gemv_q8_dp4a
     test dword [dim],1023
-    cmovz eax,edx
-    cmp byte [use_imma],0
-    cmovne edi,eax
+    cmovz edi,edx
+.dn_mp_kern_ok:
 %ifdef SASS_SM120
 %ifndef NO_D4_Q8_L1_P2
     ; D4 Cut 4: multi_proj K == 2048, both trips' W in one burst, X from L1.
@@ -6260,10 +6274,6 @@ emit_one_layer:
 .dn_gsq_ok:
     test dword [valuewidth],31
     jnz .dn_delta_fast
-    mov rax,[hvalue]
-    lea rcx,[rax-1]
-    test rax,rcx
-    jnz .dn_delta_fast
 
 %ifndef NO_DELTA_WY
 %ifdef WY_MASK_TAIL
@@ -6283,14 +6293,6 @@ emit_one_layer:
     ARG64_AT 0x08,[sb]
     WEIGHT_VA 0x10,[r13+ACOEF]
     WEIGHT_VA 0x18,[r13+DT]
-    mov rax,[batch]
-    imul rax,[hvalue]
-    mov [args+0x20],eax             ; total_elems = batch * hvalue
-    lea rsi,[rax+127]
-    shr rsi,7
-    mov rcx,[hvalue]
-    dec rcx
-    mov [args+0x24],ecx             ; hv_mask = hvalue - 1
     ARG64_AT 0x28,[delta_ws]        ; log2 g (clobbers rax!)
 %ifdef SASS_SM120
 %ifndef NO_P20_AB_FUSE
@@ -6304,9 +6306,30 @@ emit_one_layer:
     mov [args+0x30],rax             ; alpha | beta rows of one GEMM, or 0
     mov qword [ab_src],0
 %endif
-    mov dword [grid_y],1
     mov dword [grid_z],1
+    mov rcx,[hvalue]
+    lea rax,[rcx-1]
+    test rax,rcx
+    jnz .dn_wy_gates_2d
+    mov rax,[batch]
+    imul rax,rcx
+    mov [args+0x20],eax             ; total_elems = batch * hvalue
+    lea rsi,[rax+127]
+    shr rsi,7
+    dec rcx
+    mov [args+0x24],ecx             ; hv_mask = hvalue - 1
+    mov dword [grid_y],1
     OP_EX k_delta_gates_log_precompute,rsi,128,32,1024
+    jmp .dn_wy_gates_done
+.dn_wy_gates_2d:
+    mov eax,[batch]
+    mov [args+0x20],eax             ; T
+    mov [args+0x24],ecx             ; Hv (non-power-of-2, e.g. 48)
+    mov [grid_y],ecx
+    lea rsi,[rax+127]
+    shr rsi,7
+    OP_EX k_delta_gates_log_precompute_2d,rsi,128,32,1024
+.dn_wy_gates_done:
 
     ARG64_AT 0x00,[sq]
     ARG64_AT 0x08,[sk]
@@ -6395,12 +6418,6 @@ emit_one_layer:
     ARG64_AT 0x08,[sb]
     WEIGHT_VA 0x10,[r13+ACOEF]
     WEIGHT_VA 0x18,[r13+DT]
-    mov rax,[batch]
-    imul rax,[hvalue]
-    mov [args+0x20],eax             ; total_elems = batch * hvalue
-    mov rcx,[hvalue]
-    dec rcx
-    mov [args+0x24],ecx             ; hv_mask = hvalue - 1
     mov rcx,[ab_src]
     mov [args+0x28],rcx             ; alpha | beta rows of one GEMM, or 0
     mov qword [ab_src],0
@@ -6417,11 +6434,30 @@ emit_one_layer:
     mov ecx,[args+0x30]
     mov [args+0x58],ecx
 %endif
-    mov dword [grid_y],1
     mov dword [grid_z],1
+    mov rcx,[hvalue]
+    lea rax,[rcx-1]
+    test rax,rcx
+    jnz .dn_gates_2d
+    mov rax,[batch]
+    imul rax,rcx
+    mov [args+0x20],eax             ; total_elems = batch * hvalue
+    dec rcx
+    mov [args+0x24],ecx             ; hv_mask = hvalue - 1
+    mov dword [grid_y],1
     lea rsi,[rax+127]
     shr rsi,7
     OP_EX k_delta_gates_precompute,rsi,128,32,1024
+    jmp .dn_gates_done
+.dn_gates_2d:
+    mov eax,[batch]
+    mov [args+0x20],eax             ; T
+    mov [args+0x24],ecx             ; Hv (non-power-of-2, e.g. 48)
+    mov [grid_y],ecx
+    lea rsi,[rax+127]
+    shr rsi,7
+    OP_EX k_delta_gates_precompute_2d,rsi,128,32,1024
+.dn_gates_done:
 %ifdef GSQ_MMQ
     cmp byte [mtp_verify_snap],0
     je .dn_plain_gates
@@ -6721,12 +6757,15 @@ emit_one_layer:
     lea esi,[r9d+3]
     shr esi,2
     mov edi,k_gemv_q8_1w
-    mov eax,k_gemv_q8_planar
+    cmp byte [use_imma],0
+    je .fa_mp_kern_ok
+    cmp qword [rax+tensor.imma],0
+    je .fa_mp_kern_ok
+    mov edi,k_gemv_q8_planar
     mov edx,k_gemv_q8_dp4a
     test dword [dim],1023
-    cmovz eax,edx
-    cmp byte [use_imma],0
-    cmovne edi,eax
+    cmovz edi,edx
+.fa_mp_kern_ok:
 %ifdef SASS_SM120
 %ifndef NO_D4_Q8_L1_P2
     ; D4 Cut 4: multi_proj K == 2048, both trips' W in one burst, X from L1.
@@ -9872,7 +9911,7 @@ prepare_imma_weights:
     je .check
 .short:
 %endif
-    cmp dword [r13+tensor.k],4096
+    cmp dword [r13+tensor.k],8192
     ja .next
 .check:
     test dword [r13+tensor.k],255
