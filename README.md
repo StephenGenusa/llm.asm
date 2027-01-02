@@ -7,12 +7,14 @@
 **An LLM-programmable Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ada/Ampere (`SM89`/`SM86`) SASS, tuned for the RTX 4090.**  
 Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux, zero CUDA, zero `nvidia.ko`, and zero `libc`** (and ships static zero-`libc`/zero-`libcuda.so` Linux binaries measuring up to **258 tok/s** greedy / **241 tok/s** sampled on **`Qwen4-35B-A3B`** with adaptive K=1 MTP, `64K` context in 24 GB VRAM) while writing, verifying, and hot-reloading persistent Ring-0 Tiny-C apps, libraries, and callable tools in a split-pane framebuffer.
 
+> **Extended RTX 4090 (`SM89`) & Multi-Model Edition** built on [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) — adds 19 LLM architectures & SentencePiece, native SM89 FP8 KV & `Q5_0`/`MXFP4` SASS, writable USB FAT32 persistence, a 31-model UEFI boot menu, and an expanded Tier 3 Tiny-C OS ([see full feature comparison](#what-this-edition-adds-over-upstream)).
+
 [![Architecture](https://img.shields.io/badge/arch-x86--64%20NASM%20%2B%20SM89%2FSM86%20SASS-38bdf8?style=flat-square)](00-engine/)
 [![Boot](https://img.shields.io/badge/boot-UEFI%20Ring--0%20%7C%20Zero%20Linux-4ade80?style=flat-square)](00-engine/baremetal/)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20libc%20%C2%B7%200%20CUDA%20%C2%B7%200%20Linux-22d3ee?style=flat-square)](CONTRIBUTING.md)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)](LICENSE)
 
-[Flagship OS](#beyond-the-os-llm-programmable-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
+[What This Fork Adds](#what-this-edition-adds-over-upstream) · [Flagship OS](#beyond-the-os-llm-programmable-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
 
 <!-- Drop upcoming bare-metal Qwen4-35B-A3B live coding & hot-reload demo video/GIF here -->
 <img src="assets/llm-asm-qwen4-cyberpunk.png" alt="llm.asm running Qwen4-35B-A3B bare-metal on RTX 3090 with live cyberpunk theme and nvtop GPU HUD" width="900" />
@@ -20,6 +22,20 @@ Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux
 <sub><i>Live <code>1280x800</code> UEFI GOP framebuffer of <code>llm.asm</code> running <code>Qwen4-35B-A3B</code> at <b>149.0 tok/s</b> (<code>PEAK 150.6</code>) with live <code>set_theme(preset=cyberpunk)</code> + <code>nvtop</code> GPU HUD, <code>22398 / 24576 MiB</code> VRAM, <code>x86-64 Ring0 (ZERO OS)</code>, and <code>192.168.1.204:8080 [e1000]</code>.</i></sub>
 
 </div>
+
+---
+
+## What This Edition Adds Over Upstream
+
+This repository extends [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) with production RTX 4090 (`SM89`) tuning, broad multi-architecture GGUF support, persistent bare-metal USB storage, and an expanded Ring-0 Tiny-C development environment — all while preserving zero `libc`, zero CUDA, and zero Linux dependencies:
+
+| Area | Additions Beyond Upstream `alesha-pro/llm.asm` |
+|---|---|
+| **Models, Quants & Tokenizers** | **19 LLM architectures** (adds `Llama`, `Mistral3`, `Qwen2`, `Qwen3`/`Qwen3-MoE`, `SmolLM3`, `OLMo 2`, `Granite`/`Granite-MoE`, `Cohere2`, `Phi-3/4`, `Gemma 2/3`, `GLM-4`/`GLM-4-MoE`, `GPT-OSS`, `Qwen3.8`, and `Muse-Glimmer-1.5-30B`), native **SentencePiece (`LLAMA_VOCAB_TYPE_SPM`)**, `Q5_0`/`MXFP4`/`IQ3_S` SASS kernels, YaRN/linear RoPE, and **9 bare-metal chat templates** (Harmony, Mistral, Phi-4, Muse, Gemma, Llama 3, Qwen3/4, DeepSeek). |
+| **Writable USB FAT32 Persistence** | Pure-NASM xHCI USB mass-storage + FAT16/FAT32 driver (`LLM_ASM_DATA` partition) with UEFI RTC timestamps for persistent apps & docs (`/LLMASM`), saved libraries (`/LLMASM/*.H`), compaction checkpoints & transcripts (`/CHATS`), reply/code exports (`/EXPORTS`), prompt files (`/PROMPTS`), `F12`/`/screenshot` BMPs (`/SHOTS`), persistent UEFI NVRAM boot logs, and a **31-model UEFI boot menu** (`1`–`9`, `a`–`v`, 2-column layout). |
+| **Enhanced Tier 1–3 Tiny-C & Agent Tools** | `struct`, nested structs, struct arrays, and `sizeof`; self-authored `#include "name.h"` libraries (`lib_*` with `lib_selftest()` pre-commit verification); headless callable C tools (`tool_run` / `on_tool` / `tool_out`); incremental `app_patch`; `<os.h>` graphics, fixed-point trig/math, `snprintf`, and RTC builtins; `64 KiB` (`8,192`-op) sandbox; `doc_write`/`doc_read` notes; plus pure-ASM UDP DNS + `http_get`. |
+| **RTX 4090 (`SM89`) Engine & Context** | Native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`), `Q8_0` KV auto-sizing, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), exact **sampled** K=1 MTP (`+34.6%` at `T=0.6`), batched `k_resident_hc_q8`, **`128K` context**, per-SKU SM count detection, and strict SM89 SASS auditing (`298` kernels / `83,966` slots / `0` errors). |
+| **Bare-Metal UX, Compaction & API** | Anchored context compaction (`/compact`, auto-compact, VRAM `bm_prefix` snapshots), `/effort` thinking budgets, `/undo` & `/retry` hybrid KV rollback, `/system`, `/prompt`, `/export`, live `/top-k`/`/top-p`/`/repeat-penalty`, prompt history & mid-line cursor editing; plus Linux CLI `--system`/`--system-file`/`-f`/`--stats` and OpenAI HTTP `tools`/`tool_calls` & `response_format: json_object`. |
 
 ---
 
