@@ -28,10 +28,18 @@ section .rodata
 %define FAM_DEEPSEEK    3
 %define FAM_QWEN4       4
 %define FAM_MUSE        5
+%define FAM_HARMONY     6
+%define FAM_MISTRAL     7
+%define FAM_PHI4        8
 %define CF_FLAG_IM_TOKS 1
 %define CF_FLAG_THINK   2
 %define CF_FLAG_QWEN4   4
 %define CF_FLAG_MUSE    8
+%define CF_FLAG_HARMONY 16
+%define CF_FLAG_MISTRAL 32
+%define CF_FLAG_SEP_TOK 64
+%define CF_FLAG_LLAMA3  128
+%define CF_FLAG_BOS_SYS 256
 %include "os/os_data.inc"
 
 section .bss

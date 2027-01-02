@@ -27,7 +27,7 @@ chat_fam_table:
 
     ; Entry 1: FAM_LLAMA3
     dd FAM_LLAMA3
-    dd CF_FLAG_IM_TOKS
+    dd CF_FLAG_IM_TOKS | CF_FLAG_SEP_TOK | CF_FLAG_LLAMA3 | CF_FLAG_BOS_SYS
     dd k_cf_llama_name - chat_fam_table
     dd k_cf_llama_sys  - chat_fam_table
     dd k_cf_llama_usr  - chat_fam_table
@@ -41,7 +41,7 @@ chat_fam_table:
 
     ; Entry 2: FAM_GEMMA
     dd FAM_GEMMA
-    dd CF_FLAG_IM_TOKS
+    dd CF_FLAG_IM_TOKS | CF_FLAG_BOS_SYS
     dd k_cf_gemma_name - chat_fam_table
     dd k_cf_gemma_sys  - chat_fam_table
     dd k_cf_gemma_usr  - chat_fam_table
@@ -83,7 +83,7 @@ chat_fam_table:
 
     ; Entry 5: FAM_MUSE (Muse-Glimmer / Muse Spark Open)
     dd FAM_MUSE
-    dd CF_FLAG_IM_TOKS | CF_FLAG_MUSE
+    dd CF_FLAG_IM_TOKS | CF_FLAG_MUSE | CF_FLAG_BOS_SYS
     dd k_cf_muse_name  - chat_fam_table
     dd k_cf_muse_sys   - chat_fam_table
     dd k_cf_muse_usr   - chat_fam_table
@@ -95,12 +95,64 @@ chat_fam_table:
     dd k_cf_tr_close   - chat_fam_table
     dd k_cf_empty      - chat_fam_table
 
+    ; Entry 6: FAM_HARMONY (OpenAI Harmony / gpt-oss)
+    dd FAM_HARMONY
+    dd CF_FLAG_IM_TOKS | CF_FLAG_HARMONY | CF_FLAG_SEP_TOK
+    dd k_cf_harm_name  - chat_fam_table
+    dd k_cf_muse_sys   - chat_fam_table
+    dd k_cf_muse_usr   - chat_fam_table
+    dd k_cf_muse_ast   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+    dd k_cf_tc_open    - chat_fam_table
+    dd k_cf_tc_close   - chat_fam_table
+    dd k_cf_tr_open    - chat_fam_table
+    dd k_cf_tr_close   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+
+    ; Entry 7: FAM_MISTRAL (Mistral Instruct / Tekken)
+    dd FAM_MISTRAL
+    dd CF_FLAG_MISTRAL | CF_FLAG_BOS_SYS
+    dd k_cf_mist_name  - chat_fam_table
+    dd k_cf_mist_sys   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+    dd k_cf_tc_open    - chat_fam_table
+    dd k_cf_tc_close   - chat_fam_table
+    dd k_cf_tr_open    - chat_fam_table
+    dd k_cf_tr_close   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+
+    ; Entry 8: FAM_PHI4 (Microsoft Phi-4 <|im_start|>role<|im_sep|>body<|im_end|>)
+    dd FAM_PHI4
+    dd CF_FLAG_IM_TOKS | CF_FLAG_SEP_TOK
+    dd k_cf_phi4_name  - chat_fam_table
+    dd k_cf_muse_sys   - chat_fam_table
+    dd k_cf_muse_usr   - chat_fam_table
+    dd k_cf_muse_ast   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+    dd k_cf_tc_open    - chat_fam_table
+    dd k_cf_tc_close   - chat_fam_table
+    dd k_cf_tr_open    - chat_fam_table
+    dd k_cf_tr_close   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+
+k_cf_harm_name:   db 'harmony',0
+k_cf_mist_name:   db 'mistral',0
+k_cf_mist_sys:    db '[System] ',0
+k_cf_phi4_name:   db 'phi4',0
 k_cf_muse_name:   db 'muse_spark',0
 k_cf_muse_sys:    db 'system',0
 k_cf_muse_usr:    db 'user',0
 k_cf_muse_ast:    db 'assistant',0
 k_cf_muse_to_usr: db ' to=user',0
 k_cf_match_muse:  db 'muse',0
+k_cf_match_gptoss: db 'gpt-oss',0
+k_cf_match_harm:  db 'harmony',0
+k_cf_match_mist:  db 'mistral',0
+k_cf_match_phi4a: db 'phi-4',0
+k_cf_match_phi4b: db 'phi 4',0
+k_cf_match_phi4c: db 'phi4',0
 k_cf_qwen4_name:  db 'qwen4_chatml',0
 k_cf_qwen4_tool:  db 'tool',10,0
 k_cf_match_qwen4: db 'qwen4',0
@@ -111,9 +163,9 @@ k_cf_ds_name:     db 'deepseek',0
 k_cf_qwen_sys:    db 'system',10,0
 k_cf_qwen_usr:    db 'user',10,0
 k_cf_qwen_ast:    db 'assistant',10,0
-k_cf_llama_sys:   db '<|start_header_id|>system<|end_header_id|>',10,10,0
-k_cf_llama_usr:   db '<|start_header_id|>user<|end_header_id|>',10,10,0
-k_cf_llama_ast:   db '<|start_header_id|>assistant<|end_header_id|>',10,10,0
+k_cf_llama_sys:   db 'system',0
+k_cf_llama_usr:   db 'user',0
+k_cf_llama_ast:   db 'assistant',0
 k_cf_gemma_sys:   db 'user',10,'[System] ',0
 k_cf_gemma_usr:   db 'user',10,0
 k_cf_gemma_ast:   db 'model',10,0

@@ -31,6 +31,16 @@
 ; Muse-Glimmer / Muse Spark Open framing: <|begin_of_text|> before system,
 ; <|start|>role<|message|>body<|eot|>, assistant open: <|start|>assistant[ to=user<|message|>].
 %define CF_FLAG_MUSE        8
+; OpenAI Harmony (gpt-oss): <|start|>role<|message|>body<|end|>, stop on <|return|>
+%define CF_FLAG_HARMONY     16
+; Mistral Instruct / Tekken: <s>[INST]body[/INST]...</s> (empty asst_open)
+%define CF_FLAG_MISTRAL     32
+; Push LLM_INFO_TOK_MESSAGE after role header (Phi-4 <|im_sep|>, Llama3 <|end_header_id|>, Harmony <|message|>)
+%define CF_FLAG_SEP_TOK     64
+; Llama 3 header framing: append "\n\n" after <|end_header_id|>
+%define CF_FLAG_LLAMA3      128
+; Push LLM_INFO_TOK_BOS on initial CHAT_ROLE_SYSTEM turn (Gemma, Llama3, Mistral, Muse)
+%define CF_FLAG_BOS_SYS     256
 
 %define CHAT_ROLE_SYSTEM    0
 %define CHAT_ROLE_USER      1
@@ -105,7 +115,7 @@ chat_fam_contains_ci:
 ; ----------------------------------------------------------------------------
 chat_fam_by_id:
     lea rax,[chat_fam_table]
-    cmp edi,FAM_MUSE
+    cmp edi,FAM_PHI4
     ja .def
     imul rcx,rdi,CF_ENTRY_SIZE
     add rax,rcx
@@ -115,6 +125,9 @@ chat_fam_by_id:
 ; ----------------------------------------------------------------------------
 ; chat_fam_select(rdi=arch_zstr, rsi=name_zstr, edx=hint_id) -> rax = fam_desc_ptr
 ; Auto-detects prompt/tool adapter from GGUF general.architecture & general.name.
+; Specific model families (Harmony, Mistral, Phi-4, Muse, Gemma, DeepSeek, Qwen)
+; are checked BEFORE generic "llama" because Mistral-Small-3.2 and Phi-4 declare
+; general.architecture == "llama".
 ; ----------------------------------------------------------------------------
 chat_fam_select:
     push rbx
@@ -124,17 +137,68 @@ chat_fam_select:
     mov r13,rsi                         ; name
     mov ebx,edx                         ; hint_id
 
-    ; Check llama3
+    ; Check OpenAI Harmony (gpt-oss / harmony)
     mov rdi,r12
-    lea rsi,[k_cf_match_llama]
+    lea rsi,[k_cf_match_gptoss]
     call chat_fam_contains_ci
     test eax,eax
-    jnz .sel_llama
+    jnz .sel_harmony
     mov rdi,r13
-    lea rsi,[k_cf_match_llama]
+    lea rsi,[k_cf_match_gptoss]
     call chat_fam_contains_ci
     test eax,eax
-    jnz .sel_llama
+    jnz .sel_harmony
+    mov rdi,r12
+    lea rsi,[k_cf_match_harm]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_harmony
+    mov rdi,r13
+    lea rsi,[k_cf_match_harm]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_harmony
+
+    ; Check Mistral (must precede generic llama!)
+    mov rdi,r12
+    lea rsi,[k_cf_match_mist]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_mistral
+    mov rdi,r13
+    lea rsi,[k_cf_match_mist]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_mistral
+
+    ; Check Phi-4 (must precede generic llama!)
+    mov rdi,r13
+    lea rsi,[k_cf_match_phi4a]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_phi4
+    mov rdi,r13
+    lea rsi,[k_cf_match_phi4b]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_phi4
+    mov rdi,r13
+    lea rsi,[k_cf_match_phi4c]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_phi4
+
+    ; Check muse (Muse-Glimmer / Muse Spark Open)
+    mov rdi,r12
+    lea rsi,[k_cf_match_muse]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_muse
+    mov rdi,r13
+    lea rsi,[k_cf_match_muse]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_muse
 
     ; Check gemma
     mov rdi,r12
@@ -160,18 +224,6 @@ chat_fam_select:
     test eax,eax
     jnz .sel_ds
 
-    ; Check muse (Muse-Glimmer / Muse Spark Open)
-    mov rdi,r12
-    lea rsi,[k_cf_match_muse]
-    call chat_fam_contains_ci
-    test eax,eax
-    jnz .sel_muse
-    mov rdi,r13
-    lea rsi,[k_cf_match_muse]
-    call chat_fam_contains_ci
-    test eax,eax
-    jnz .sel_muse
-
     ; Check qwen4 before the generic qwen match
     mov rdi,r12
     lea rsi,[k_cf_match_qwen4]
@@ -184,7 +236,7 @@ chat_fam_select:
     test eax,eax
     jnz .sel_qwen4
 
-    ; Check qwen (covers Qwen2.5, Qwen3, Qwen3.5, Qwen3.6)
+    ; Check qwen (covers Qwen2.5, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8)
     mov rdi,r12
     lea rsi,[k_cf_match_qwen]
     call chat_fam_contains_ci
@@ -196,8 +248,42 @@ chat_fam_select:
     test eax,eax
     jnz .sel_qwen
 
+    ; Honor vocab-probed Harmony/Mistral/Phi-4 engine hint over generic arch="llama"
+    cmp ebx,FAM_HARMONY
+    jb .chk_llama
+    cmp ebx,FAM_PHI4
+    ja .chk_llama
+    mov edi,ebx
+    call chat_fam_by_id
+    jmp .out
+
+.chk_llama:
+    ; Check llama3
+    mov rdi,r12
+    lea rsi,[k_cf_match_llama]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_llama
+    mov rdi,r13
+    lea rsi,[k_cf_match_llama]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_llama
+
     ; Fallback to engine hint_id (defaults to FAM_QWEN_CHATML)
     mov edi,ebx
+    call chat_fam_by_id
+    jmp .out
+.sel_harmony:
+    mov edi,FAM_HARMONY
+    call chat_fam_by_id
+    jmp .out
+.sel_mistral:
+    mov edi,FAM_MISTRAL
+    call chat_fam_by_id
+    jmp .out
+.sel_phi4:
+    mov edi,FAM_PHI4
     call chat_fam_by_id
     jmp .out
 .sel_qwen:
@@ -296,8 +382,8 @@ chat_fam_emit_turn:
     mov rsi,r8                          ; cur out_ids
     mov rdx,r9                          ; rem_cap
 
-    ; 0. Optional <|begin_of_text|> prefix on initial Muse system turn
-    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    ; 0. Optional BOS token prefix on initial SYSTEM turn (Gemma, Llama3, Mistral, Muse)
+    test dword [r12+CF_FLAGS],CF_FLAG_BOS_SYS
     jz .im_start
     cmp ebx,CHAT_ROLE_SYSTEM
     jne .im_start
@@ -308,10 +394,23 @@ chat_fam_emit_turn:
     mov rsi,rax
 
 .im_start:
-    ; 1. Start-of-turn special token if CF_FLAG_IM_TOKS
+    ; 1. Start-of-turn special token (skip if 0 so plain Llama2 fallback never emits <unk>)
+    test dword [r12+CF_FLAGS],CF_FLAG_MISTRAL
+    jz .im_start_std
+    cmp ebx,CHAT_ROLE_ASSISTANT
+    je .role_hdr                        ; Mistral assistant history has no [INST]
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_START]
+    test edi,edi
+    jz .role_hdr
+    call chat_push_tok
+    mov rsi,rax
+    jmp .role_hdr
+.im_start_std:
     test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
     jz .role_hdr
     mov edi,[llm_info_cur+LLM_INFO_TOK_IM_START]
+    test edi,edi
+    jz .role_hdr
     call chat_push_tok
     mov rsi,rax
 
@@ -338,13 +437,19 @@ chat_fam_emit_turn:
     call chat_enc_zstr
     mov rsi,rax
 
-    ; 2b. Muse <|message|> token separating role header from body
-    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    ; 2b. Role-to-body separator token (Muse/Harmony <|message|>, Phi-4 <|im_sep|>, Llama3 <|end_header_id|>)
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE | CF_FLAG_SEP_TOK
     jz .body
     mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
     test edi,edi
-    jz .body
+    jz .sep_nl2
     call chat_push_tok
+    mov rsi,rax
+.sep_nl2:
+    test dword [r12+CF_FLAGS],CF_FLAG_LLAMA3
+    jz .body
+    lea rdi,[k_cf_nl2]
+    call chat_enc_zstr
     mov rsi,rax
 
 .body:
@@ -368,9 +473,42 @@ chat_fam_emit_turn:
 
 .end_turn:
     ; 4. End-of-turn special token + trailing separator
+    test dword [r12+CF_FLAGS],CF_FLAG_MISTRAL
+    jz .end_not_mistral
+    cmp ebx,CHAT_ROLE_ASSISTANT
+    je .end_mist_eos
+    mov edi,[llm_info_cur+LLM_INFO_TOK_TURN_END]
+    test edi,edi
+    jz .end_mist_chk_sys
+    call chat_push_tok
+    mov rsi,rax
+.end_mist_chk_sys:
+    cmp ebx,CHAT_ROLE_USER
+    je .turn_sep                        ; Mistral USER ends at [/INST]
+.end_mist_eos:
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .turn_sep
+    call chat_push_tok
+    mov rsi,rax
+    jmp .turn_sep
+.end_not_mistral:
+    test dword [r12+CF_FLAGS],CF_FLAG_HARMONY
+    jz .end_std
+    mov edi,[llm_info_cur+LLM_INFO_TOK_TURN_END]
+    test edi,edi
+    jnz .end_push
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .turn_sep
+    jmp .end_push
+.end_std:
     test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
     jz .turn_sep
     mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .turn_sep
+.end_push:
     call chat_push_tok
     mov rsi,rax
 
@@ -410,9 +548,15 @@ chat_fam_emit_asst_open:
     mov rsi,rdx                         ; cur
     mov rdx,rcx                         ; rem
 
+    ; Mistral USER turns already end with [/INST], so assistant open emits 0 tokens
+    test dword [r12+CF_FLAGS],CF_FLAG_MISTRAL
+    jnz .done
+
     test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
     jz .ast_hdr
     mov edi,[llm_info_cur+LLM_INFO_TOK_IM_START]
+    test edi,edi
+    jz .ast_hdr
     call chat_push_tok
     mov rsi,rax
 
@@ -428,9 +572,13 @@ chat_fam_emit_asst_open:
     call chat_enc_zstr
     mov rsi,rax
 
+    ; Harmony (gpt-oss): leave open at <|start|>assistant so model emits <|channel|>...
+    test dword [r12+CF_FLAGS],CF_FLAG_HARMONY
+    jnz .done
+
     ; Muse-Glimmer / Muse Spark Open assistant turn framing
     test dword [r12+CF_FLAGS],CF_FLAG_MUSE
-    jz .chk_think
+    jz .chk_sep
     test ebx,ebx
     jz .done                            ; thinking enabled: leave open at <|start|>assistant
     lea rdi,[k_cf_muse_to_usr]
@@ -440,6 +588,23 @@ chat_fam_emit_asst_open:
     test edi,edi
     jz .done
     call chat_push_tok
+    mov rsi,rax
+    jmp .done
+
+.chk_sep:
+    ; Phi-4 (<|im_sep|>) and Llama 3 (<|end_header_id|>\n\n) assistant framing
+    test dword [r12+CF_FLAGS],CF_FLAG_SEP_TOK
+    jz .chk_think
+    mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
+    test edi,edi
+    jz .sep_open_nl2
+    call chat_push_tok
+    mov rsi,rax
+.sep_open_nl2:
+    test dword [r12+CF_FLAGS],CF_FLAG_LLAMA3
+    jz .done
+    lea rdi,[k_cf_nl2]
+    call chat_enc_zstr
     mov rsi,rax
     jmp .done
 
@@ -508,9 +673,22 @@ chat_fam_emit_turn_close:
     push r12
     mov r12,rdi
     mov rbp,rsi
-    test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
+    test dword [r12+CF_FLAGS],CF_FLAG_HARMONY
+    jz .tc_std
+    mov edi,[llm_info_cur+LLM_INFO_TOK_TURN_END]
+    test edi,edi
+    jnz .tc_push
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .sep
+    jmp .tc_push
+.tc_std:
+    test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS | CF_FLAG_MISTRAL
     jz .sep
     mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .sep
+.tc_push:
     call chat_push_tok
     mov rsi,rax
 .sep:
@@ -561,9 +739,11 @@ chat_fam_emit_tool_resp:
     add rsi,rax
 
     ; 2. Start user turn carrying <tool_response>...</tool_response>
-    test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
+    test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS | CF_FLAG_MISTRAL
     jz .u_hdr
     mov edi,[llm_info_cur+LLM_INFO_TOK_IM_START]
+    test edi,edi
+    jz .u_hdr
     mov rdx,r15
     call chat_push_tok
     mov rsi,rax
@@ -588,13 +768,21 @@ chat_fam_emit_tool_resp:
     call chat_enc_zstr
     mov rsi,rax
     mov r15,rdx
-    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE | CF_FLAG_SEP_TOK
     jz .tr_open_chk
     mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
     test edi,edi
-    jz .tr_open_chk
+    jz .u_hdr_nl2
     mov rdx,r15
     call chat_push_tok
+    mov rsi,rax
+    mov r15,rdx
+.u_hdr_nl2:
+    test dword [r12+CF_FLAGS],CF_FLAG_LLAMA3
+    jz .tr_open_chk
+    lea rdi,[k_cf_nl2]
+    mov rdx,r15
+    call chat_enc_zstr
     mov rsi,rax
     mov r15,rdx
 
@@ -680,7 +868,18 @@ chat_fam_emit_tool_resp:
     mov r15,rdx
 .tr_end:
 
-    ; Close user turn (<|im_end|>\n)
+    ; Close user turn ([/INST] for Mistral; turn_close for all others)
+    test dword [r12+CF_FLAGS],CF_FLAG_MISTRAL
+    jz .tr_close_std
+    mov edi,[llm_info_cur+LLM_INFO_TOK_TURN_END]
+    test edi,edi
+    jz .tr_reopen
+    mov rdx,r15
+    call chat_push_tok
+    mov rsi,rax
+    mov r15,rdx
+    jmp .tr_reopen
+.tr_close_std:
     push rsi
     mov rdi,r12
     mov rdx,r15
@@ -690,6 +889,7 @@ chat_fam_emit_tool_resp:
     shl rax,2
     add rsi,rax
 
+.tr_reopen:
     ; Re-open assistant turn (continuing KV!)
     push rsi
     mov rdi,r12

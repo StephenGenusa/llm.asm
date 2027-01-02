@@ -180,6 +180,7 @@ extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chun
 %define LLM_INFO_TOK_BOS        104
 %define LLM_INFO_TOK_EOS        108
 %define LLM_INFO_TOK_MESSAGE    112
+%define LLM_INFO_TOK_TURN_END   116
 
 global bm_qwen35_entry
 global sys_write_all
@@ -965,19 +966,86 @@ bm_llm_get_info:
     mov dword [rdi+LLM_INFO_TOK_BOS],0
     mov dword [rdi+LLM_INFO_TOK_EOS],0
     mov dword [rdi+LLM_INFO_TOK_MESSAGE],0
+    mov dword [rdi+LLM_INFO_TOK_TURN_END],0
     jmp .info_rest
 .info_gen:
-    xor eax,eax                          ; default FAM_QWEN_CHATML (0)
+    mov dword [rdi+LLM_INFO_TOK_MESSAGE],0
+    mov dword [rdi+LLM_INFO_TOK_TURN_END],0
+    mov eax,[tok_bos]
+    mov [rdi+LLM_INFO_TOK_BOS],eax
+    mov eax,[tok_eos]
+    mov [rdi+LLM_INFO_TOK_EOS],eax
+    ; 1. OpenAI Harmony (gpt-oss): <|start|>role<|message|>body<|end|>, stop on <|return|>
+    cmp dword [tok_harmony_end],-1
+    je .info_gen_not_harm
+    mov dword [rdi+LLM_INFO_FAMILY_ID],6 ; FAM_HARMONY
+    mov dword [rdi+LLM_INFO_FLAGS],0
+    mov dword [rdi+LLM_INFO_TOK_BOS],0
+    mov eax,[tok_start]
+    mov [rdi+LLM_INFO_TOK_IM_START],eax
+    mov eax,[tok_eos]
+    mov [rdi+LLM_INFO_TOK_IM_END],eax    ; stop ONLY on <|return|>, not <|end|>
+    mov eax,[tok_message]
+    mov [rdi+LLM_INFO_TOK_MESSAGE],eax
+    mov eax,[tok_harmony_end]
+    mov [rdi+LLM_INFO_TOK_TURN_END],eax
+    jmp .info_rest
+.info_gen_not_harm:
+    ; 2. Mistral Instruct / Tekken: <s>[INST]body[/INST]...</s>
+    cmp dword [tok_inst_start],-1
+    je .info_gen_not_mist
+    mov dword [rdi+LLM_INFO_FAMILY_ID],7 ; FAM_MISTRAL
+    mov eax,[tok_inst_start]
+    mov [rdi+LLM_INFO_TOK_IM_START],eax
+    mov eax,[tok_inst_end]
+    cmp eax,-1
+    jne .info_mist_te
+    xor eax,eax
+.info_mist_te:
+    mov [rdi+LLM_INFO_TOK_TURN_END],eax
+    mov eax,[tok_eos]
+    mov [rdi+LLM_INFO_TOK_IM_END],eax
+    jmp .info_gen_flags_chk
+.info_gen_not_mist:
+    ; 3. Llama 3: <|begin_of_text|><|start_header_id|>role<|end_header_id|>\n\nbody<|eot_id|>
     cmp dword [tok_hdr_start],-1
     je .info_gen_not_l3
-    mov eax,1                            ; FAM_LLAMA3
-    jmp .info_gen_fam
+    mov dword [rdi+LLM_INFO_FAMILY_ID],1 ; FAM_LLAMA3
+    mov eax,[tok_hdr_start]
+    mov [rdi+LLM_INFO_TOK_IM_START],eax
+    mov eax,[tok_hdr_end]
+    cmp eax,-1
+    jne .info_l3_he
+    xor eax,eax
+.info_l3_he:
+    mov [rdi+LLM_INFO_TOK_MESSAGE],eax
+    jmp .info_gen_flags_chk
 .info_gen_not_l3:
+    ; 4. Gemma 2/3 / MedGemma: <bos><start_of_turn>role\nbody<end_of_turn>\n
     cmp dword [tok_sot],-1
-    je .info_gen_fam
-    mov eax,2                            ; FAM_GEMMA
-.info_gen_fam:
-    mov [rdi+LLM_INFO_FAMILY_ID],eax
+    je .info_gen_not_gemma
+    mov dword [rdi+LLM_INFO_FAMILY_ID],2 ; FAM_GEMMA
+    mov eax,[tok_sot]
+    mov [rdi+LLM_INFO_TOK_IM_START],eax
+    mov eax,[tok_eot_gemma]
+    cmp eax,-1
+    je .info_gen_flags_chk
+    mov [rdi+LLM_INFO_TOK_IM_END],eax
+    jmp .info_gen_flags_chk
+.info_gen_not_gemma:
+    ; 5. Phi-4: <|im_start|>role<|im_sep|>body<|im_end|>
+    cmp dword [tok_start],0
+    je .info_gen_def
+    cmp dword [tok_message],0
+    je .info_gen_def
+    mov dword [rdi+LLM_INFO_FAMILY_ID],8 ; FAM_PHI4
+    mov dword [rdi+LLM_INFO_TOK_BOS],0
+    mov eax,[tok_message]
+    mov [rdi+LLM_INFO_TOK_MESSAGE],eax
+    jmp .info_gen_flags_chk
+.info_gen_def:
+    mov dword [rdi+LLM_INFO_FAMILY_ID],0 ; FAM_QWEN_CHATML
+.info_gen_flags_chk:
     xor edx,edx
     cmp dword [tok_think],0
     je .info_gen_flags
@@ -986,11 +1054,6 @@ bm_llm_get_info:
     mov edx,1
 .info_gen_flags:
     mov [rdi+LLM_INFO_FLAGS],edx
-    mov eax,[tok_bos]
-    mov [rdi+LLM_INFO_TOK_BOS],eax
-    mov eax,[tok_eos]
-    mov [rdi+LLM_INFO_TOK_EOS],eax
-    mov dword [rdi+LLM_INFO_TOK_MESSAGE],0
     jmp .info_rest
 .info_muse:
     mov dword [rdi+LLM_INFO_FAMILY_ID],5 ; FAM_MUSE
@@ -1001,6 +1064,7 @@ bm_llm_get_info:
     mov [rdi+LLM_INFO_TOK_EOS],eax
     mov eax,[tok_message]
     mov [rdi+LLM_INFO_TOK_MESSAGE],eax
+    mov dword [rdi+LLM_INFO_TOK_TURN_END],0
 .info_rest:
     lea rax,[bm_model_short]
     mov [rdi+LLM_INFO_SHORT_PTR],rax

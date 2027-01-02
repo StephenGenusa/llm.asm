@@ -514,6 +514,10 @@ build/libtheme_test.so: tests/native_theme.asm os/theme.inc os/os_data.inc | bui
 	nasm -Werror -f elf64 $< -o build/native_theme.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_theme.o
 
+build/libchat_families_test.so: tests/native_chat_families.asm hal/llm_ops.inc os/chat_families.inc os/os_data.inc | build
+	nasm -Werror -f elf64 $< -o build/native_chat_families.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_chat_families.o
+
 build/libboot_menu_test.so: tests/native_boot_menu.asm drivers/nvidia_ga10x/q35_menu.inc | build
 	nasm -Werror -f elf64 $< -o build/native_boot_menu.o
 	ld -shared -Bsymbolic -z noexecstack -o $@ build/native_boot_menu.o
@@ -527,6 +531,9 @@ agent-harness-test: build/test_agent_harness tests/test_agent_harness.py
 
 theme-test: build/libtheme_test.so tests/test_theme.py
 	python3 tests/test_theme.py build/libtheme_test.so
+
+chat-families-test: build/libchat_families_test.so tests/test_chat_families.py
+	python3 tests/test_chat_families.py build/libchat_families_test.so
 
 boot-menu-test: build/libboot_menu_test.so tests/test_boot_menu.py
 	python3 tests/test_boot_menu.py build/libboot_menu_test.so

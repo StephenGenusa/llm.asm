@@ -12,6 +12,7 @@ pre_o200k_harmony: db 'o200k_harmony',0
 pre_gpt4o: db 'gpt-4o',0
 im_start: db '<|im_start|>'
 im_end: db '<|im_end|>'
+phi4_im_sep_s: db '<|im_sep|>'
 think: db '<think>'
 think_end: db '</think>'
 muse_bos_s: db '<|begin_of_text|>'
@@ -410,6 +411,7 @@ tokenizer_init:
 .qwen_specials:
     SPECIAL_ID im_start,12,tok_start
     SPECIAL_ID im_end,10,tok_end
+    PROBE_OPT phi4_im_sep_s,10,tok_message
     PROBE_OPT think,7,tok_think
     PROBE_OPT think_end,8,tok_think_end
     ret
