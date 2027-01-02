@@ -7,7 +7,7 @@
 **An LLM-programmable Ring-0 AI operating system and GPU inference engine written in pure x86-64 NASM and hand-assembled NVIDIA Ada/Ampere (`SM89`/`SM86`) SASS, tuned for the RTX 4090.**  
 Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux, zero CUDA, zero `nvidia.ko`, and zero `libc`** (and ships static zero-`libc`/zero-`libcuda.so` Linux binaries measuring up to **258 tok/s** greedy / **241 tok/s** sampled on **`Qwen4-35B-A3B`** with adaptive K=1 MTP, `64K` context in 24 GB VRAM) while writing, verifying, and hot-reloading persistent Ring-0 Tiny-C apps, libraries, and callable tools in a split-pane framebuffer.
 
-> **Extended RTX 4090 (`SM89`) & Multi-Model Edition** built on [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) — adds 19 LLM architectures & SentencePiece, native SM89 FP8 KV & `Q5_0`/`MXFP4` SASS, writable USB FAT32 persistence, a 31-model UEFI boot menu, and an expanded Tier 3 Tiny-C OS ([see full feature comparison](#what-this-edition-adds-over-upstream)).
+> **Extended RTX 4090 (`SM89`), Vision (`mmproj`) & Multi-Model Edition** built on [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) — adds native multimodal Vision (`gemma3` SigLIP & `qwen3vl_merger` in pure NASM + SASS), 19 LLM architectures & SentencePiece, native SM89 FP8 KV & `Q5_0`/`MXFP4` SASS, writable USB FAT32 persistence, a 31-model UEFI boot menu, and an expanded Tier 3 Tiny-C OS ([see full feature comparison](#what-this-edition-adds-over-upstream)).
 
 [![Architecture](https://img.shields.io/badge/arch-x86--64%20NASM%20%2B%20SM89%2FSM86%20SASS-38bdf8?style=flat-square)](00-engine/)
 [![Boot](https://img.shields.io/badge/boot-UEFI%20Ring--0%20%7C%20Zero%20Linux-4ade80?style=flat-square)](00-engine/baremetal/)
@@ -31,11 +31,12 @@ This repository extends [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm
 
 | Area | Additions Beyond Upstream `alesha-pro/llm.asm` |
 |---|---|
+| **Native Vision (`mmproj` VLM)** | Zero-libc, PIC-safe **PNG (full RFC 1951 inflate + all 5 filters), BMP, and PPM** image decoder + bilinear resizer (`host_img.inc`), **6 hand-assembled SM86/SM89 vision SASS kernels** (`k_gemm_f16_hmma_sm86`, `k_layernorm_rows`, `k_gelu_rows`, `k_vit_attn_bidir`, `k_vit_rope_2d`, `k_vit_pool_gemma3`), and a unified **`mmproj` ViT pipeline** (`host_vision.inc`) supporting **`gemma3`** (SigLIP 896×896) and **`qwen3vl_merger`** (Qwen3.5/3.6/3.8/4 dynamic 2D RoPE + 2×2 merger) — kept in sync across Linux CLI (`--mmproj`, `--image`, `/image`, `/vision`) and Bare-Metal UEFI (auto-detected 2nd-shard `mmproj` in `ASMLMENU`, binary USB FAT32 `/IMAGES/` & `/SHOTS/` loading, `/image <file|clear>`, `/vision`). |
 | **Models, Quants & Tokenizers** | **19 LLM architectures** (adds `Llama`, `Mistral3`, `Qwen2`, `Qwen3`/`Qwen3-MoE`, `SmolLM3`, `OLMo 2`, `Granite`/`Granite-MoE`, `Cohere2`, `Phi-3/4`, `Gemma 2/3`, `GLM-4`/`GLM-4-MoE`, `GPT-OSS`, `Qwen3.8`, and `Muse-Glimmer-1.5-30B`), native **SentencePiece (`LLAMA_VOCAB_TYPE_SPM`)**, `Q5_0`/`MXFP4`/`IQ3_S` SASS kernels, YaRN/linear RoPE, and **9 bare-metal chat templates** (Harmony, Mistral, Phi-4, Muse, Gemma, Llama 3, Qwen3/4, DeepSeek). |
-| **Writable USB FAT32 Persistence** | Pure-NASM xHCI USB mass-storage + FAT16/FAT32 driver (`LLM_ASM_DATA` partition) with UEFI RTC timestamps for persistent apps & docs (`/LLMASM`), saved libraries (`/LLMASM/*.H`), compaction checkpoints & transcripts (`/CHATS`), reply/code exports (`/EXPORTS`), prompt files (`/PROMPTS`), `F12`/`/screenshot` BMPs (`/SHOTS`), persistent UEFI NVRAM boot logs, and a **31-model UEFI boot menu** (`1`–`9`, `a`–`v`, 2-column layout). |
+| **Writable USB FAT32 Persistence** | Pure-NASM xHCI USB mass-storage + FAT16/FAT32 driver (`LLM_ASM_DATA` partition) with UEFI RTC timestamps for persistent apps & docs (`/LLMASM`), saved libraries (`/LLMASM/*.H`), compaction checkpoints & transcripts (`/CHATS`), reply/code exports (`/EXPORTS`), prompt files (`/PROMPTS`), binary images (`/IMAGES`, `/SHOTS`), `F12`/`/screenshot` BMPs (`/SHOTS`), persistent UEFI NVRAM boot logs, and a **31-model UEFI boot menu** (`1`–`9`, `a`–`v`, 2-column layout). |
 | **Enhanced Tier 1–3 Tiny-C & Agent Tools** | `struct`, nested structs, struct arrays, and `sizeof`; self-authored `#include "name.h"` libraries (`lib_*` with `lib_selftest()` pre-commit verification); headless callable C tools (`tool_run` / `on_tool` / `tool_out`); incremental `app_patch`; `<os.h>` graphics, fixed-point trig/math, `snprintf`, and RTC builtins; `64 KiB` (`8,192`-op) sandbox; `doc_write`/`doc_read` notes; plus pure-ASM UDP DNS + `http_get`. |
-| **RTX 4090 (`SM89`) Engine & Context** | Native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`), `Q8_0` KV auto-sizing, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), exact **sampled** K=1 MTP (`+34.6%` at `T=0.6`), batched `k_resident_hc_q8`, **`128K` context**, per-SKU SM count detection, and strict SM89 SASS auditing (`298` kernels / `83,966` slots / `0` errors). |
-| **Bare-Metal UX, Compaction & API** | Anchored context compaction (`/compact`, auto-compact, VRAM `bm_prefix` snapshots), `/effort` thinking budgets, `/undo` & `/retry` hybrid KV rollback, `/system`, `/prompt`, `/export`, live `/top-k`/`/top-p`/`/repeat-penalty`, prompt history & mid-line cursor editing; plus Linux CLI `--system`/`--system-file`/`-f`/`--stats` and OpenAI HTTP `tools`/`tool_calls` & `response_format: json_object`. |
+| **RTX 4090 (`SM89`) Engine & Context** | Native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`), `Q8_0` KV auto-sizing, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), exact **sampled** K=1 MTP (`+34.6%` at `T=0.6`), batched `k_resident_hc_q8`, **`128K` context**, per-SKU SM count detection, and strict SM89 SASS auditing (`304` kernels / `84,794` slots / `0` errors). |
+| **Bare-Metal UX, Compaction & API** | Anchored context compaction (`/compact`, auto-compact, VRAM `bm_prefix` snapshots), `/effort` thinking budgets, `/undo` & `/retry` hybrid KV rollback, `/system`, `/prompt`, `/export`, `/image`, `/vision`, live `/top-k`/`/top-p`/`/repeat-penalty`, prompt history & mid-line cursor editing; plus Linux CLI `--system`/`--system-file`/`-f`/`--stats`/`--mmproj`/`--image` and OpenAI HTTP `tools`/`tool_calls` & `response_format: json_object`. |
 
 ---
 
@@ -49,7 +50,7 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 
 ### Zero Stack, Cold Silicon to Tokens
 - **No Linux, No CUDA, No `nvidia.ko`, No `libc`:** Pure UEFI x86-64 Ring-0 bootloader ([`loader.asm`](00-engine/baremetal/loader.asm)) initializes private page tables, PCIe BAR0, AD102 VBIOS `FWSEC-FRTS`, SEC2, R610 GSP-RM firmware, `GMMU v2`, and Ada `0xC9C0` Compute / `0xC7B5` DMA channels (with full Ampere `0xC7C0` support preserved).
-- **Hand-Assembled `SM89`/`SM86` SASS:** **`83,966`** custom 128-bit instruction slots across **`298` kernels** with **`0` errors** across DP4A quantized GEMV (incl. `Q5_0`/`Q4_K`/`Q5_K`/`Q6_K`/`IQ4_XS`/`MXFP4` + dense `IQ3_S`), HMMA/IMMA Tensor Core prefill, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, Gated DeltaNet recurrence (including 2D-grid WY chunked prefill for non-power-of-2 `Hv` such as `Hv=48`), general `hdim=64/128/256` GQA/SWA attention with NORM/NEOX/NoPE/linear/YaRN RoPE, attention sinks, logit softcapping, `GeGLU`, clamped `SwiGLU` (`swiglu_oai`), and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
+- **Hand-Assembled `SM89`/`SM86` SASS:** **`84,794`** custom 128-bit instruction slots across **`304` kernels** with **`0` errors** across DP4A quantized GEMV (incl. `Q5_0`/`Q4_K`/`Q5_K`/`Q6_K`/`IQ4_XS`/`MXFP4` + dense `IQ3_S`), HMMA/IMMA Tensor Core prefill (`F16`/`BF16`/`Q8_0`/`Q4_K`/`Q5_K`/`Q6_K`), Vision ViT kernels (LayerNorm, tanh-GELU, bidirectional attention, 2D NEOX RoPE, 4×4 SigLIP pool + RMSNorm), prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, Gated DeltaNet recurrence (including 2D-grid WY chunked prefill for non-power-of-2 `Hv` such as `Hv=48`), general `hdim=64/128/256` GQA/SWA attention with NORM/NEOX/NoPE/linear/YaRN RoPE, attention sinks, logit softcapping, `GeGLU`, clamped `SwiGLU` (`swiglu_oai`), and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
 - **`64K`–`128K` Context in `24 GB` VRAM + Multi-Architecture Models & SentencePiece:** Runs **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + PLE N-gram table, MTP `blk.40`, 4-stream Hyper-Connections, `64K` FP16 KV) with exact greedy **and sampled** K=1 speculative verification; **`Qwen3.5` / `Qwen3.8`** dense & MoE models (`dim <= 8192`, `Hv=48` WY DeltaNet, NextN `--mtp`); **`Muse-Glimmer-1.5-30B`** (`UD-Q4_K_XL` / `UD-IQ4_XS`, 39 SWA + 13 global NoPE, `inkling2`); and **15 general Tier 1 & Tier 2 LLM families** — **`Llama`**, **`Mistral3`**, **`Qwen2`**, **`Qwen3` / `Qwen3-MoE`**, **`SmolLM3`**, **`OLMo 2`**, **`Granite` / `Granite-MoE`**, **`Cohere2`**, **`Phi-3/4`**, **`Gemma 2/3`**, **`GLM-4` / `GLM-4-MoE`**, and **`GPT-OSS`** (`Q5_0` + `MXFP4` + YaRN + sinks + Harmony framing) — with native **SentencePiece (`LLAMA_VOCAB_TYPE_SPM`)** and GPT-2/Tekken/Harmony BPE tokenizers (up to `266,240` vocab), all bootable on a single USB drive with a **31-model UEFI boot menu** (`1`–`9`, `a`–`v`, automatic 2-column layout above 14 models).
 
 </td>
@@ -96,7 +97,7 @@ All primary benchmarks below were measured on a single **NVIDIA GeForce RTX 4090
 | **Sampled Decode (`T=0.6`, Prose)** | **`195.64 tok/s`** | Exact sampled K=1 verification (**+9.2%** vs `--no-mtp`, `256/256` exact parity) |
 | **Raw Decode (`tg64`, `--no-mtp`)** | **`186.60 tok/s`** | Batched `k_resident_hc_q8` + single-pass top-k + SM89 prefill L2 policies |
 | **Prompt Prefill (`pp128`)** | **`2,456.33 tok/s`** | **+4.57%** from prefill-scoped SM89 `L2::evict_first` + `LTC256B` (`BM_PREFILL_STEP=128`) |
-| **Custom SM89 SASS Audit** | **`298` kernels · `83,966` slots · `0` errors** | Verified by [`sass.py verify --arch SM89`](00-engine/tools/sass-toolchain/sass.py) (`--strict` 0 warnings on FP8, Muse & Tier 1/2/Q5_0/MXFP4 kernels) |
+| **Custom SM89 SASS Audit** | **`304` kernels · `84,794` slots · `0` errors** | Verified by [`sass.py verify --arch SM89`](00-engine/tools/sass-toolchain/sass.py) (`--strict` 0 warnings on FP8, Muse, Vision & Tier 1/2/Q5_0/MXFP4 kernels) |
 
 ### Additional Models Verified on RTX 4090 (`SM89`, 24 GB VRAM)
 
@@ -107,7 +108,8 @@ All primary benchmarks below were measured on a single **NVIDIA GeForce RTX 4090
 | **`Phi-4-14B`** (`phi3`, fused QKV + fused Gate/Up) | `Q4_K_M` (`8.9 GB`) | `FP16` / **`16K`** | **`95.8 tok/s`** | **`29.2 ms`** | `cl100k_base` BPE, NEOX partial RoPE |
 | **`Qwen3-8B`** / **`Qwen2.5-7B-Instruct`** (`qwen3` / `qwen2`) | `Q8_0` (`8.7` / `8.1 GB`) | `FP16` / **`32K`** | **`102.3` / `108.2 tok/s`** | **`37.4` / `34.7 ms`** | Per-head QK-norm (`qwen3`), GQA=7 + QKV biases (`qwen2`) |
 | **`Fimbulvetr-11B-v2`** (`llama`, Llama SentencePiece) | `Q4_K_M` (`6.5 GB`) | `FP16` / **`8K`** | **`120.8 tok/s`** | **`48.6 ms`** | Native score-ordered max-heap SPM BPE (`host_spm.inc`) |
-| **`MedGemma-1.5-4B-it`** (`gemma3`, 5:1 SWA, Gemma SPM) | `Q4_K_M` (`2.5 GB`) | `FP16` / **`128K`** | **`226.9 tok/s`** | **`9.5 ms`** | `vocab=262,208`, `GeGLU`, 4-norm, dual theta (`10k`/linear `8×`), QK-norm |
+| **`MedGemma-1.5-4B-it` + Vision** (`gemma3` + SigLIP `mmproj-F16`) | `Q4_K_M` (`2.5 GB`) + `mmproj` (`851 MB`) | `FP16` / **`128K`** | **`200.9 tok/s`** *(text `226.9`)* | **`43.5 ms`** *(text `9.5`)* | Full PNG decode + 896×896 27-layer SigLIP ViT + 4×4 pool + `vocab=262,208` Gemma SPM |
+| **`Qwen3.5-9B` + Vision** (`qwen35` + `qwen3vl_merger` `mmproj-F16`) | `Q4_K_M` (`5.6 GB`) + `mmproj` (`852 MB`) | `FP16` / **`64K`** | **`152.3 tok/s`** | **`57.5 ms`** | Full BMP/PNG decode + 27-layer ViT + 2D NEOX RoPE + 2×2 spatial merger |
 | **`Llama-3.2-3B-Instruct`** / **`granite-docling-258M`** (`llama`) | `Q4_K_M` / `BF16` | `FP16` / **`128K`** | **`332.7` / `315.3 tok/s`** | **`7.4` / `3.0 ms`** | Non-pow2 GQA=3, `hdim=64`, tied embeddings |
 | **`Muse-Glimmer-1.5-30B`** (30B Dense, 52L: 39 SWA + 13 Global) | `UD-Q4_K_XL` (`15.7 GB`) | `FP16` / **`64K`** | **`55.1 tok/s`** | **`51.9 ms`** | `156 MiB` fixed SWA ring buffer; `53.9 tok/s` thinking / `53.5 tok/s` `--no-think` via `llm-asm run` |
 | **`Muse-Glimmer-1.5-30B`** (30B Dense, mixed `IQ3_S` + `IQ4_XS` + `Q4_K`/`Q5_K`/`Q6_K`) | `UD-IQ4_XS` (`15.7 GB`) | `FP8` / **`128K`** | **`52.2 tok/s`** | **`85.0 ms`** | Native `k_gemv_iq3s` + DP4A `k_gemv_iq4xs_mmvq` + SM89 FP8 KV (`52.1 tok/s` at `64K` FP16) |
@@ -169,6 +171,7 @@ flowchart LR
 - `/temp 0..2` · `/top-k [1..1000]` · `/top-p [0.01..1.0]` · `/repeat-penalty [0.5..2.0]` — Tune live sampling parameters without resetting the KV cache
 - `/system [show|clear|<text>|load <file>]` · `/prompt <file>` — Set or load a custom system prompt (persists across `/clear` and `/compact`) or submit a multi-line UTF-8 prompt file from USB FAT32 (`/PROMPTS/` fallback supported)
 - `/undo` · `/retry` — Roll back the last turn (replaying the exact saved token prefix for hybrid DeltaNet + KV models) or regenerate the last prompt without `/clear`
+- `/image <file|clear>` · `/vision` — Load a binary `.png`/`.bmp`/`.ppm` from USB FAT32 (checks exact path, `/IMAGES/`, and `/SHOTS/`), encode on GPU via the attached `mmproj` shard, attach vision embeddings to the next user turn, or check vision status
 - `/export [code] <file>` — Save the last assistant reply (or last Markdown fenced code block with `code`) to `/EXPORTS/<file>` (or explicit `/DIR/FILE`) on USB FAT32
 - `/reset` — Factory reset: clears KV cache, chat log, custom system prompt, theme, RAM-FS apps, and Web UI; restores HUD, chat focus, default sampling, `effort=low`, and `tools=on`
 - `/clear` — Reset KV cache and clear chat log (keeps custom `/system` prompt)
@@ -221,11 +224,13 @@ make -C 00-engine/baremetal iso \
 # Single-GGUF models (e.g. Qwen3.5-35B-A3B, Qwen3.8, or Muse-Glimmer-1.5-30B):
 make -C 00-engine iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ad10x OUT=llm-asm-4090-35b.iso
 
-# Multi-model bootable USB (up to 31 models with boot-time 1-9/a-v picker; 2-column layout above 14):
+# Multi-model bootable USB (up to 31 models with boot-time 1-9/a-v picker; 2nd shard auto-detects PLE or vision mmproj!):
 bash 00-engine/baremetal/qwen35/pack_usb.sh \
   /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf llm-asm-4090-multi.img \
   00-engine/baremetal/build/BOOTX64_QWEN35.EFI 00-engine/baremetal/build/GSP.DAT \
   /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
+  --add /path/to/Qwen3.5-9B-Q4_K_M.gguf /path/to/Qwen3.5-9B-mmproj-F16.gguf "Qwen3.5-9B (Vision)" \
+  --add /path/to/medgemma-1.5-4b-it-Q4_K_M.gguf /path/to/medgemma-mmproj-F16.gguf "MedGemma-4B (Vision)" \
   --add /path/to/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf "" "Muse-Glimmer-1.5-30B" \
   --add /path/to/gpt-oss-20b-Q4_K_M.gguf "" "GPT-OSS-20B"
 
@@ -250,7 +255,7 @@ The PLE shard does not need one free block: when none is big enough, the loader 
 ```bash
 cd 00-engine
 make TARGET=nvidia-ad10x linux         # Builds RTX 4090 SM89 binaries (incl. --kv-fp8, adaptive MTP, L2 policies)
-make TARGET=nvidia-ad10x verify-sass   # Audits all 298 SM89 kernels (83,966 slots, 0 errors)
+make TARGET=nvidia-ad10x verify-sass   # Audits all 304 SM89 kernels (84,794 slots, 0 errors)
 make verify-static                     # Verifies 0 dynamic libs, 0 libc, non-executable RW stack
 make test-cpu                          # Runs HTTP server, CLI, and scheduler CPU test suites
 
@@ -266,9 +271,14 @@ make test-cpu                          # Runs HTTP server, CLI, and scheduler CP
 # Run Muse-Glimmer-1.5-30B (UD-Q4_K_XL or UD-IQ4_XS with IQ3_S) via unified llm-asm CLI up to 128K context:
 ./bin/llm-asm chat /path/to/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf -- --kv-fp16 --max-seq 65536 --no-think --stats
 
-# Run GPT-OSS-20B (Q5_0 + MXFP4 + YaRN + Harmony) or Gemma 3 / Llama / Mistral3 / Phi-4 directly on GPU:
+# Run multimodal Vision (PNG/BMP/PPM) on Qwen3.5/3.6/4 (qwen3vl_merger) or Gemma 3 / MedGemma (SigLIP):
+./bin/qwen35 -m /path/to/Qwen3.5-9B-Q4_K_M.gguf --mmproj /path/to/mmproj-F16.gguf \
+  --image photo.png --gpu 0 --stats -p "Describe this image."
+./bin/qwen35 -m /path/to/medgemma-1.5-4b-it-Q4_K_M.gguf --mmproj /path/to/mmproj-F16.gguf \
+  --gpu 0 --chat   # then use /image <path>, /image clear, and /vision interactively
+
+# Run GPT-OSS-20B (Q5_0 + MXFP4 + YaRN + Harmony) or Llama / Mistral3 / Phi-4 directly on GPU:
 ./bin/qwen35 -m /path/to/gpt-oss-20b-Q4_K_M.gguf --gpu 0 --kv-fp16 --max-seq 131072 --stats -p "Explain YaRN RoPE."
-./bin/qwen35 -m /path/to/MedGemma-1.5-4B-it-Q4_K_M.gguf --gpu 0 --kv-fp16 --stats -p "Summarize hypertension."
 
 # Or serve via OpenAI-compatible HTTP/1.1 + SSE API (with tools/tool_calls & response_format json_object):
 ./bin/llm-asm serve /path/to/model.gguf -- --port 8080
