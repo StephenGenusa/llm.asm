@@ -34,7 +34,9 @@ The default bind address is `127.0.0.1:8080`. Use `--port 0` for a kernel-select
 
 Text requests accept `model`, `max_tokens` (1–2048, default 64), `temperature` (0–2, default 1), `stream`, `stream_options.include_usage`, and `stop` (a string or up to four strings of 1–256 UTF-8 bytes). A supplied model ID must match the server's ID. The server forwards temperature to the adapter. The mock is deterministic.
 
-Chat accepts string content and the `system`, `user` and `assistant` roles. `--template chatml` is the default. `qwen3` adds the empty thinking block for a non-thinking response and handles previous assistant reasoning. `llama3` uses the beginning-of-text token, header delimiters, trimmed message content and end-of-turn tokens. This is a text-only API.
+Chat accepts string content and the `system`, `developer` (aliased to `system`), `user`, `assistant` (with optional `tool_calls` and `content: null`), and `tool` (`<tool_response>`) roles. `--template chatml` is the default. `qwen3` adds the empty thinking block for a non-thinking response and handles previous assistant reasoning. `llama3` uses the beginning-of-text token, header delimiters, trimmed message content and end-of-turn tokens. This is a text-only API.
+
+Chat also supports OpenAI function calling (`tools`, `tool_choice` = `"auto"` | `"none"` | `"required"` | named function) and JSON mode (`response_format`: `{"type": "text"}` | `{"type": "json_object"}`, mutually exclusive with active `tools`). When `tools` are active, function definitions are injected into the system turn and `<tool_call>` blocks in model output are extracted into OpenAI `tool_calls` (`finish_reason: "tool_calls"`) in both ordinary and SSE streaming responses. When `response_format: {"type": "json_object"}` is requested, `BEGIN` sets `ABI_FLAG_JSON` (bit 31 of `max_tokens`) so `qwen35 --serve-abi` enforces token-level JSON-object syntax via `json_gate.inc`.
 
 Ordinary responses include token usage and `usage.prompt_tokens_details.cached_tokens`. SSE delivers generated content as each token arrives. It can withhold bytes until a Unicode scalar or a possible stop sequence is resolved. Generation ends with a finish-reason chunk and `data: [DONE]`. With `include_usage`, a usage chunk with empty choices precedes the terminator. [OpenAI chat streaming reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 
@@ -62,7 +64,7 @@ The server starts one child as `adapter --model MODEL` and inherits the caller's
 
 | Command | Payload | Reply |
 | --- | --- | --- |
-| `BEGIN` | u32 maximum tokens, IEEE f32 temperature, up to 131072 bytes of rendered UTF-8 | `READY` with u32 prompt tokens and u32 cached tokens |
+| `BEGIN` | u32 maximum tokens (bit 31 = `ABI_FLAG_JSON` for JSON mode), IEEE f32 temperature, up to 131072 bytes of rendered UTF-8 | `READY` with u32 prompt tokens and u32 cached tokens |
 | `NEXT` | Empty | `TOKEN` with up to 4096 raw bytes from one decoded token, or empty `END` at EOS |
 | `CANCEL` | Empty | Empty `ACK` after dropping transient decode state |
 | Any command | | Empty `ERROR` ends a failed request |

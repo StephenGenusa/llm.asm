@@ -34,7 +34,7 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 ### Zero Stack, Cold Silicon to Tokens
 - **No Linux, No CUDA, No `nvidia.ko`, No `libc`:** Pure UEFI x86-64 Ring-0 bootloader ([`loader.asm`](00-engine/baremetal/loader.asm)) initializes private page tables, PCIe BAR0, AD102 VBIOS `FWSEC-FRTS`, SEC2, R610 GSP-RM firmware, `GMMU v2`, and Ada `0xC9C0` Compute / `0xC7B5` DMA channels (with full Ampere `0xC7C0` support preserved).
 - **Hand-Assembled `SM89`/`SM86` SASS:** **`77,185`** custom 128-bit instruction slots across **`254` kernels** with **`0` errors** across DP4A quantized GEMV, HMMA/IMMA Tensor Core prefill, prefill-scoped 72 MiB L2 cache policies (`-DSASS_SM89_L2POL`), native SM89 **FP8 (`E4M3`) KV cache** (`--kv-fp8`, `-DSASS_SM89_FP8`), batched `k_resident_hc_q8`, Gated DeltaNet recurrence, split-K attention, and MoE kernels ([`qwen35-moe/`](00-engine/kernels/sm86/qwen35-moe/)).
-- **`64K` Context in `24 GB` VRAM + Adaptive K=1 MTP:** Runs **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + PLE N-gram table, MTP `blk.40`, 4-stream Hyper-Connections) with exact greedy **and sampled** K=1 speculative verification on both Linux and bare-metal RTX 4090, plus automatic FP8 (`E4M3`) KV fallback when VRAM is tight (`1.00 B/elem` — 50% smaller than FP16).
+- **`64K`–`128K` Context in `24 GB` VRAM + Adaptive K=1 MTP:** Runs **`Qwen4-35B-A3B`** (`UD-IQ4_XS` + PLE N-gram table, MTP `blk.40`, 4-stream Hyper-Connections, `64K` FP16 KV) with exact greedy **and sampled** K=1 speculative verification on both Linux and bare-metal RTX 4090, and scales non-indexed models (such as `Qwen3.5-9B/27B/35B-A3B`) up to **`128K` (`131,072`) context** with automatic SM89 FP8 (`E4M3`) KV (`1.00 B/elem` — 50% smaller than FP16), fully compatible with the multi-model USB boot picker.
 
 </td>
 <td width="50%" valign="top">
@@ -128,14 +128,20 @@ flowchart LR
 | `F1` | Switch Right Pane to live `nvtop` GPU HUD (temp, P-state, PCIe link, VRAM, tok/s sparkline) |
 | `F2` | Switch Right Pane to RAM-FS App Launcher (`Up`/`Down` or `j`/`k` + `Enter`, or `1`–`9` to run) |
 | `F3` | Switch Right Pane to active C / Web app (preloaded with built-in `sysmon` on boot) |
-| `ESC` | Return focus to Left Chat pane |
+| `Up` / `Down` | Cycle 32-entry prompt history in the Chat input (preserves unsent draft) |
+| `Left`/`Right`/`Home`/`End`/`Del`/`Ctrl+A`/`E`/`U`/`K` | Mid-line cursor editing in the Chat input (`PgUp`/`PgDn`/`Home`/`End` scroll chat history when scrolled or idle) |
+| `ESC` | Stop active generation or return focus to Left Chat pane |
 
 #### Slash Commands
 - `/effort off|low|high|xhigh` · `/think` — Set native Qwen4 reasoning effort (`2048`/`4096`/`8192`-token thinking budget with automatic `</think>` cutoff) with live violet `[THINK]` streaming **while preserving the live KV cache**
-- `/reset` — Factory reset: clears KV cache, chat log, theme, RAM-FS apps, and Web UI; restores HUD, chat focus, `effort=low`, and `tools=on`
-- `/clear` — Reset KV cache and clear chat log
+- `/temp 0..2` · `/top-k [1..1000]` · `/top-p [0.01..1.0]` · `/repeat-penalty [0.5..2.0]` — Tune live sampling parameters without resetting the KV cache
+- `/system [show|clear|<text>|load <file>]` · `/prompt <file>` — Set or load a custom system prompt (persists across `/clear` and `/compact`) or submit a multi-line UTF-8 prompt file from USB FAT32 (`/PROMPTS/` fallback supported)
+- `/undo` · `/retry` — Roll back the last turn (replaying the exact saved token prefix for hybrid DeltaNet + KV models) or regenerate the last prompt without `/clear`
+- `/export [code] <file>` — Save the last assistant reply (or last Markdown fenced code block with `code`) to `/EXPORTS/<file>` (or explicit `/DIR/FILE`) on USB FAT32
+- `/reset` — Factory reset: clears KV cache, chat log, custom system prompt, theme, RAM-FS apps, and Web UI; restores HUD, chat focus, default sampling, `effort=low`, and `tools=on`
+- `/clear` — Reset KV cache and clear chat log (keeps custom `/system` prompt)
 - `/checkpoint [list|save on|off|save <name>|load <name>|delete <name>]` · `/transcript save <name>` — Save, list, restore, or export compaction checkpoints (`.CHK`) and plain-text transcripts (`.TXT`) on the USB data partition (`/checkpoint save` defaults to `off`)
-- `/tools` · `/apps` · `/hud` · `/focus` · `/stats` · `/net` · `/help` · `/shell` · `/reboot` · `/shutdown`
+- `/tools` · `/apps` · `/hud` · `/focus` · `/stats` · `/net` · `/help` · `/shell` · `/reboot` · `/shutdown` (every TUI turn also prints `[tok | tok/s | ttft ms | ctx]`)
 
 #### Built-In Agent Tools (`agent_harness.inc`)
 - `inspect_os()` — Live theme, GPU telemetry, IP address, active pane/app, and installed apps
@@ -204,14 +210,16 @@ make TARGET=nvidia-ad10x verify-sass   # Audits all 254 SM89 kernels (77,185 slo
 make verify-static                     # Verifies 0 dynamic libs, 0 libc, non-executable RW stack
 make test-cpu                          # Runs HTTP server, CLI, and scheduler CPU test suites
 
-# Run Qwen4-35B-A3B with default adaptive K=1 MTP (greedy or sampled):
+# Run Qwen4-35B-A3B with default adaptive K=1 MTP, custom system prompt, and per-turn stats:
 ./bin/qwen35 -m /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
-  --ple-gguf /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf --gpu 0 --chat
+  --ple-gguf /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf --gpu 0 \
+  --system "Be concise." --stats --chat
 
-# Run long-context Qwen3.5 with native SM89 FP8 (E4M3) KV cache (50% less KV VRAM):
-./bin/qwen35 -m /path/to/Qwen3.5-9B-Q4_K_M.gguf --gpu 0 --kv-fp8 --max-seq 65536 --chat
+# Run single-shot from files (-f / --prompt-file, --system-file) up to 128K context with SM89 FP8 KV:
+./bin/qwen35 -m /path/to/Qwen3.5-9B-Q4_K_M.gguf --gpu 0 --kv-fp8 --max-seq 131072 \
+  --system-file system.txt -f prompt.txt --stats
 
-# Or serve via OpenAI-compatible HTTP/1.1 + SSE API:
+# Or serve via OpenAI-compatible HTTP/1.1 + SSE API (with tools/tool_calls & response_format json_object):
 ./bin/llm-asm serve /path/to/model.gguf -- --port 8080
 ```
 
