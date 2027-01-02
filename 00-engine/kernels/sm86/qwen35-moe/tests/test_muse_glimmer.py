@@ -759,7 +759,7 @@ class TestMuseGlimmerGPU(unittest.TestCase):
             self.assertEqual(int(np.argmax(got)), int(np.argmax(ref_logits)))
 
     def test_iq4xs_full_gpu_parity(self):
-        """AtomicChat / Christadelphian IQ4_XS quant mix (all linear projections IQ4_XS)."""
+        """AtomicChat / Christadelphian IQ4_XS quant mix (all linear projections IQ4_XS, incl. B=1 DP4A nblks%16!=0)."""
         with tempfile.TemporaryDirectory() as td:
             gguf = Path(td) / "muse_iq4xs.gguf"
             model = build_muse_fixture(gguf, quant_mode="iq4xs", seed=303, sliding_window=8)
@@ -773,6 +773,14 @@ class TestMuseGlimmerGPU(unittest.TestCase):
             err = float(np.max(np.abs(got - ref_logits)))
             self.assertLess(err, 5e-2, f"IQ4_XS DP4A logit err {err:.5f}")
             self.assertEqual(int(np.argmax(got)), int(np.argmax(ref_logits)))
+            # B=1 decode with ffwidth=4352 (nblks=17, non-multiple of 16) exercises warp-uniform loop in k_gemv_iq4xs_mmvq
+            gguf_17 = Path(td) / "muse_iq4xs_17.gguf"
+            model_17 = build_muse_fixture(gguf_17, quant_mode="iq4xs", seed=304, dim=256, ffwidth=4352, nlayer=1, sliding_window=8)
+            ref_17 = muse_forward_fp64(model_17, [5])
+            got_17 = run_qwen35_logits(self.BIN, gguf_17, [5], ["--kv-fp32"], gpu=self.GPU)
+            err_17 = float(np.max(np.abs(got_17 - ref_17)))
+            self.assertLess(err_17, 0.1, f"IQ4_XS B=1 nblks=17 DP4A logit err {err_17:.5f}")
+            self.assertEqual(int(np.argmax(got_17)), int(np.argmax(ref_17)))
 
     def test_inkling2_tokenizer_and_muse_chat_framing(self):
         """Verify inkling2 3-digit chunking and Muse Spark Open chat framing (--encode)."""

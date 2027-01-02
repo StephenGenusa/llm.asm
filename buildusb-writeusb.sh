@@ -6,15 +6,16 @@
 #   MODEL   short name (see --list) or a path to a .gguf file. Several, separated by
 #           commas (qwen4,9b,0.8b), go on one drive: the machine then shows a menu at
 #           boot and starts the first one if no key is pressed. At most 9.
-#   DRIVE   sdX or /dev/sdX. Must be a whole USB disk (<= 64 GB). Leave it out
+#   DRIVE   sdX or /dev/sdX. Must be a whole USB disk (<= 256 GB). Leave it out
 #           when exactly one qualifying USB disk is plugged in. Internal disks
-#           and USB drives over 64 GB are refused.
+#           and USB drives over 256 GB are refused.
 #
 # Options:
 #   --target ad10x|ga10x   GPU family: ad10x = RTX 40xx (default), ga10x = RTX 30xx
 #   --no-log               don't save the boot log to NVRAM automatically
 #   --diag                 add the photographable bring-up dump (implies the log)
 #   --build-only           build the image, don't write it
+#   --out-dir DIR          directory for the built .img (default: scratch/usb)
 #   --data-mib N           size of the partition the OS saves to (apps), in MiB:
 #                          256 unless given, 16 or more, 0 for none
 #   --yes                  don't ask for confirmation before writing
@@ -33,7 +34,7 @@ BM="$REPO/00-engine/baremetal"
 HF="${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}"
 FIRMWARE="${FIRMWARE:-$HOME/.cache/llm.asm/firmware/610.43.02/gsp_ga10x.bin}"
 TEST_MODEL="${TEST_MODEL:-$REPO/models/qwen3-0.6b-q8_0.asmbin}"   # only feeds the build's test manifest
-OUT_DIR="$REPO/scratch/usb"
+OUT_DIR="${OUT_DIR:-$REPO/scratch/usb}"
 
 die()  { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -47,8 +48,10 @@ declare -A MODELS=(
     [4b]="Qwen3.5-4B Q8_0|models--unsloth--Qwen3.5-4B-GGUF/snapshots/*/Qwen3.5-4B-Q8_0.gguf|"
     [9b]="Qwen3.5-9B Q8_0|models--unsloth--Qwen3.5-9B-GGUF/snapshots/*/Qwen3.5-9B-Q8_0.gguf|"
     [qwen4]="Qwen4-35B-A3B UD-IQ4_XS + PLE n-gram|models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/*/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|models--alesha-pro--Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF/snapshots/*/ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf:models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/*/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
+    [muse]="Muse-Glimmer-1.5-30B UD-Q4_K_XL|models--unsloth--Muse-Glimmer-1.5-30B-GGUF/snapshots/*/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf|"
+    [muse-iq4]="Muse-Glimmer-1.5-30B UD-IQ4_XS|models--unsloth--Muse-Glimmer-1.5-30B-GGUF/snapshots/*/Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf|"
 )
-MODEL_ORDER=(0.8b 2b 4b 9b qwen4)
+MODEL_ORDER=(0.8b 2b 4b 9b qwen4 muse muse-iq4)
 
 first_match() {   # :-separated globs relative to $HF -> newest match or fail
     local pats pat m
@@ -72,6 +75,8 @@ resolve_model() {   # sets GGUF, PLE, MODEL_DESC, MODEL_TAG
         4|4b) key=4b ;;
         9|9b) key=9b ;;
         q4|qwen4|qwen4-35b|35b) key=qwen4 ;;
+        muse|muse-q4|muse-glimmer) key=muse ;;
+        muse-iq4|muse-iq4xs|muse-ud-iq4xs) key=muse-iq4 ;;
     esac
     if [[ -n ${MODELS[$key]+x} ]]; then
         IFS='|' read -r MODEL_DESC g p <<<"${MODELS[$key]}"
@@ -89,11 +94,11 @@ resolve_model() {   # sets GGUF, PLE, MODEL_DESC, MODEL_TAG
 }
 
 # ---------------------------------------------------------------------------
-# Drives: only whole USB disks <= 64 GiB, never the disk holding the running system
+# Drives: only whole USB disks <= 256 GiB, never the disk holding the running system
 # ---------------------------------------------------------------------------
-MAX_USB_BYTES=$((64 * 1024 * 1024 * 1024))
+MAX_USB_BYTES=$((256 * 1024 * 1024 * 1024))
 
-usb_disks() {   # NAME of every whole USB disk <= 64 GiB
+usb_disks() {   # NAME of every whole USB disk <= 256 GiB
     lsblk -bdn -o NAME,TYPE,SIZE,TRAN | awk -v max="$MAX_USB_BYTES" '$2=="disk" && $4=="usb" && $3+0>0 && $3+0<=max {print $1}'
 }
 
@@ -118,7 +123,7 @@ system_disks() {   # whole disks behind /, /boot, /boot/efi, /home and active sw
     printf '%s' "$disks" | awk 'NF' | sort -u
 }
 
-check_drive() {   # $1 = sdX -> dies unless it's a safe USB target (<= 64 GiB)
+check_drive() {   # $1 = sdX -> dies unless it's a safe USB target (<= 256 GiB)
     local d="$1" sz sys_disks
     [[ -b /dev/$d ]] || die "/dev/$d is not a block device"
     [[ $(lsblk -dn -o TYPE "/dev/$d") == disk ]] || die "/dev/$d is not a whole disk (give sdX, not a partition)"
@@ -126,7 +131,7 @@ check_drive() {   # $1 = sdX -> dies unless it's a safe USB target (<= 64 GiB)
     readlink -f "/sys/block/$d" | grep -q '/usb[0-9]*/' || die "/dev/$d is not on a USB bus in sysfs; refusing"
     sz=$(lsblk -bdn -o SIZE "/dev/$d") || die "could not determine size of /dev/$d; refusing"
     [[ $sz =~ ^[0-9]+$ ]] || die "unexpected size '$sz' for /dev/$d; refusing"
-    (( sz > 0 && sz <= MAX_USB_BYTES )) || die "/dev/$d is $(gb "$sz") (over 64 GB limit); refusing"
+    (( sz > 0 && sz <= MAX_USB_BYTES )) || die "/dev/$d is $(gb "$sz") (over 256 GB limit); refusing"
     sys_disks=$(system_disks) || die "could not determine system disks; refusing"
     if grep -qx "$d" <<<"$sys_disks"; then die "/dev/$d holds the running system; refusing"; fi
 }
@@ -202,8 +207,8 @@ list_drives() {
         (( n == 1 )) && printf "  %s<- used when you don't name a drive%s" "$G" "$N"
         echo
     done
-    (( any )) || echo "  ${Y}No USB drive (<= 64 GB) plugged in.${N} Plug one in, or use --build-only."
-    echo "  ${D}Internal disks and USB drives over 64 GB are never offered and are refused if named.${N}"
+    (( any )) || echo "  ${Y}No USB drive (<= 256 GB) plugged in.${N} Plug one in, or use --build-only."
+    echo "  ${D}Internal disks and USB drives over 256 GB are never offered and are refused if named.${N}"
 }
 
 list_all() {
@@ -226,7 +231,8 @@ usage() {
     echo "  --target ad10x|ga10x   GPU: ${C}ad10x${N} = RTX 40xx (default), ${C}ga10x${N} = RTX 30xx"
     echo "  --no-log               don't save the boot log to NVRAM (default: saved)"
     echo "  --diag                 add the photographable bring-up dump"
-    echo "  --build-only           build the image in scratch/usb/, don't write it"
+    echo "  --build-only           build the image in scratch/usb/ (or --out-dir), don't write it"
+    echo "  --out-dir DIR          directory for the built .img (default: scratch/usb)"
     echo "  --data-mib N           MiB for what the OS saves (apps): default 256, 0 for none"
     echo "  --yes                  skip the \"type the drive name\" confirmation"
     echo "  --list                 show only the models and drives"
@@ -253,6 +259,7 @@ while (( $# )); do
         --no-log) LOG="" ;;
         --diag) DIAG=1 ;;
         --build-only) BUILD_ONLY=1 ;;
+        --out-dir) shift; [[ -n ${1:-} ]] || die "--out-dir needs a directory path"; OUT_DIR="$1" ;;
         --data-mib) shift
                     [[ ${1:-} =~ ^[0-9]+$ ]] && (( 10#$1 == 0 || (10#$1 >= 16 && 10#$1 <= 2097048) )) \
                         || die "--data-mib takes 0 or a whole number of MiB from 16 to 2097048"

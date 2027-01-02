@@ -867,10 +867,12 @@ KERNEL k_gemv_q8_mmvq_small
     S_ISETP_U32_I CMP_GE, P1, R12, 2, CTRL_YLD(13)
     S_BRA .iq4xs_red, PRED_P1, CTRL_ALU(5)
 .iq4xs_nw4:
-    S_ISETP_U32_R CMP_GE, P1, R16, R18, CTRL_YLD(13)
+    S_LOP3_I R19, R16, 0xfffffffc, LOP3_AND, CTRL_ALU(6) ; warp_blk0 = blk & ~3 (warp-uniform!)
+    S_ISETP_U32_R CMP_GE, P1, R19, R18, CTRL_YLD(13)
     S_BRA .iq4xs_red, PRED_P1, CTRL_ALU(5)
 
 .iq4xs_loop:
+    S_ISETP_U32_R CMP_LT, P1, R16, R18, CTRL_YLD(13)   ; per-lane valid block predicate
     S_IMAD_WIDE_U32_I R20, R16, 136, R4, CTRL_ALU(1)   ; blk_ptr = row_base + blk*136
     S_SHL_I R19, R17, 4, CTRL_ALU(1)                   ; s * 16
     S_SHL_I R30, R16, 3, CTRL_ALU(6)                   ; blk * 8
@@ -884,19 +886,19 @@ KERNEL k_gemv_q8_mmvq_small
         %assign %%p (R44+4*%%b)
         S_IMAD_WIDE_U32_I %%p,R3,%%b,R32,CTRL_ALU(1)
         S_IMAD_WIDE_U32_I (%%p+2),R18,(64*%%b),R34,ALU
-        S_LDG_E_128 (R52+8*%%b),%%p,0,CTRL_WR(2,1)
-        S_LDG_E_128 (R56+8*%%b),%%p,16,CTRL_WR(2,1)
-        S_LDG_E (R83+%%b),(%%p+2),0,CTRL_WR(3,1)
+        S_LDG_E_128 (R52+8*%%b),%%p,0,CTRL_WR(2,1),PRED_P1
+        S_LDG_E_128 (R56+8*%%b),%%p,16,CTRL_WR(2,1),PRED_P1
+        S_LDG_E (R83+%%b),(%%p+2),0,CTRL_WR(3,1),PRED_P1
         S_MOV_R (R86+%%b),RZ,CTRL_ALU(1)
         %assign %%b %%b+1
     %endrep
     ; Issue all 6 global loads (8B aligned for block_iq4_xs, 16B aligned for xq)
-    S_LDG_E_64 R28, R20, 0, CTRL_WR(0, 1)              ; R28 = d|(scales_h<<16), R29 = scales_l
-    S_LDG_E_64 R24, R22, 8, CTRL_WR(1, 1)              ; q[0], q[1]
-    S_LDG_E_64 R26, R22, 16, CTRL_WR(1, 1)             ; q[2], q[3]
-    S_LDG_E_128 R36, R32, 0, CTRL_WR(2, 1)             ; u0[0..3]
-    S_LDG_E_128 R40, R32, 16, CTRL_WR(2, 1)            ; u1[0..3]
-    S_LDG_E R31, R34, 0, CTRL_WR(3, 4)                 ; d_x
+    S_LDG_E_64 R28, R20, 0, CTRL_WR(0, 1), PRED_P1     ; R28 = d|(scales_h<<16), R29 = scales_l
+    S_LDG_E_64 R24, R22, 8, CTRL_WR(1, 1), PRED_P1     ; q[0], q[1]
+    S_LDG_E_64 R26, R22, 16, CTRL_WR(1, 1), PRED_P1    ; q[2], q[3]
+    S_LDG_E_128 R36, R32, 0, CTRL_WR(2, 1), PRED_P1    ; u0[0..3]
+    S_LDG_E_128 R40, R32, 16, CTRL_WR(2, 1), PRED_P1   ; u1[0..3]
+    S_LDG_E R31, R34, 0, CTRL_WR(3, 4), PRED_P1        ; d_x
 
     S_MOV_R R30, RZ, CTRL_WAIT(15, 6)                  ; sumi = 0; wait all 6 loads
 
@@ -944,16 +946,17 @@ KERNEL k_gemv_q8_mmvq_small
         S_IMAD_R (R86+%%b),(R86+%%b),R19,RZ,CTRL_ALU(1)
         S_FMUL_R (R83+%%b),R21,(R83+%%b),ALU
         S_I2F_S32 (R86+%%b),(R86+%%b),ALU
-        S_FFMA_R (R44+%%b),(R83+%%b),(R86+%%b),(R44+%%b),CTRL_ALU(1)
+        S_FFMA_R (R44+%%b),(R83+%%b),(R86+%%b),(R44+%%b),CTRL_ALU(1),PRED_P1
         %assign %%b %%b+1
     %endrep
     S_IMAD_R R30, R30, R19, RZ, CTRL_ALU(6)            ; sumi * (ls - 32)
-    S_I2F_S32 R30, R30, CTRL_ALU(6)                    ; float(sumi * (ls - 32))
+    S_I2F_S32 R30, R30, CTRL_WR(3, 1)                  ; float(sumi * (ls - 32)) (XU -> bar 3)
     S_FMUL_R R21, R21, R31, CTRL_ALU(6)                ; d = d_w * d_x
-    S_FFMA_R R44, R21, R30, R44, CTRL_ALU(6)           ; acc += d * sumf
+    S_FFMA_R R44, R21, R30, R44, CTRL_WAIT(8, 6), PRED_P1 ; acc += d * sumf (wait bar 3)
 
     S_IADD3_R R16, R16, R2, RZ, CTRL_ALU(6)
-    S_ISETP_U32_R CMP_LT, P1, R16, R18, CTRL_YLD(13)
+    S_LOP3_I R19, R16, 0xfffffffc, LOP3_AND, CTRL_ALU(6) ; warp_blk0 = blk & ~3 (warp-uniform!)
+    S_ISETP_U32_R CMP_LT, P1, R19, R18, CTRL_YLD(13)
     S_BRA .iq4xs_loop, PRED_P1, CTRL_ALU(5)
 
 .iq4xs_red:
