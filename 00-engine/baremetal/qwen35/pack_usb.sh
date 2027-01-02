@@ -50,7 +50,7 @@ while (( $# )) && [[ "$1" != --* ]]; do
     pos=$((pos + 1))
     shift
 done
-MAX_MODELS=9                                   # the boot menu picks with keys 1-9
+MAX_MODELS=31                                  # the boot menu picks with keys 1-9, a-v (exact 4 KiB ASMLMENU capacity)
 M_GGUF=("$GGUF"); M_PLE=("$PLE_GGUF"); M_NAME=("$(basename "$GGUF" .gguf)")
 while (( $# )); do
     case "$1" in
@@ -239,4 +239,4 @@ done
 
 if (( DATA_MIB )); then DATA_NOTE="data partition ($DATA_MIB MiB)"; else DATA_NOTE="no data partition"; fi
 echo "Built UEFI GPT USB image $OUT_IMG ($((TOTAL_BYTES / 1024 / 1024)) MiB): ESP(1..101 MiB) + $DATA_NOTE + ${#M_GGUF[@]} model(s) from $((SUPER_OFF / 1024 / 1024)) MiB:"
-awk '{n=$5; for(i=6;i<=NF;i++) n=n" "$i; printf "  %d. %s: GGUF=%d MiB @ %s, PLE=%d MiB @ %s\n", NR, n, $1/1048576, $2, $3/1048576, $4}' "$MANIFEST"
+awk '{k=(NR<=9 ? sprintf("%d",NR) : sprintf("%c",97+NR-10)); n=$5; for(i=6;i<=NF;i++) n=n" "$i; printf "  %s. %s: GGUF=%d MiB @ %s, PLE=%d MiB @ %s\n", k, n, $1/1048576, $2, $3/1048576, $4}' "$MANIFEST"

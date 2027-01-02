@@ -220,6 +220,44 @@ class PackUsb(unittest.TestCase):
                 self.assertEqual(int(out), img.size)
         self.assertIn('--data-mib "$DATA_MIB"', script)        # and builds with the same number
 
+    def test_up_to_31_models_fit_and_32_are_refused(self):
+        # 15 models (crosses both 9-digit and 14-row 2-column thresholds)
+        opts15 = ["--data-mib", "16", "--name", "M01"]
+        for i in range(2, 16):
+            opts15 += ["--add", self.gguf2, "", f"M{i:02d}"]
+        img15, _, text15 = self.pack(*opts15, name="m15.img")
+        self.common(img15)
+        self.assertEqual(len(img15.models()), 15)
+        self.assertEqual(img15.models()[0][0], "M01")
+        self.assertEqual(img15.models()[14][0], "M15")
+        self.assertIn("a.", text15)
+
+        # 31 models (exact 4 KiB ASMLMENU superblock capacity: 128 + 31*128 = 4096)
+        opts31 = ["--data-mib", "16", "--name", "Model-01"]
+        for i in range(2, 32):
+            opts31 += ["--add", self.gguf2, "", f"Model-{i:02d}"]
+        img31, _, text31 = self.pack(*opts31, name="m31.img")
+        self.common(img31)
+        models31 = img31.models()
+        self.assertEqual(len(models31), 31)
+        self.assertEqual(models31[9][0], "Model-10")
+        self.assertEqual(models31[30][0], "Model-31")
+        self.assertIn("v.", text31)
+
+        # 32 models must be refused cleanly
+        opts32 = opts31 + ["--add", self.gguf2, "", "Model-32"]
+        img32, rc, text32 = self.pack(*opts32, name="m32.img", check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIsNone(img32)
+        self.assertIn("31", text32)
+
+    def test_flasher_supports_31_models_and_models_file_and_short_img_name(self):
+        script = (BM.parent.parent / "buildusb-writeusb.sh").read_text()
+        self.assertIn("--models-file", script)
+        self.assertIn("<= 31", script)
+        # Verify the superblock read-back check accounts for DATA_MIB (not hardcoded 104 MiB)
+        self.assertNotIn("chk=$(( 104*1024*1024 + 4096 ))", script)
+
     def test_sizes_it_refuses(self):
         for bad in ("15", "1", "-5", "abc", "", "16.5", "2097049", "2097100", "2097153"):  # under 16 MiB; no number; data end past 2 TiB
             with self.subTest(size=bad):

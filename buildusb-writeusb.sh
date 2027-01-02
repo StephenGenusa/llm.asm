@@ -4,8 +4,9 @@
 #   ./buildusb-writeusb.sh MODEL [DRIVE] [options]
 #
 #   MODEL   short name (see --list) or a path to a .gguf file. Several, separated by
-#           commas (qwen4,9b,0.8b), go on one drive: the machine then shows a menu at
-#           boot and starts the first one if no key is pressed. At most 9.
+#           commas (qwen4,9b,0.8b) or via --models-file, go on one drive: the machine
+#           then shows a menu at boot (keys 1-9, a-v) and starts the first one if no
+#           key is pressed. At most 31.
 #   DRIVE   sdX or /dev/sdX. Must be a whole USB disk (<= 256 GB). Leave it out
 #           when exactly one qualifying USB disk is plugged in. Internal disks
 #           and USB drives over 256 GB are refused.
@@ -16,6 +17,7 @@
 #   --diag                 add the photographable bring-up dump (implies the log)
 #   --build-only           build the image, don't write it
 #   --out-dir DIR          directory for the built .img (default: scratch/usb)
+#   --models-file FILE     read model names or .gguf paths (one per line, # comments ok)
 #   --data-mib N           size of the partition the OS saves to (apps), in MiB:
 #                          256 unless given, 16 or more, 0 for none
 #   --yes                  don't ask for confirmation before writing
@@ -233,7 +235,8 @@ usage() {
     echo "  --diag                 add the photographable bring-up dump"
     echo "  --build-only           build the image in scratch/usb/ (or --out-dir), don't write it"
     echo "  --out-dir DIR          directory for the built .img (default: scratch/usb)"
-    echo "  --data-mib N           MiB for what the OS saves (apps): default 256, 0 for none"
+    echo "  --models-file FILE     read model names or .gguf paths (one per line, # comments ok)"
+  echo "  --data-mib N           MiB for what the OS saves (apps): default 256, 0 for none"
     echo "  --yes                  skip the \"type the drive name\" confirmation"
     echo "  --list                 show only the models and drives"
     echo
@@ -248,7 +251,7 @@ usage() {
 # ---------------------------------------------------------------------------
 # Arguments
 # ---------------------------------------------------------------------------
-TARGET=nvidia-ad10x; LOG=1; DIAG=""; BUILD_ONLY=0; YES=0; MODEL_ARG=""; DRIVE=""
+TARGET=nvidia-ad10x; LOG=1; DIAG=""; BUILD_ONLY=0; YES=0; MODEL_ARG=""; MODELS_FILE=""; DRIVE=""
 while (( $# )); do
     case "$1" in
         --target) shift; case "${1:-}" in
@@ -260,6 +263,7 @@ while (( $# )); do
         --diag) DIAG=1 ;;
         --build-only) BUILD_ONLY=1 ;;
         --out-dir) shift; [[ -n ${1:-} ]] || die "--out-dir needs a directory path"; OUT_DIR="$1" ;;
+        --models-file) shift; [[ -n ${1:-} && -f $1 ]] || die "--models-file needs a readable file"; MODELS_FILE="$1" ;;
         --data-mib) shift
                     [[ ${1:-} =~ ^[0-9]+$ ]] && (( 10#$1 == 0 || (10#$1 >= 16 && 10#$1 <= 2097048) )) \
                         || die "--data-mib takes 0 or a whole number of MiB from 16 to 2097048"
@@ -268,25 +272,40 @@ while (( $# )); do
         --list|-l) list_all; exit 0 ;;
         -h|--help) usage; exit 0 ;;
         -*) die "unknown option $1" ;;
-        *) if [[ -z $MODEL_ARG ]]; then MODEL_ARG=$1
+        *) if [[ -z $MODEL_ARG && -z $MODELS_FILE ]]; then MODEL_ARG=$1
            elif [[ -z $DRIVE ]]; then DRIVE=${1#/dev/}
            else die "unexpected argument $1"; fi ;;
     esac
     shift
 done
-[[ -n $MODEL_ARG ]] || { usage; exit 0; }
+[[ -n $MODEL_ARG || -n $MODELS_FILE ]] || { usage; exit 0; }
 
 # One or more models; the first is the boot menu's default.
-[[ $MODEL_ARG != *, ]] || die "empty model name in '$MODEL_ARG'"
-IFS=',' read -ra _models <<<"$MODEL_ARG"
-(( ${#_models[@]} >= 1 && ${#_models[@]} <= 9 )) || die "give 1 to 9 models"
+_models=()
+if [[ -n $MODEL_ARG ]]; then
+    [[ $MODEL_ARG != *, ]] || die "empty model name in '$MODEL_ARG'"
+    IFS=',' read -ra _cli_models <<<"$MODEL_ARG"
+    _models+=("${_cli_models[@]}")
+fi
+if [[ -n $MODELS_FILE ]]; then
+    while IFS= read -r _line || [[ -n $_line ]]; do
+        _line="${_line%%#*}"
+        _line="${_line#"${_line%%[![:space:]]*}"}"
+        _line="${_line%"${_line##*[![:space:]]}"}"
+        [[ -n $_line ]] && _models+=("$_line")
+    done < "$MODELS_FILE"
+fi
+(( ${#_models[@]} >= 1 && ${#_models[@]} <= 31 )) || die "give 1 to 31 models"
 GGUFS=(); PLES=(); DESCS=(); TAGS=()
 for _m in "${_models[@]}"; do
-    [[ -n $_m ]] || die "empty model name in '$MODEL_ARG'"
+    [[ -n $_m ]] || die "empty model name in model list"
     resolve_model "$_m"
     GGUFS+=("$GGUF"); PLES+=("$PLE"); DESCS+=("$MODEL_DESC"); TAGS+=("$MODEL_TAG")
 done
 MODEL_TAG=$(IFS=+; echo "${TAGS[*]}")
+if (( ${#TAGS[@]} > 4 || ${#MODEL_TAG} > 80 )); then
+    MODEL_TAG="${#TAGS[@]}models-${TAGS[0]:0:40}"
+fi
 MODEL_DESC=$(IFS=,; echo "${DESCS[*]}"); MODEL_DESC=${MODEL_DESC//,/, }
 
 # Pick and check the drive before the (long) build, so a mistake fails fast.
@@ -380,10 +399,13 @@ info "Writing to /dev/$DRIVE"
 sudo dd if="$IMG" of="/dev/$DRIVE" bs=4M oflag=direct conv=fsync status=progress
 sync
 
-# Read back the boot partition and the model superblock (first 104 MiB + 4 KiB).
-info "Verifying the boot area"
-chk=$(( 104*1024*1024 + 4096 ))
-if cmp -n "$chk" "$IMG" <(sudo dd if="/dev/$DRIVE" bs=4M iflag=direct count=$(( (chk + 4194303) / 4194304 )) status=none); then
+# Read back the boot partition (first 101 MiB) and the 4 KiB ASMLGGUF superblock at SUPER_OFF.
+info "Verifying the boot area and model superblock"
+esp_chk=$(( 101*1024*1024 ))
+super_off=$(( (104 + DATA_MIB)*1024*1024 ))
+if cmp -n "$esp_chk" "$IMG" <(sudo dd if="/dev/$DRIVE" bs=4M iflag=direct count=$(( (esp_chk + 4194303) / 4194304 )) status=none) && \
+   cmp -n 4096 <(dd if="$IMG" bs=4096 skip=$(( super_off / 4096 )) count=1 status=none) \
+               <(sudo dd if="/dev/$DRIVE" bs=4096 iflag=direct skip=$(( super_off / 4096 )) count=1 status=none); then
     info "Done: /dev/$DRIVE holds $MODEL_DESC for $TARGET. Safe to remove."
 else
     die "read-back of /dev/$DRIVE differs from the image"

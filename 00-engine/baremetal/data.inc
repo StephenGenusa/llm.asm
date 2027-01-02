@@ -376,9 +376,6 @@ block_io_guid: dd 0x964e5b21
     db 0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b
 k_q35_loading: db `Loading GGUF via UEFI BlockIO: `,0
 k_q35_mib:     db ` MiB `,0
-k_q35_menu_head: db `\r\nModels on this drive:\r\n`,0
-k_q35_menu_ask:  db `Press a number to choose. Enter or no key for 10 seconds starts 1.\r\n`,0
-k_q35_menu_go:   db `Starting `,0
 k_q35_loaded:  db `GGUF v3 loaded into RAM OK!\r\n`,0
 %ifdef BM_DIAG
 k_dg_d1:  db `D1 VRAM MiB base `,0
