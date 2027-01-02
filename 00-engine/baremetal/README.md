@@ -1,6 +1,6 @@
 # Bare-metal GPU OS and R610 firmware builders
 
-The RTX 4090 (`AD102`, `TARGET=nvidia-ad10x`) and RTX 3090 (`GA102`, `TARGET=nvidia-ga10x`) paths boot from UEFI, start the signed GSP-RM firmware, create Ada/Ampere compute and DMA channels, and submit SM89/SM86 kernels for **Qwen3.5, Qwen3.8, Qwen4, and Muse-Glimmer 1.5** inference (including multi-model USB images via `pack_usb.sh --add` with a boot-time picker and automatic `FAM_QWEN_CHATML` / `FAM_QWEN4` / `FAM_MUSE` chat framing). `make qwen35-efi` builds `build/BOOTX64_QWEN35.EFI`. The root README records the hardware configurations, GGUF media commands and measured decode rates. [Hardware results and media instructions](../../README.md)
+The RTX 4090 (`AD102`, `TARGET=nvidia-ad10x`) and RTX 3090 (`GA102`, `TARGET=nvidia-ga10x`) paths boot from UEFI, start the signed GSP-RM firmware, create Ada/Ampere compute and DMA channels, and submit SM89/SM86 kernels for **Qwen3.5, Qwen3.8, Qwen4, Muse-Glimmer 1.5, and general Tier 1/2 GGUF LLM families** (`Llama`, `Mistral3`, `Qwen2/3/3-MoE`, `SmolLM3`, `OLMo 2`, `Granite/MoE`, `Cohere2`, `Phi-3/4`, `Gemma 2/3`, `GLM-4/MoE`, and `GPT-OSS` with `Q5_0`/`MXFP4`/YaRN + SentencePiece & BPE tokenizers), including multi-model USB images via `pack_usb.sh --add` / `buildusb-writeusb.sh --models-file` with a **31-model boot-time picker** (`1–9`, `a–v`, automatic 2-column layout above 14 models). `make qwen35-efi` builds `build/BOOTX64_QWEN35.EFI`. The root README records the hardware configurations, GGUF media commands and measured decode rates. [Hardware results and media instructions](../../README.md)
 
 ## LAN console and API
 
@@ -88,11 +88,11 @@ Tests: `make build/test_usb_msc && build/test_usb_msc` runs the driver against a
 |---|---|---|
 | `LLM_ASM_ESP` | 1 MiB, 100 MiB long | FAT32 EFI system partition: the loader and `GSP.DAT`. |
 | `LLM_ASM_DATA` | 104 MiB, `--data-mib` MiB long (`DATA_MIB=` for make; 256 unless given) | An empty FAT volume (FAT32 from 64 MiB, FAT16 under that) for what the OS saves. Type "basic data", so other systems mount it. `--data-mib 0` leaves it out; the smallest is 16. |
-| `LLM_ASM_GGUF` | after it, to the end | The model table and the models, raw. |
+| `LLM_ASM_GGUF` | after it, to the end | The 4 KiB `ASMLGGUF`/`ASMLMENU` model table (up to **31 models**, selected at boot with `1–9` and case-insensitive `a–v`; switches automatically to a compact 2-column layout for 15–31 models so all entries fit on an 80×25 UEFI console) and the raw model payloads. |
 
-The loader reads the partition table of each disk and takes the partition named `LLM_ASM_GGUF`, so the data partition can have any size without a loader built for it. Where no partition has that name (the DVD image, which has no GPT) it looks at 104 MiB as before. An image made with `--data-mib 0` is laid out as images were before the data partition existed.
+The loader reads the partition table of each disk and takes the partition named `LLM_ASM_GGUF`, so the data partition can have any size without a loader built for it. Where no partition has that name (the DVD image, which has no GPT) it looks at 104 MiB as before. An image made with `--data-mib 0` is laid out as images were before the data partition existed. `buildusb-writeusb.sh` accepts comma-separated model lists or `--models-file <file>` (one model name or `.gguf` path per line, up to 31 models).
 
-Tests: `make pack-usb-test` builds images from stand-in files and reads them back with `sgdisk`, `fsck.fat`, mtools and by hand. `make data-part-test GGUF=...` packs a real image for each of four data partition sizes (256, 16, 1024, none) and boots it in QEMU, and boots one whose model partition has another name, which must be found at the fixed place.
+Tests: `make boot-menu-test` exercises `drivers/nvidia_ga10x/q35_menu.inc` natively across 1–31 models (`1–9`/`a–v`/`A–V`, 2-column 80×25 formatting, countdown pause/timeout, and OOB count clamping). `make pack-usb-test` builds images from stand-in files (up to 31 models and 32-model rejection) and reads them back with `sgdisk`, `fsck.fat`, mtools and by hand. `make data-part-test GGUF=...` packs a real image for each of four data partition sizes (256, 16, 1024, none) and boots it in QEMU, and boots one whose model partition has another name, which must be found at the fixed place.
 
 ### Files on the USB drive
 
