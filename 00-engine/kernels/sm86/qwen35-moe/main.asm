@@ -86,7 +86,7 @@ extern gpu_init,gpu_alloc,gpu_fill_qmd_base,gpu_submit_compute,gpu_wait_u64,gpu_
 %ifdef SASS_SM120
 extern gpu_qmd_to_v5
 %endif
-extern sys_openat_ro,sys_close,sys_fstat,sys_mmap_file,sys_write_all
+extern sys_openat_ro,sys_openat_wr,sys_close,sys_fstat,sys_mmap_file,sys_mmap_anon,sys_munmap,sys_write_all
 extern write_cstr,write_u64,write_f64_2dp,parse_f32,exp_f64
 extern sys_write_str,sys_print_u64,str_eq,str_len,parse_u64,sys_clock_ns
 extern sass_begin,sass_end
@@ -134,7 +134,8 @@ extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
 extern k_q8_planar
 extern k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
-extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
+extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86,k_gemm_f16_hmma_sm86
+extern k_layernorm_rows,k_gelu_rows,k_vit_attn_bidir,k_vit_rope_2d,k_vit_pool_gemma3
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
@@ -259,6 +260,7 @@ extern k_moe_down_q5k_q8_shared_2w_ef
 %endif
 section .rodata
 usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | -f FILE | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
+    db '  [--mmproj FILE] [--image FILE] [--dump-vis-emb FILE]',10
     db '  [--prompt-file FILE] [--system TEXT | --system-file FILE] [--stats]',10
 %ifdef INDEXED_MTP
     db '  [--mtp | --no-mtp] (--mtp: indexed Qwen4 IQ + PLE, greedy FP16 KV)',10
@@ -297,6 +299,9 @@ single_opt: db '--kv-fp32',0
 m_opt: db '-m',0
 model_opt: db '--model',0
 ple_gguf_opt: db '--ple-gguf',0
+mmproj_opt: db '--mmproj',0
+image_opt: db '--image',0
+dump_vis_opt: db '--dump-vis-emb',0
 no_mtp_opt: db '--no-mtp',0
 %ifdef INDEXED_MTP
 mtp_opt: db '--mtp',0
@@ -330,6 +335,9 @@ newline: db 10,0
 section .bss
 model_path: resq 1
 ple_path: resq 1
+mmproj_path: resq 1
+image_path: resq 1
+dump_vis_path: resq 1
 inspect: resb 1
 device: resd 1
 kv_half: resb 1
@@ -380,6 +388,9 @@ _start:
     OPTION m_opt,.model
     OPTION model_opt,.model
     OPTION ple_gguf_opt,.ple_gguf
+    OPTION mmproj_opt,.mmproj
+    OPTION image_opt,.image
+    OPTION dump_vis_opt,.dump_vis
     OPTION no_mtp_opt,.no_mtp
 %ifdef Q4_MIXED
 %ifdef Q4_SLOT_MTP
@@ -553,6 +564,18 @@ _start:
     call next_option
     mov [ple_path],rdi
     jmp .options
+.mmproj:
+    call next_option
+    mov [mmproj_path],rdi
+    jmp .options
+.image:
+    call next_option
+    mov [image_path],rdi
+    jmp .options
+.dump_vis:
+    call next_option
+    mov [dump_vis_path],rdi
+    jmp .options
 %ifdef INDEXED_MTP
 .mtp:
     mov byte [mtp_requested],1
@@ -700,6 +723,27 @@ _start:
 .ordinary:
 %endif
     call graph_alloc
+    ; Load optional mmproj vision encoder and encode optional --image
+    mov rdi,[mmproj_path]
+    test rdi,rdi
+    jz .no_vis_init
+    call vis_open_mmproj
+    mov rdi,[image_path]
+    test rdi,rdi
+    jz .no_vis_init
+    call vis_encode_image_file
+    test rax,rax
+    js .vis_img_err
+    mov [vis_pending_toks],eax
+    mov rdi,[dump_vis_path]
+    test rdi,rdi
+    jz .no_vis_init
+    call vis_dump_emb_file
+    jmp success
+.vis_img_err:
+    lea rdi,[vis_bad_img_msg]
+    jmp fatal
+.no_vis_init:
 %ifdef Q4_MIXED
     cmp byte [slots_on],0
     jne slot_loop
@@ -795,6 +839,7 @@ fatal:
 %include "gguf_qwen35.asm"
 %include "host_device.asm"
 %include "host_graph.asm"
+%include "host_vision.inc"
 %ifdef Q4_FUSE_HC_Q8
 %ifdef Q4_BATCH_TRACE
 ; Count actual kernel entries in the initial host image, before prefill

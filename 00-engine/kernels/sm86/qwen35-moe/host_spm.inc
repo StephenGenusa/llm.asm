@@ -248,9 +248,13 @@ spm_tokenizer_init:
     mov dword [tok_inst_start],-1
     mov dword [tok_inst_end],-1
     mov dword [tok_harmony_end],-1
+    mov dword [tok_vis_start],-1
+    mov dword [tok_vis_end],-1
 
     PROBE_OPT gemma_sot_s,15,tok_sot
     PROBE_OPT gemma_eot_s,13,tok_eot_gemma
+    PROBE_OPT vis_start_g_s,16,tok_vis_start
+    PROBE_OPT vis_end_g_s,14,tok_vis_end
     PROBE_OPT mistral_inst_s,6,tok_inst_start
     PROBE_OPT mistral_einst_s,7,tok_inst_end
     PROBE_OPT think,7,tok_think

@@ -222,6 +222,7 @@ load_qwen35_payloads:
     mov [q35_ple_off],rax
     mov qword [q35_ple_pa],0
     mov qword [q35_ple_va],0
+    mov qword [q35_vis_buf_pa],0
     mov dword [q35_ple_nseg],0
 
     ; Reserve RAM for the model and the PLE shard before reading anything, so a
@@ -241,6 +242,15 @@ load_qwen35_payloads:
     call q35_alloc_ple
     test rax,rax
     js .no_ram_ple
+    ; Reserve 32 MiB host RAM workspace in case the 2nd GGUF shard is a vision mmproj!
+    xor edi,edi
+    mov esi,2
+    mov edx,8192                        ; 32 MiB (8192 * 4 KiB)
+    lea rcx,[q35_vis_buf_pa]
+    boot_call 40
+    test rax,rax
+    jns .ram_ok
+    mov qword [q35_vis_buf_pa],0        ; non-fatal for pure PLE models
 .ram_ok:
 
     say k_q35_loading
@@ -806,6 +816,8 @@ ga102_run_qwen35:
 %endif
     lea rax,[bmlog_auto_flush]
     mov [rbx+248],rax                   ; ENV_LOG_FLUSH
+    mov rax,[q35_vis_buf_pa]
+    mov [rbx+256],rax                   ; ENV_VIS_HOST_BUF (32 MiB host RAM scratch)
     ; Jump into Qwen3.5 bare-metal engine at VA 0x400000!
     mov rdi,rbx
     mov eax,0x400000

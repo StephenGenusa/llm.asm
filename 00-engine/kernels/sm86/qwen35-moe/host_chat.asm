@@ -13,6 +13,16 @@ prompt_default: db 'Name the capital of France.',0
 clear_cmd: db '/clear',0
 quit_cmd: db '/quit',0
 stats_cmd: db '/stats',0
+vision_cmd: db '/vision',0
+img_clear_cmd: db '/image clear',0
+img_cmd_prefix: db '/image ',0
+vis_loaded_msg: db '[vision: encoded ',0
+vis_toks_msg: db ' tokens]',10,0
+vis_cleared_msg: db '[vision: cleared pending image]',10,0
+vis_stat_off: db '[vision: disabled (pass --mmproj FILE)]',10,0
+vis_stat_on: db '[vision: enabled | pending tokens = ',0
+vis_stat_end: db ']',10,0
+vis_err_msg: db '[vision: failed to encode image (load --mmproj first; supports BMP/PPM/PNG)]',10,0
 stats_pos: db 'position = ',0
 stats_max: db ' / ',0
 stats_linear: db ', DeltaNet layers = ',0
@@ -58,6 +68,8 @@ system_file_buf: resb TEXT_CAP
 remaining: resq 1
 next_id: resd 1
 processed: resq 1
+vis_split_off: resq 1
+vis_wrap_ids: resd 8
 chunk_input: resq 1
 chunk_remaining: resq 1
 chunk_sz: resq 1
@@ -404,6 +416,7 @@ build_turn:
     ja bad_vocab
     mov rdx,rax
     lea rdi,[text_ids]
+    mov qword [vis_split_off],0
     cmp byte [raw_mode],0
     je .user_content
     mov rsi,[prompt_text]
@@ -411,6 +424,11 @@ build_turn:
     jmp .done
 .user_content:
     mov rdi,[out_end]
+    mov rax,rdi
+    lea rcx,[text_ids]
+    sub rax,rcx
+    shr rax,2
+    mov [vis_split_off],rax
 .encode:
     mov rsi,[prompt_text]
     call encode_text
@@ -528,6 +546,109 @@ prefill_ids:
     jmp .loop
 .done:
     ret
+
+; Prefill precomputed GPU vision embeddings: RSI = gpu_va ([RDX, dim] f32), RDX = n_toks
+prefill_embeds:
+    push rbx
+    push r12
+    push r13
+    mov r12,rsi                     ; cur_va
+    mov r13,rdx                     ; remaining toks
+.pe_lp:
+    test r13,r13
+    jz .pe_done
+    mov rbx,[prefill_limit]
+    cmp r13,rbx
+    cmovb rbx,r13                   ; chunk_toks
+    mov [vis_inject_va],r12
+    xor esi,esi
+    mov rdx,rbx
+    call forward
+    mov qword [vis_inject_va],0
+    sub r13,rbx
+    mov rax,rbx
+    imul rax,[dim]
+    shl rax,2
+    add r12,rax
+    jmp .pe_lp
+.pe_done:
+    mov qword [vis_inject_va],0
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Prefill current turn (text_ids[0..processed]), splicing pending vision embeddings at vis_split_off.
+prefill_turn_with_vision:
+    cmp dword [vis_pending_toks],0
+    jne .with_vis
+    lea rsi,[text_ids]
+    mov rdx,[processed]
+    jmp prefill_ids
+.with_vis:
+    ; 1. Prefill turn header text_ids[0..vis_split_off)
+    mov rdx,[vis_split_off]
+    test rdx,rdx
+    jz .vis_open
+    lea rsi,[text_ids]
+    call prefill_ids
+.vis_open:
+    ; 2. Emit <start_of_image> or <|vision_start|> wrapper
+    lea rdi,[vis_wrap_ids]
+    cmp dword [vis_proj_type],VIS_PROJ_GEMMA3
+    jne .vo_q3
+    ; Gemma 3: "\n\n" + <start_of_image>
+    LITERAL double_lf,2
+    cmp dword [tok_vis_start],-1
+    je .vo_send
+    PUSH_ID tok_vis_start
+    jmp .vo_send
+.vo_q3:
+    cmp dword [tok_vis_start],-1
+    je .vo_send
+    PUSH_ID tok_vis_start
+.vo_send:
+    lea rsi,[vis_wrap_ids]
+    mov rdx,rdi
+    sub rdx,rsi
+    shr rdx,2
+    test rdx,rdx
+    jz .vis_emb
+    call prefill_ids
+.vis_emb:
+    ; 3. Prefill GPU vision embeddings!
+    mov rsi,[vis_emb_va]
+    mov edx,[vis_pending_toks]
+    call prefill_embeds
+    mov dword [vis_pending_toks],0
+    ; 4. Emit <end_of_image>\n\n or <|vision_end|> wrapper
+    lea rdi,[vis_wrap_ids]
+    cmp dword [tok_vis_end],-1
+    je .vc_nl
+    PUSH_ID tok_vis_end
+.vc_nl:
+    cmp dword [vis_proj_type],VIS_PROJ_GEMMA3
+    jne .vc_send
+    LITERAL double_lf,2
+.vc_send:
+    lea rsi,[vis_wrap_ids]
+    mov rdx,rdi
+    sub rdx,rsi
+    shr rdx,2
+    test rdx,rdx
+    jz .vis_tail
+    call prefill_ids
+.vis_tail:
+    ; 5. Prefill remaining user text + turn close + assistant open
+    mov rcx,[vis_split_off]
+    mov rdx,[processed]
+    sub rdx,rcx
+    test rdx,rdx
+    jz .vt_done
+    lea rsi,[text_ids+rcx*4]
+    call prefill_ids
+.vt_done:
+    ret
 run_turn:
     cmp dword [temperature],0
     jne run_sampled_turn
@@ -538,11 +659,17 @@ run_turn:
     mov qword [turn_gen],0
     mov rax,[max_seq]
     sub rax,[position]
-    cmp rax,[processed]
+    mov rcx,[processed]
+    mov edx,[vis_pending_toks]
+    add rcx,rdx
+    add rcx,8
+    cmp rax,rcx
     jb .full
     cmp qword [processed],0
     je .end
     ; Always populate sample_history[position..] (clamped to 131072) for repeat_penalty & SuffixDrafter
+    cmp dword [vis_pending_toks],0
+    jne .skip_hist_pf
     mov rdi,[position]
     mov rcx,[processed]
     lea rax,[rdi+rcx]
@@ -554,9 +681,7 @@ run_turn:
 .skip_hist_pf:
     call sys_clock_ns
     mov [turn_t0],rax
-    lea rsi,[text_ids]
-    mov rdx,[processed]
-    call prefill_ids
+    call prefill_turn_with_vision
     mov rax,[gen_count]
     mov [remaining],rax
     test rax,rax
@@ -758,6 +883,54 @@ chat_loop:
     COMMAND quit_cmd,success
     COMMAND clear_cmd,.clear
     COMMAND stats_cmd,.stats
+    COMMAND vision_cmd,.vision
+    COMMAND img_clear_cmd,.img_clear
+    ; Check "/image <path>" prefix in interactive --chat
+    cmp ebx,8
+    jb .chat_turn
+    lea rsi,[input_line]
+    cmp dword [rsi],'/ima'
+    jne .chat_turn
+    cmp word [rsi+4],'ge'
+    jne .chat_turn
+    cmp byte [rsi+6],' '
+    jne .chat_turn
+    lea rdi,[input_line+7]
+    call vis_encode_image_file
+    test rax,rax
+    js .img_fail
+    mov [vis_pending_toks],eax
+    lea rdi,[vis_loaded_msg]
+    call sys_write_str
+    mov edi,[vis_pending_toks]
+    call sys_print_u64
+    lea rdi,[vis_toks_msg]
+    call sys_write_str
+    jmp .read
+.img_fail:
+    lea rdi,[vis_err_msg]
+    call sys_write_str
+    jmp .read
+.img_clear:
+    mov dword [vis_pending_toks],0
+    lea rdi,[vis_cleared_msg]
+    call sys_write_str
+    jmp .read
+.vision:
+    cmp byte [vis_ready],0
+    jne .vis_on
+    lea rdi,[vis_stat_off]
+    call sys_write_str
+    jmp .read
+.vis_on:
+    lea rdi,[vis_stat_on]
+    call sys_write_str
+    mov edi,[vis_pending_toks]
+    call sys_print_u64
+    lea rdi,[vis_stat_end]
+    call sys_write_str
+    jmp .read
+.chat_turn:
     call run_turn
     jmp .read
 .clear:
@@ -921,15 +1094,15 @@ dump_logits:
     jne .prompt
     lea rsi,[first_id]
     mov edx,1
-    jmp .prefill
+    call prefill_ids
+    jmp .do_head
 .prompt:
     call build_turn
-    lea rsi,[text_ids]
     mov rdx,[processed]
     test rdx,rdx
     jz bad_vocab
-.prefill:
-    call prefill_ids
+    call prefill_turn_with_vision
+.do_head:
     call project_head
     call flush_graph
     mov rdi,[stage]

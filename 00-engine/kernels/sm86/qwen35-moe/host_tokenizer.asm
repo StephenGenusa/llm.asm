@@ -21,6 +21,10 @@ muse_eom_s: db '<|eom|>'
 muse_eot_s: db '<|eot|>'
 muse_start_s: db '<|start|>'
 muse_msg_s: db '<|message|>'
+vis_start_q_s: db '<|vision_start|>'
+vis_end_q_s: db '<|vision_end|>'
+vis_start_g_s: db '<start_of_image>'
+vis_end_g_s: db '<end_of_image>'
 tok_err: db 'Unsupported GGUF vocabulary or input length',10,0
 align 4
 %include "unicode.inc"
@@ -48,6 +52,8 @@ tok_bos: resd 1
 tok_eos: resd 1
 tok_eom: resd 1
 tok_message: resd 1
+tok_vis_start: resd 1
+tok_vis_end: resd 1
 is_inkling2: resb 1
 alignb 8
 section .text
@@ -346,6 +352,8 @@ tokenizer_init:
     mov dword [tok_inst_start],-1
     mov dword [tok_inst_end],-1
     mov dword [tok_harmony_end],-1
+    mov dword [tok_vis_start],-1
+    mov dword [tok_vis_end],-1
     mov byte [tok_add_bos],0
     mov byte [spm_add_space_prefix],0
     mov byte [spm_use_prefix],0
@@ -407,6 +415,10 @@ tokenizer_init:
     PROBE_OPT harmony_end_s,7,tok_harmony_end
     PROBE_OPT think,7,tok_think
     PROBE_OPT think_end,8,tok_think_end
+    PROBE_OPT vis_start_q_s,16,tok_vis_start
+    PROBE_OPT vis_end_q_s,14,tok_vis_end
+    PROBE_OPT vis_start_g_s,16,tok_vis_start
+    PROBE_OPT vis_end_g_s,14,tok_vis_end
     ret
 .qwen_specials:
     SPECIAL_ID im_start,12,tok_start
@@ -414,6 +426,8 @@ tokenizer_init:
     PROBE_OPT phi4_im_sep_s,10,tok_message
     PROBE_OPT think,7,tok_think
     PROBE_OPT think_end,8,tok_think_end
+    PROBE_OPT vis_start_q_s,16,tok_vis_start
+    PROBE_OPT vis_end_q_s,14,tok_vis_end
     ret
 .muse_specials:
     SPECIAL_ID muse_bos_s,17,tok_bos

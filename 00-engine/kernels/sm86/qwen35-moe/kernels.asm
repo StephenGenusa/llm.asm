@@ -1554,6 +1554,7 @@ KERNEL k_gemm_q4k_hmma_sm86
 %include "kernels_mtp_pair.asm"
 %include "kernels_muse.asm"
 %include "kernels_generic.asm"
+%include "kernels_vision.asm"
 %ifdef PROFILE_QMD
 KERNEL k_profile_marker
     FINISH

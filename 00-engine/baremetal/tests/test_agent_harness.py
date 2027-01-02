@@ -465,6 +465,40 @@ class AgentHarnessJsonTests(unittest.TestCase):
         self.assertIn("0.9", data["show_out"])
         self.assertIn("1.15", data["show_out"])
 
+    def test_slash_vision_and_image_commands(self):
+        data = self.run_tool("vision_cmds")
+        # Vision disabled -> /vision reports disabled, /image reports no mmproj
+        self.assertEqual(data["rc_vis_off"], 1)
+        self.assertIn("disabled", data["out_off"])
+        self.assertEqual(data["rc_img_off"], 1)
+        self.assertIn("no mmproj", data["out_img_off"])
+        # Vision enabled -> /image TEST.PNG loads from /IMAGES fallback preserving NUL bytes!
+        self.assertEqual(data["rc_img_ok"], 1)
+        self.assertEqual(data["enc_len"], 16)
+        self.assertEqual(data["enc_nul_ok"], 1)
+        self.assertEqual(data["pending_after_load"], 16)
+        self.assertIn("16 tokens", data["out_img_ok"])
+        # /vision reports enabled + 16 pending tokens
+        self.assertEqual(data["rc_vis_on"], 1)
+        self.assertIn("enabled", data["out_on"])
+        self.assertIn("16", data["out_on"])
+        # /image clear clears pending vision tokens
+        self.assertEqual(data["rc_img_clr"], 1)
+        self.assertEqual(data["pending_after_clr"], 0)
+        # Missing file leaves pending untouched & prints error
+        self.assertEqual(data["rc_img_miss"], 1)
+        self.assertIn("error", data["out_img_miss"])
+
+    def test_vision_turn_splicing_prefill_order(self):
+        data = self.run_tool("vision_turn_splice")
+        # Exact HAL call trace: T(header+sys), S(tok_vis_start), E(embeds), X(tok_vis_end), T(user_text+close+asst)
+        self.assertEqual(data["trace"], "TSEXT")
+        self.assertEqual(data["emb_toks"], 16)
+        self.assertEqual(data["emb_va"], 0x12345000)
+        self.assertEqual(data["vis_start_tok"], 255999)
+        self.assertEqual(data["vis_end_tok"], 256000)
+        self.assertEqual(data["pending_after_turn"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

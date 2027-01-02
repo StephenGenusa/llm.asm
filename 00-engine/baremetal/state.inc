@@ -332,7 +332,8 @@ bm_sys_cur:     resq 1
 bm_sys_end:     resq 1
 bm_vram_va_cur: resq 1
 bm_vram_va_mapped: resq 1
-q35_env:        resq 32
+q35_vis_buf_pa: resq 1                  ; 32 MiB host RAM workspace for mmproj vision (0 if none)
+q35_env:        resq 36
 ; --- llm.asm Split-Pane TUI & Live nvtop GPU HUD State ---
 vp_x0:          resd 1
 vp_x1:          resd 1
@@ -419,7 +420,7 @@ resb 4
 %ifdef QWEN35_ENGINE
 ; --- Self-Evolving Bare-Metal OS V1 State (HAL + Theme + WM + AppFS + Agent + TinyC) ---
 reserve_align 64
-llm_ops_table:      resq 12               ; LLM_OPS_TABLE_SIZE / 8 (hal/llm_ops.inc)
+llm_ops_table:      resq 14               ; LLM_OPS_TABLE_SIZE / 8 (hal/llm_ops.inc)
 llm_info_cur:       resb 128
 os_theme:           resb 96
 wm_last_tick_ms:    resq 1
@@ -505,7 +506,12 @@ agent_last_reply_len: resd 1
 agent_last_reply:   resb 65536
 %ifdef USB_MSC
 agent_prompt_file_buf: resb 16384
+agent_img_buf:      resb 4*1024*1024    ; 4 MiB binary read buffer for /image <file>
 %endif
+alignb 8
+agent_vis_pending_va: resq 1            ; GPU VA of encoded vision embeddings queued for next turn
+agent_vis_pending_toks: resd 1          ; >0 if an encoded image is queued for next user turn
+agent_vis_tok_tmp:  resd 1              ; 1-token scratch for <start_of_image>/<end_of_image>
 app_last_err:       resb 128
 app_tmp_meta:       resb 64
 reserve_align 64

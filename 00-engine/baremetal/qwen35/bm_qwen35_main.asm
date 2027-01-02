@@ -64,7 +64,8 @@ extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
 extern k_q8_planar
 extern k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
-extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
+extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86,k_gemm_f16_hmma_sm86
+extern k_layernorm_rows,k_gelu_rows,k_vit_attn_bidir,k_vit_rope_2d,k_vit_pool_gemma3
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
@@ -127,6 +128,7 @@ extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chun
 %define ENV_PLE_BASE        224
 %define ENV_PLE_SIZE        232
 %define ENV_SM_COUNT        240   ; per-SKU SM count from pci_ids.inc (0 = unknown -> 80)
+%define ENV_VIS_HOST_BUF    256   ; 32 MiB host RAM workspace for mmproj vision (0 if none)
 
 ; Shared HUD metrics struct offsets (matches ui/tui_hud.inc)
 %define HM_CTX_POS          0
@@ -156,6 +158,11 @@ extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chun
 %define LLM_OPS_SET_SAMPLING    72
 %define LLM_OPS_SET_JSON        80
 %define LLM_OPS_SET_REPEAT_PEN  88
+%define LLM_OPS_VISION_ENCODE   96
+%define LLM_OPS_PREFILL_EMBEDS  104
+%define LLM_FLAG_THINK          1
+%define LLM_FLAG_VISION         2
+%define LLM_FLAG_VIS_GEMMA3     4
 %define BM_DEF_TOP_P            __?float32?__(0.95)     ; Qwen's recommended thinking-mode settings
 %define BM_DEF_TOP_K            20
 %define BM_DEF_REPEAT_PEN       __?float32?__(1.05)     ; mild anti-loop penalty over last 64 tokens
@@ -181,6 +188,8 @@ extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chun
 %define LLM_INFO_TOK_EOS        108
 %define LLM_INFO_TOK_MESSAGE    112
 %define LLM_INFO_TOK_TURN_END   116
+%define LLM_INFO_TOK_VIS_S      120
+%define LLM_INFO_TOK_VIS_E      124
 
 global bm_qwen35_entry
 global sys_write_all
@@ -233,6 +242,8 @@ bm_qwen35_entry:
     call sys_write_str
     lea rdi,[k_dummy_path]
     call gg_open
+    mov qword [bm_mmproj_base],0
+    mov qword [bm_mmproj_size],0
     mov rax,[bm_env_ptr]
     mov rdi,[rax+ENV_PLE_BASE]
     mov rsi,[rax+ENV_PLE_SIZE]
@@ -240,6 +251,13 @@ bm_qwen35_entry:
     jz .bm_no_ple
     test rsi,rsi
     jz .bm_no_ple
+    call bm_is_mmproj_gguf
+    test eax,eax
+    jz .bm_is_ple
+    mov [bm_mmproj_base],rdi
+    mov [bm_mmproj_size],rsi
+    jmp .bm_no_ple
+.bm_is_ple:
     call gg_parse_ple_mem
 .bm_no_ple:
 %ifdef GSQ_MMQ
@@ -321,6 +339,11 @@ bm_qwen35_entry:
     mov rdx,1460*1024*1024              ; ~1.43 GiB IMMA Q8 planar views on 35B MoE
 .imma_est:
     add rcx,rdx
+    cmp qword [bm_mmproj_base],0
+    je .bm_no_vis_vram
+    add rcx,[bm_mmproj_size]
+    add rcx,400*1024*1024               ; mmproj weights + ViT activation buffers
+.bm_no_vis_vram:
     xor r8d,r8d                         ; r8 = free bytes available for KV
     cmp rbx,rcx
     jbe .ctx_floor_q8
@@ -506,6 +529,21 @@ bm_qwen35_entry:
     call sys_write_str
     call graph_alloc
 
+    ; Optional multimodal mmproj vision encoder upload (auto-detected on 2nd GGUF shard!)
+    cmp qword [bm_mmproj_base],0
+    je .bm_no_mmproj_load
+    mov rax,[bm_env_ptr]
+    mov rdi,[rax+ENV_VIS_HOST_BUF]
+    test rdi,rdi
+    jz .bm_no_mmproj_load
+    call vis_set_host_buf
+    lea rdi,[k_bm_vis_load]
+    call sys_write_str
+    mov rdi,[bm_mmproj_base]
+    mov rsi,[bm_mmproj_size]
+    call vis_load_mmproj_mem
+.bm_no_mmproj_load:
+
     lea rdi,[k_bm_ready]
     call sys_write_str
     call bm_log_flush                   ; milestone: weights uploaded
@@ -602,6 +640,10 @@ bm_qwen35_entry:
     mov [rbx+LLM_OPS_SET_JSON],rcx
     lea rcx,[bm_llm_set_repeat_pen]
     mov [rbx+LLM_OPS_SET_REPEAT_PEN],rcx
+    lea rcx,[bm_llm_vision_encode]
+    mov [rbx+LLM_OPS_VISION_ENCODE],rcx
+    lea rcx,[bm_llm_prefill_embeds]
+    mov [rbx+LLM_OPS_PREFILL_EMBEDS],rcx
 .skip_ops:
 
     ; Bring up bare-metal NIC + DHCPv4 AFTER 20.5 GiB GPU weight upload so
@@ -1076,6 +1118,264 @@ bm_llm_get_info:
     mov [rdi+LLM_INFO_TOK_TR_OPEN],eax
     mov eax,[bm_tok_tr_close]
     mov [rdi+LLM_INFO_TOK_TR_CLOSE],eax
+    mov eax,[tok_vis_start]
+    cmp eax,-1
+    jne .vis_s_ok
+    xor eax,eax
+.vis_s_ok:
+    mov [rdi+LLM_INFO_TOK_VIS_S],eax
+    mov eax,[tok_vis_end]
+    cmp eax,-1
+    jne .vis_e_ok
+    xor eax,eax
+.vis_e_ok:
+    mov [rdi+LLM_INFO_TOK_VIS_E],eax
+    cmp byte [vis_ready],0
+    je .vis_info_done
+    or dword [rdi+LLM_INFO_FLAGS],LLM_FLAG_VISION
+    cmp dword [vis_proj_type],1         ; VIS_PROJ_GEMMA3
+    jne .vis_info_done
+    or dword [rdi+LLM_INFO_FLAGS],LLM_FLAG_VIS_GEMMA3
+.vis_info_done:
+    ret
+
+; (rax=n_toks or -1, rdx=vis_emb_va) bm_llm_vision_encode(rdi=img_bytes, rsi=img_len)
+bm_llm_vision_encode:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    call vis_encode_image_mem
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; void bm_llm_prefill_embeds(rdi=emb_gpu_va, rsi=n_toks)
+bm_llm_prefill_embeds:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; cur_va
+    mov r13,rsi                         ; remaining toks
+.lp:
+    test r13,r13
+    jz .done
+    mov eax,BM_PREFILL_STEP
+    cmp r13,rax
+    cmova rax,rax
+    mov rbx,r13
+    cmp rbx,BM_PREFILL_STEP
+    jbe .sz_ok
+    mov ebx,BM_PREFILL_STEP
+.sz_ok:
+    mov [vis_inject_va],r12
+    xor esi,esi
+    mov rdx,rbx
+    call forward
+    mov qword [vis_inject_va],0
+    mov rax,[bm_env_ptr]
+    call [rax+ENV_NET_POLL_RX]
+    sub r13,rbx
+    mov rax,rbx
+    imul rax,[dim]
+    shl rax,2
+    add r12,rax
+    jmp .lp
+.done:
+    mov qword [vis_inject_va],0
+    mov rax,[bm_env_ptr]
+    mov rcx,[rax+ENV_HUD_METRICS]
+    mov rax,[position]
+    mov [rcx+HM_CTX_POS],rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; eax=1 if GGUF at (rdi=base, rsi=size) has general.type == "mmproj" or clip.projector_type, else 0.
+; Preserves rdi, rsi!
+bm_is_mmproj_gguf:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r13,rsi
+    xor eax,eax
+    cmp r13,24
+    jb .ret
+    cmp dword [r12],0x46554747          ; "GGUF"
+    jne .ret
+    lea r14,[r12+r13]                   ; end
+    mov r15,[r12+16]                    ; n_kv
+    lea rbx,[r12+24]                    ; cursor
+.kv_lp:
+    test r15,r15
+    jz .no
+    dec r15
+    lea rcx,[rbx+8]
+    cmp rcx,r14
+    ja .no
+    mov rbp,[rbx]                       ; key_len
+    lea rdx,[rbx+8]                     ; key_ptr
+    lea rbx,[rdx+rbp]
+    lea rcx,[rbx+4]
+    cmp rcx,r14
+    ja .no
+    mov r8d,[rbx]                       ; val_type
+    add rbx,4
+    ; Check if key == "clip.projector_type" (19) -> immediate YES!
+    cmp rbp,19
+    jne .chk_gt
+    push rdi
+    push rsi
+    mov rdi,rdx
+    lea rsi,[k_bm_clip_proj]
+    mov ecx,19
+    repe cmpsb
+    pop rsi
+    pop rdi
+    je .yes
+.chk_gt:
+    cmp r8d,8                           ; string
+    jne .skip_val
+    lea rcx,[rbx+8]
+    cmp rcx,r14
+    ja .no
+    mov r9,[rbx]                        ; str_len
+    lea r10,[rbx+8]
+    lea rbx,[r10+r9]
+    cmp rbx,r14
+    ja .no
+    ; Check key == "general.type" (12) && val == "mmproj" (6)
+    cmp rbp,12
+    jne .kv_lp
+    cmp r9,6
+    jne .kv_lp
+    push rdi
+    push rsi
+    mov rdi,rdx
+    lea rsi,[k_bm_gen_type]
+    mov ecx,12
+    repe cmpsb
+    jne .gt_ne
+    mov rdi,r10
+    lea rsi,[k_bm_mmproj]
+    mov ecx,6
+    repe cmpsb
+.gt_ne:
+    pop rsi
+    pop rdi
+    je .yes
+    jmp .kv_lp
+.skip_val:
+    ; Skip scalar/array value safely
+    cmp r8d,9
+    je .skip_arr
+    mov ecx,1
+    cmp r8d,2
+    je .s2
+    cmp r8d,3
+    je .s2
+    cmp r8d,4
+    je .s4
+    cmp r8d,5
+    je .s4
+    cmp r8d,6
+    je .s4
+    cmp r8d,10
+    je .s8
+    cmp r8d,11
+    je .s8
+    cmp r8d,12
+    je .s8
+    jmp .s_add
+.s2: mov ecx,2
+    jmp .s_add
+.s4: mov ecx,4
+    jmp .s_add
+.s8: mov ecx,8
+.s_add:
+    add rbx,rcx
+    cmp rbx,r14
+    ja .no
+    jmp .kv_lp
+.skip_arr:
+    lea rcx,[rbx+12]
+    cmp rcx,r14
+    ja .no
+    mov r9d,[rbx]                       ; elem_type
+    mov r10,[rbx+4]                     ; count
+    add rbx,12
+    cmp r9d,8
+    je .sa_str
+    mov ecx,1
+    cmp r9d,2
+    je .sa2
+    cmp r9d,3
+    je .sa2
+    cmp r9d,4
+    je .sa4
+    cmp r9d,5
+    je .sa4
+    cmp r9d,6
+    je .sa4
+    cmp r9d,10
+    je .sa8
+    cmp r9d,11
+    je .sa8
+    cmp r9d,12
+    je .sa8
+    jmp .sa_mul
+.sa2: mov ecx,2
+    jmp .sa_mul
+.sa4: mov ecx,4
+    jmp .sa_mul
+.sa8: mov ecx,8
+.sa_mul:
+    imul rcx,r10
+    add rbx,rcx
+    cmp rbx,r14
+    ja .no
+    jmp .kv_lp
+.sa_str:
+    test r10,r10
+    jz .kv_lp
+    dec r10
+    lea rcx,[rbx+8]
+    cmp rcx,r14
+    ja .no
+    mov rcx,[rbx]
+    lea rbx,[rbx+8+rcx]
+    cmp rbx,r14
+    ja .no
+    jmp .sa_str
+.yes:
+    mov eax,1
+    jmp .ret
+.no:
+    xor eax,eax
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
 
 ; Record rdx token ids at rsi into sample_history[position..] (the sampler's
@@ -1637,6 +1937,10 @@ k_bm_open:      db 'M3-Engine: Parsing GGUF v3 header in RAM...',10,0
 k_bm_init:      db 'M3-Engine: Building graph geometry & BPE tokenizer...',10,0
 k_bm_upload:    db 'M3-Engine: Uploading weights -> ', GPU_CARD, ' GDDR6X via 0xC7B5 DMA...',10,0
 k_bm_alloc:     db 'M3-Engine: Packing IMMA Q8 views, DeltaNet/KV states & decode graph...',10,0
+k_bm_vis_load:  db 'M3-Engine: Loading multimodal vision projector (mmproj) -> GDDR6X...',10,0
+k_bm_clip_proj: db 'clip.projector_type'
+k_bm_gen_type:  db 'general.type'
+k_bm_mmproj:    db 'mmproj'
 k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL ', GPU_CARD, ' (ZERO LINUX!) ***',10,0
 
 section .bss
@@ -1645,6 +1949,8 @@ bm_dg_ids:   resd 64
 bm_dg_line:  resb 16
 %endif
 bm_env_ptr:     resq 1
+bm_mmproj_base: resq 1
+bm_mmproj_size: resq 1
 bm_saved_rsp:   resq 1
 bm_chunk_in:    resq 1
 bm_chunk_rem:   resq 1
@@ -1686,6 +1992,7 @@ section .bss
 %include "host_graph.asm"
 %include "host_tokenizer.asm"
 %include "host_sampling.asm"
+%include "host_vision.inc"
 section .bss
 bm_json_state: resb JG_SIZE             ; where the reply is in its JSON object
 bm_json_try:   resb JG_SIZE             ; scratch copy for trying a candidate token

@@ -807,7 +807,7 @@ k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(sto
                    db 'Cmds: /reset /clear /compact [focus|auto on|off] /effort off|low|high|xhigh /think /temp 0..2 /top-k /top-p /repeat-penalty /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
                    db '      /system [show|clear|<text>|load <file>]  /undo  /retry  /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
-                   db '      /prompt <file>  /export [code] <file> (load prompt / save last reply or code block to USB FAT32)',10
+                   db '      /prompt <file>  /export [code] <file>  /image <file|clear>  /vision (prompts, exports & vision on USB FAT32)',10
                    db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
                    db '      /unload name (out of RAM when it is saved; the files stay)  /rename old > new',10
                    db '      /checkpoint [list|save on|off|save <name>|load <name>|delete <name>]  /transcript save <name>',10
@@ -878,7 +878,25 @@ k_os_exp_nocode:   db '[export: no fenced code block in last reply]',10,0
 k_os_exp_ok0:      db '[exported ',0
 k_os_exp_ok1:      db ' bytes -> ',0
 k_os_exp_err:      db '[export error: ',0
+k_os_images_dir:   db 'IMAGES',0
+k_os_shots_dir:    db 'SHOTS',0
 %endif
+k_os_c_vision:     db '/vision',0
+k_os_c_image:      db '/image',0
+k_os_c_image_sp:   db '/image ',0
+k_os_vis_off:      db '[vision: disabled (no mmproj loaded)]',10,0
+k_os_vis_on:       db '[vision: enabled',0
+k_os_vis_pend0:    db ' | pending image: ',0
+k_os_vis_pend1:    db ' tokens]',10,0
+k_os_vis_on_end:   db ' | no pending image]',10,0
+k_os_img_nomm:     db '[vision: no mmproj loaded]',10,0
+k_os_img_use:      db 'Usage: /image <file.png|bmp|ppm> | /image clear',10,0
+k_os_img_clr:      db '[vision: cleared pending image]',10,0
+k_os_img_ok0:      db '[vision: loaded ',0
+k_os_img_ok1:      db ' (',0
+k_os_img_ok2:      db ' tokens)]',10,0
+k_os_img_err:      db '[vision: error loading image: ',0
+k_os_img_dec_err:  db '[vision: failed to decode/encode image]',10,0
 k_os_sys_nl2:      db 10,10,0
 k_os_c_undo:       db '/undo',0
 k_os_c_retry:      db '/retry',0

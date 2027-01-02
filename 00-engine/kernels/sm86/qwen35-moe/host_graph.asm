@@ -6036,6 +6036,20 @@ emit_forward_layers:
     test rax,rax
     jnz .broadcast
 %endif
+    cmp qword [vis_inject_va],0
+    je .normal_embed
+    ; Multimodal vision prefill: copy [batch * dim] f32 directly from GPU vis_inject_va -> [sx]
+    mov rdi,[sx]
+    mov rsi,[vis_inject_va]
+    mov rax,[batch]
+    imul rax,[dim]
+    mov edx,eax
+    call emit_vram_copy
+    cmp byte [is_qwen4],0
+    je .emb_done
+    mov rax,[sx]
+    jmp .broadcast
+.normal_embed:
     call emit_embed
 %ifdef Q4_BATCH_WIDE
     cmp byte [body_baking],0
@@ -9911,11 +9925,14 @@ decode_step_and_head:
 
 ; Process a chunk at the current absolute position. RSI = host token IDs,
 ; EDX = token count. Uses persistent dec_pool when EDX == 1!
+; When [vis_inject_va] != 0, skips token ID validation/copy and injects GPU embeddings.
 forward:
     test edx,edx
     jz bad_shape
     cmp edx,CHUNK
     ja bad_shape
+    cmp qword [vis_inject_va],0
+    jne .vis_fwd_skip_ids
     xor ecx,ecx
 .ids:
     mov eax,[rsi+rcx*4]
@@ -9924,11 +9941,14 @@ forward:
     inc ecx
     cmp ecx,edx
     jb .ids
+.vis_fwd_skip_ids:
     mov [batch],rdx
     mov [mtp_fwd_ids],rsi
     mov [mtp_fwd_n],edx
     cmp byte [mtp_ready],0
     je .fwd_no_mtp_sync
+    cmp qword [vis_inject_va],0
+    jne .fwd_no_mtp_sync
     push rsi
     push rdx
     call mtp_sync_before_forward
@@ -9956,6 +9976,8 @@ forward:
     pop rsi
 %endif
 
+    cmp qword [vis_inject_va],0
+    jne .dynamic_batch_vis
     cmp byte [is_qwen4],0
     je .fwd_no_ple
     push rsi
@@ -9998,6 +10020,7 @@ forward:
     mov rdi,[token_ids_va]
     mov rcx,rdx
     rep movsd
+.dynamic_batch_vis:
     mov rdx,[state_va]
     mov ecx,[position]
     mov [rdx+4],ecx                 ; state[4] = start_pos
@@ -10032,6 +10055,8 @@ forward:
     call flush_graph
     cmp byte [mtp_ready],0
     je .fwdb_ret
+    cmp qword [vis_inject_va],0
+    jne .fwdb_ret
     jmp mtp_after_forward
 .fwdb_ret:
     ret

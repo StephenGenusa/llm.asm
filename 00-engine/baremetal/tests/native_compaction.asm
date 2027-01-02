@@ -617,7 +617,7 @@ k_f1000:                dd 1000.0
 
 section .bss
 alignb 64
-llm_ops_table:          resq 11
+llm_ops_table:          resb LLM_OPS_TABLE_SIZE
 llm_info_cur:           resb 128
 os_theme:               resb 96
 q35_hud_metrics:        resb HM_STRUCT_SZ

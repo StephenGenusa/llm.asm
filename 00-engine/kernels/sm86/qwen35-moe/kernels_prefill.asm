@@ -3803,3 +3803,77 @@ KERNEL k_gemm_bf16_hmma_sm86
 
 .bf16g_ep:
     EMIT_PF_GEMM_64x64_EPILOGUE bf16g
+
+; ============================================================================
+; P7. k_gemm_f16_hmma_sm86
+;     Ampere/Ada SM86/SM89 Tensor Core HMMA.16816.F32.F16 GEMM for F16 Weights
+;     (accelerates Vision Encoder / mmproj linear layers at full Tensor Core speed!).
+;     grid = (M / 64, ceil(B / 64), 1), block = 128, regs = 128, shmem = 0x4000, smem_cfg = 17
+; ============================================================================
+%macro EMIT_PF_F16_W_STORE 0
+    S_NOP               CTRL_WAIT(33, 1)                    ; wait bar 0 (W) + bar 5 (prev STS)
+    S_STS_128           R100, 0, R48, CTRL_RD(5, 1)
+    S_STS_128           R101, 0, R52, CTRL_RD(5, 2)
+%endmacro
+
+KERNEL k_gemm_f16_hmma_sm86
+    EMIT_PF_GEMM_64x64_SETUP
+
+    ; Advance g_blk_ptr by half * 16 * 2 = half * 32 bytes
+    S_SHL_I             R20, R14, 5, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R106, R20, 1, R106, CTRL_ALU(1)
+    S_SHF_R_U32_I       R111, R15, 5, CTRL_ALU(1)           ; n_steps = K / 32
+    S_MOV_I             R110, 0, CTRL_ALU(6)
+
+    ; --- Prologue ---
+    S_LDG_E_128         R48, R106, 0,  CTRL_WR(0, 1)
+    S_LDG_E_128         R52, R106, 16, CTRL_WR(0, 1)
+    S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
+    S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
+    S_LDG_E_128         R40, R104, 32, CTRL_WR(4, 1), PRED_P0
+    S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
+
+    EMIT_PF_F16_W_STORE
+    EMIT_PF_PACK_STORE_X16 16
+
+    S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
+    S_LOP3_I            R100, R100, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R101, R101, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R102, R102, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R103, R103, 0x2000, LOP3_XOR, CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_ALU(6)
+
+.f16g_lp:
+    S_IADD3_I           R110, R110, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P4, R110, R111, CTRL_YLD(13)
+    S_BRA               .f16g_no_pf, PRED_NP4, CTRL_ALU(5)
+
+    S_IMAD_WIDE_U32_I   R106, R112, 64, R106, CTRL_ALU(6)
+    S_LDG_E_128         R48, R106, 0,  CTRL_WR(0, 1)
+    S_LDG_E_128         R52, R106, 16, CTRL_WR(0, 1)
+    S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
+    S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
+    S_LDG_E_128         R40, R104, 32, CTRL_WR(4, 1), PRED_P0
+    S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
+
+.f16g_no_pf:
+    EMIT_PF_HMMA_64x64_BK32_DB
+    S_BRA               .f16g_ep, PRED_NP4, CTRL_ALU(5)
+
+    EMIT_PF_F16_W_STORE
+    EMIT_PF_PACK_STORE_X16 16
+
+    S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
+    S_LOP3_I            R96,  R96,  0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R97,  R97,  0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R98,  R98,  0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R99,  R99,  0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R100, R100, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R101, R101, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R102, R102, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R103, R103, 0x2000, LOP3_XOR, CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_BRA               .f16g_lp, PRED_PT, CTRL_ALU(5)
+
+.f16g_ep:
+    EMIT_PF_GEMM_64x64_EPILOGUE f16g

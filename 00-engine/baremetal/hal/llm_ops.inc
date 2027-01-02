@@ -33,7 +33,11 @@
 %define LLM_OPS_SET_JSON        80
 ; void(edi = repeat_penalty f32 bits; <=0 or non-finite = engine default 1.05)
 %define LLM_OPS_SET_REPEAT_PEN  88
-%define LLM_OPS_TABLE_SIZE      96
+; (rax=n_toks or -1, rdx=vis_emb_va) vision_encode(rdi=img_bytes, rsi=img_len)
+%define LLM_OPS_VISION_ENCODE   96
+; void prefill_embeds(rdi=emb_gpu_va, rsi=n_toks)
+%define LLM_OPS_PREFILL_EMBEDS  104
+%define LLM_OPS_TABLE_SIZE      112
 
 ; Model metadata struct filled by LLM_OPS_GET_INFO (128 bytes):
 %define LLM_INFO_NAME_PTR       0       ; u64 -> NUL-terminated dynamic GGUF name
@@ -57,7 +61,14 @@
 %define LLM_INFO_TOK_EOS        108     ; u32 -> optional <|end_of_text|> special stop token ID
 %define LLM_INFO_TOK_MESSAGE    112     ; u32 -> optional <|message|> / <|im_sep|> / <|end_header_id|> separator token ID
 %define LLM_INFO_TOK_TURN_END   116     ; u32 -> optional per-turn close token (Harmony <|end|>, Mistral [/INST])
+%define LLM_INFO_TOK_VIS_S      120     ; u32 -> optional <start_of_image> / <|vision_start|> token ID
+%define LLM_INFO_TOK_VIS_E      124     ; u32 -> optional <end_of_image> / <|vision_end|> token ID
 %define LLM_INFO_SIZE           128
+
+; LLM_INFO_FLAGS bits
+%define LLM_FLAG_THINK          1
+%define LLM_FLAG_VISION         2       ; mmproj loaded and ready for vision_encode/prefill_embeds
+%define LLM_FLAG_VIS_GEMMA3     4       ; 1 = Gemma 3 projector, 0 = Qwen3-VL merger
 
 ; Chat family IDs (shared with os/chat_families.inc)
 %define FAM_QWEN_CHATML         0
@@ -178,3 +189,23 @@ llm_hal_get_info:
 llm_hal_refresh_info:
     lea rdi,[llm_info_cur]
     jmp llm_hal_get_info
+
+; (rax=n_toks or -1, rdx=vis_emb_va) llm_hal_vision_encode(rdi=img_bytes, rsi=img_len)
+llm_hal_vision_encode:
+    mov rax,[llm_ops_table+LLM_OPS_VISION_ENCODE]
+    test rax,rax
+    jz .no_vis
+    jmp rax
+.no_vis:
+    mov rax,-1
+    xor edx,edx
+    ret
+
+; void llm_hal_prefill_embeds(rdi=emb_gpu_va, rsi=n_toks)
+llm_hal_prefill_embeds:
+    mov rax,[llm_ops_table+LLM_OPS_PREFILL_EMBEDS]
+    test rax,rax
+    jz .ret
+    jmp rax
+.ret:
+    ret

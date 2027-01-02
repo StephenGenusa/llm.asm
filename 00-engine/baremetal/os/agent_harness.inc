@@ -4767,7 +4767,11 @@ agent_run_tui_turn:
     mov byte [agent_need_im_end],0
 
 .emit_user:
-    ; Emit user message turn
+    ; Check if a vision image is queued for this turn!
+    cmp dword [agent_vis_pending_toks],0
+    jne .emit_user_vision
+
+    ; Emit text-only user message turn
     mov rdi,r12
     call ag_zlen
     mov rcx,rax
@@ -4777,6 +4781,68 @@ agent_run_tui_turn:
     mov r8,rbx
     mov r9,r15
     call chat_fam_emit_turn
+    sub r15,rax
+    shl rax,2
+    add rbx,rax
+    jmp .after_user
+
+.emit_user_vision:
+    ; Multimodal user turn:
+    ;   1. Append user turn open header to agent_tok_ids and prefill everything so far
+    mov rdi,[agent_fam_ptr]
+    mov esi,CHAT_ROLE_USER
+    mov rdx,rbx
+    mov rcx,r15
+    call chat_fam_emit_turn_open
+    sub r15,rax
+    shl rax,2
+    add rbx,rax
+    lea rdi,[agent_tok_ids]
+    mov rsi,rbx
+    sub rsi,rdi
+    shr rsi,2
+    test rsi,rsi
+    jz .vis_open_tok
+    call llm_hal_prefill
+.vis_open_tok:
+    ;   2. Optional <start_of_image> / <|vision_start|> special token
+    mov eax,[llm_info_cur+LLM_INFO_TOK_VIS_S]
+    test eax,eax
+    jz .vis_do_embeds
+    mov [agent_vis_tok_tmp],eax
+    lea rdi,[agent_vis_tok_tmp]
+    mov esi,1
+    call llm_hal_prefill
+.vis_do_embeds:
+    ;   3. Prefill precomputed GPU vision embeddings!
+    mov rdi,[agent_vis_pending_va]
+    mov esi,[agent_vis_pending_toks]
+    call llm_hal_prefill_embeds
+    ;   4. Optional <end_of_image> / <|vision_end|> special token
+    mov eax,[llm_info_cur+LLM_INFO_TOK_VIS_E]
+    test eax,eax
+    jz .vis_after_emb
+    mov [agent_vis_tok_tmp],eax
+    lea rdi,[agent_vis_tok_tmp]
+    mov esi,1
+    call llm_hal_prefill
+.vis_after_emb:
+    ; Consume pending image & mark history overflow (cannot text-replay vision embeddings)
+    mov dword [agent_vis_pending_toks],0
+    mov qword [agent_vis_pending_va],0
+    mov byte [agent_hist_overflow],1
+    ;   5. Reset agent_tok_ids cursor and emit user text body + turn close!
+    lea rbx,[agent_tok_ids]
+    mov r15d,32768
+    mov rdi,r12
+    call ag_zlen
+    mov rcx,rax
+    mov rdi,[agent_fam_ptr]
+    mov esi,CHAT_ROLE_USER
+    mov rdx,r12
+    mov r8,rbx
+    mov r9,r15
+    call chat_fam_emit_turn_body_close
     sub r15,rax
     shl rax,2
     add rbx,rax
@@ -5170,6 +5236,7 @@ os_main_run:
     call agent_hist_reset
     call compact_clear_tail
     mov dword [agent_last_reply_len],0
+    mov dword [agent_vis_pending_toks],0
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     call wm_clear_chat
@@ -6263,6 +6330,11 @@ os_main_run:
 
     lea rdi,[agent_input_buf]
     call agent_cmd_sampling
+    test eax,eax
+    jnz .os_lp
+
+    lea rdi,[agent_input_buf]
+    call agent_cmd_vision
     test eax,eax
     jnz .os_lp
 
@@ -7817,6 +7889,384 @@ agent_cmd_sampling:
 .no:
     xor eax,eax
 .ret:
+    pop r12
+    pop rbx
+    ret
+
+%ifdef USB_MSC
+; ----------------------------------------------------------------------------
+; agent_fat_read_bin_path(rdi=path_zstr, rsi=dst, edx=cap) -> eax=FAT_OK/err, edx=len
+; Exact binary read from USB FAT32 (NO NUL scrubbing!). For bare filenames
+; without '/', tries root -> /IMAGES/<name> -> /SHOTS/<name>.
+; Always restores FAT cwd to root before returning.
+; ----------------------------------------------------------------------------
+agent_fat_read_bin_path:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,40                          ; [rsp+0..31] segment scratch, [rsp+32] has_slash
+    mov r12,rdi                         ; path_zstr
+    mov r13,rsi                         ; dst
+    mov r14d,edx                        ; cap
+    xor r15d,r15d                       ; out len
+    test r14d,r14d
+    jz .bad_name
+
+.skip_sp:
+    mov al,[r12]
+    cmp al,' '
+    je .sp_inc
+    cmp al,9
+    jne .sp_done
+.sp_inc:
+    inc r12
+    jmp .skip_sp
+.sp_done:
+    cmp byte [r12],0
+    je .bad_name
+    mov rdi,r12
+    call ag_zlen
+    mov r15,rax
+.trim_end:
+    test r15,r15
+    jz .bad_name
+    mov al,[r12+r15-1]
+    cmp al,' '
+    je .te_dec
+    cmp al,9
+    je .te_dec
+    cmp al,13
+    je .te_dec
+    cmp al,10
+    jne .te_done
+.te_dec:
+    dec r15
+    jmp .trim_end
+.te_done:
+    ; Check if path contains any '/' or '\'
+    mov dword [rsp+32],0
+    xor ecx,ecx
+.chk_sl:
+    cmp rcx,r15
+    jae .chk_sl_done
+    mov al,[r12+rcx]
+    cmp al,'/'
+    je .mark_sl
+    cmp al,'\'
+    jne .chk_sl_n
+.mark_sl:
+    mov dword [rsp+32],1
+    jmp .chk_sl_done
+.chk_sl_n:
+    inc rcx
+    jmp .chk_sl
+.chk_sl_done:
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .out_err
+
+    xor ebp,ebp
+.lead_sl:
+    cmp rbp,r15
+    jae .bad_name_root
+    mov al,[r12+rbp]
+    cmp al,'/'
+    je .ls_inc
+    cmp al,'\'
+    jne .seg_lp
+.ls_inc:
+    inc rbp
+    jmp .lead_sl
+
+.seg_lp:
+    xor ecx,ecx
+.seg_cp:
+    cmp rbp,r15
+    jae .seg_end
+    mov al,[r12+rbp]
+    cmp al,'/'
+    je .seg_end
+    cmp al,'\'
+    je .seg_end
+    cmp ecx,31
+    jae .bad_name_root
+    mov [rsp+rcx],al
+    inc ecx
+    inc rbp
+    jmp .seg_cp
+.seg_end:
+    test ecx,ecx
+    jz .bad_name_root
+    mov byte [rsp+rcx],0
+    xor edx,edx
+.after_sl:
+    cmp rbp,r15
+    jae .seg_dispatch
+    mov al,[r12+rbp]
+    cmp al,'/'
+    je .asl_inc
+    cmp al,'\'
+    jne .seg_dispatch
+.asl_inc:
+    mov edx,1
+    inc rbp
+    jmp .after_sl
+.seg_dispatch:
+    cmp rbp,r15
+    jae .final_file
+    mov rsi,rsp
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .out_root
+    jmp .seg_lp
+
+.final_file:
+    test edx,edx
+    jnz .bad_name_root
+    mov rsi,rsp
+    mov rdi,r13
+    mov edx,r14d
+    call fat_read
+    test eax,eax
+    jz .read_ok
+    cmp eax,FAT_E_NOTFOUND
+    jne .out_root
+    cmp dword [rsp+32],0
+    jne .out_root
+    ; Fallback 1: /IMAGES/<name>
+    lea rsi,[k_os_images_dir]
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .try_shots
+    mov rsi,rsp
+    mov rdi,r13
+    mov edx,r14d
+    call fat_read
+    test eax,eax
+    jz .read_ok
+    ; Reset to root before trying /SHOTS
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+.try_shots:
+    ; Fallback 2: /SHOTS/<name>
+    lea rsi,[k_os_shots_dir]
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .nf_root
+    mov rsi,rsp
+    mov rdi,r13
+    mov edx,r14d
+    call fat_read
+    test eax,eax
+    jz .read_ok
+.nf_root:
+    mov eax,FAT_E_NOTFOUND
+    xor r15d,r15d
+    jmp .out_root
+
+.read_ok:
+    mov r15d,edx
+    xor eax,eax
+    jmp .out_root
+
+.bad_name:
+    mov eax,FAT_E_NOTFOUND
+.out_err:
+    xor edx,edx
+    jmp .ret
+.bad_name_root:
+    mov eax,FAT_E_NOTFOUND
+    xor r15d,r15d
+.out_root:
+    push rax
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    pop rax
+    mov edx,r15d
+.ret:
+    add rsp,40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endif
+
+; ----------------------------------------------------------------------------
+; agent_cmd_vision(rdi=cmd_zstr) -> eax = 1 if /vision or /image handled, 0 else
+; Supports:
+;   /vision           -> show vision projector status + pending image tokens
+;   /image clear      -> discard pending image
+;   /image <file>     -> read PNG/BMP/PPM from USB FAT32 and encode on GPU
+; ----------------------------------------------------------------------------
+agent_cmd_vision:
+    push rbx
+    push r12
+    mov r12,rdi
+
+    ; Check "/vision"
+    lea rsi,[k_os_c_vision]
+    call tc_streq
+    test eax,eax
+    jz .chk_img
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    test dword [llm_info_cur+LLM_INFO_FLAGS],LLM_FLAG_VISION
+    jnz .vis_on
+    lea rdi,[k_os_vis_off]
+    call wm_chat_puts
+    jmp .done_ok
+.vis_on:
+    lea rdi,[k_os_vis_on]
+    call wm_chat_puts
+    mov eax,[agent_vis_pending_toks]
+    test eax,eax
+    jz .vis_none
+    lea rdi,[k_os_vis_pend0]
+    call wm_chat_puts
+    mov edi,[agent_vis_pending_toks]
+    call wm_chat_print_u64
+    lea rdi,[k_os_vis_pend1]
+    call wm_chat_puts
+    jmp .done_ok
+.vis_none:
+    lea rdi,[k_os_vis_on_end]
+    call wm_chat_puts
+    jmp .done_ok
+
+.chk_img:
+    mov rdi,r12
+    lea rsi,[k_os_c_image]
+    call tc_streq
+    test eax,eax
+    jnz .img_usage
+    mov rdi,r12
+    lea rsi,[k_os_c_image_sp]
+    mov ecx,7
+    call http_istarts
+    test eax,eax
+    jz .no
+
+    ; Trim leading spaces after "/image "
+    lea rbx,[r12+7]
+.skip_sp:
+    cmp byte [rbx],' '
+    jne .got_arg
+    inc rbx
+    jmp .skip_sp
+.got_arg:
+    cmp byte [rbx],0
+    je .img_usage
+
+    ; Check "/image clear"
+    mov rdi,rbx
+    lea rsi,[k_os_c_sys_clear]
+    call tc_streq
+    test eax,eax
+    jz .img_load
+    mov dword [agent_vis_pending_toks],0
+    mov qword [agent_vis_pending_va],0
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_clr]
+    call wm_chat_puts
+    jmp .done_ok
+
+.img_load:
+    test dword [llm_info_cur+LLM_INFO_FLAGS],LLM_FLAG_VISION
+    jnz .img_has_vis
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_nomm]
+    call wm_chat_puts
+    jmp .done_ok
+
+.img_has_vis:
+%ifdef USB_MSC
+    mov rdi,rbx
+    lea rsi,[agent_img_buf]
+    mov edx,4*1024*1024
+    call agent_fat_read_bin_path
+    test eax,eax
+    jnz .img_fat_err
+    test edx,edx
+    jz .img_dec_err
+    lea rdi,[agent_img_buf]
+    mov esi,edx
+    call llm_hal_vision_encode
+    test rax,rax
+    jle .img_dec_err
+    mov [agent_vis_pending_toks],eax
+    mov [agent_vis_pending_va],rdx
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_ok0]
+    call wm_chat_puts
+    mov rdi,rbx
+    call wm_chat_puts
+    lea rdi,[k_os_img_ok1]
+    call wm_chat_puts
+    mov edi,[agent_vis_pending_toks]
+    call wm_chat_print_u64
+    lea rdi,[k_os_img_ok2]
+    call wm_chat_puts
+    jmp .done_ok
+
+.img_fat_err:
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_err]
+    call wm_chat_puts
+    pop rax
+    call app_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    jmp .done_ok
+
+.img_dec_err:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_dec_err]
+    call wm_chat_puts
+    jmp .done_ok
+%else
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_nomm]
+    call wm_chat_puts
+    jmp .done_ok
+%endif
+
+.img_usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_img_use]
+    call wm_chat_puts
+
+.done_ok:
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    pop r12
+    pop rbx
+    ret
+.no:
+    xor eax,eax
     pop r12
     pop rbx
     ret

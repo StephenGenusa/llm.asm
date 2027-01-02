@@ -534,6 +534,181 @@ chat_fam_emit_turn:
     ret
 
 ; ----------------------------------------------------------------------------
+; chat_fam_emit_turn_open(rdi=fam_desc, esi=role, rdx=out_ids, rcx=max_ids)
+; -> rax = tokens_written
+; Emits ONLY the start-of-turn + role header + separator tokens (used before
+; splicing multimodal vision embeddings inside a user turn!).
+; ----------------------------------------------------------------------------
+chat_fam_emit_turn_open:
+    push rbx
+    push rbp
+    push r12
+    mov r12,rdi                         ; fam_desc
+    mov ebx,esi                         ; role
+    mov rbp,rdx                         ; orig out_ids
+    mov rsi,rdx                         ; cur out_ids
+    mov rdx,rcx                         ; rem_cap
+
+    test dword [r12+CF_FLAGS],CF_FLAG_MISTRAL
+    jz .im_start_std
+    cmp ebx,CHAT_ROLE_ASSISTANT
+    je .role_hdr
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_START]
+    test edi,edi
+    jz .role_hdr
+    call chat_push_tok
+    mov rsi,rax
+    jmp .role_hdr
+.im_start_std:
+    test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
+    jz .role_hdr
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_START]
+    test edi,edi
+    jz .role_hdr
+    call chat_push_tok
+    mov rsi,rax
+
+.role_hdr:
+    mov rdi,r12
+    mov eax,CF_USR_PRE_OFF
+    cmp ebx,CHAT_ROLE_SYSTEM
+    jne .chk_ast
+    mov eax,CF_SYS_PRE_OFF
+    jmp .get_rh
+.chk_ast:
+    cmp ebx,CHAT_ROLE_ASSISTANT
+    jne .get_rh
+    mov eax,CF_AST_PRE_OFF
+.get_rh:
+    push rsi
+    push rdx
+    mov esi,eax
+    call chat_fam_str
+    mov rdi,rax
+    pop rdx
+    pop rsi
+    call chat_enc_zstr
+    mov rsi,rax
+
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE | CF_FLAG_SEP_TOK
+    jz .done
+    mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
+    test edi,edi
+    jz .sep_nl2
+    call chat_push_tok
+    mov rsi,rax
+.sep_nl2:
+    test dword [r12+CF_FLAGS],CF_FLAG_LLAMA3
+    jz .done
+    lea rdi,[k_cf_nl2]
+    call chat_enc_zstr
+    mov rsi,rax
+.done:
+    mov rax,rsi
+    sub rax,rbp
+    shr rax,2
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; chat_fam_emit_turn_body_close(rdi=fam_desc, esi=role, rdx=text_ptr, rcx=text_len,
+;                               r8=out_ids, r9=max_ids) -> rax = tokens_written
+; Emits body + end-of-turn + separator (counterpart to chat_fam_emit_turn_open).
+; ----------------------------------------------------------------------------
+chat_fam_emit_turn_body_close:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    mov r12,rdi                         ; fam_desc
+    mov ebx,esi                         ; role
+    mov r13,rdx                         ; text_ptr
+    mov r14,rcx                         ; text_len
+    mov rbp,r8                          ; orig out_ids
+    mov rsi,r8                          ; cur out_ids
+    mov rdx,r9                          ; rem_cap
+
+    test r14,r14
+    jz .end_turn
+    test rdx,rdx
+    jz .end_turn
+    push rdx
+    push rsi
+    mov rdi,r13
+    mov rsi,r14
+    mov rdx,[rsp]
+    mov rcx,[rsp+8]
+    call llm_hal_encode
+    pop rsi
+    pop rdx
+    sub rdx,rax
+    shl rax,2
+    add rsi,rax
+
+.end_turn:
+    test dword [r12+CF_FLAGS],CF_FLAG_MISTRAL
+    jz .end_not_mistral
+    cmp ebx,CHAT_ROLE_ASSISTANT
+    je .end_mist_eos
+    mov edi,[llm_info_cur+LLM_INFO_TOK_TURN_END]
+    test edi,edi
+    jz .end_mist_chk_sys
+    call chat_push_tok
+    mov rsi,rax
+.end_mist_chk_sys:
+    cmp ebx,CHAT_ROLE_USER
+    je .turn_sep
+.end_mist_eos:
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .turn_sep
+    call chat_push_tok
+    mov rsi,rax
+    jmp .turn_sep
+.end_not_mistral:
+    test dword [r12+CF_FLAGS],CF_FLAG_HARMONY
+    jz .end_std
+    mov edi,[llm_info_cur+LLM_INFO_TOK_TURN_END]
+    test edi,edi
+    jnz .end_push
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .turn_sep
+    jmp .end_push
+.end_std:
+    test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
+    jz .turn_sep
+    mov edi,[llm_info_cur+LLM_INFO_TOK_IM_END]
+    test edi,edi
+    jz .turn_sep
+.end_push:
+    call chat_push_tok
+    mov rsi,rax
+
+.turn_sep:
+    push rsi
+    push rdx
+    mov rdi,r12
+    mov esi,CF_TURN_END_OFF
+    call chat_fam_str
+    mov rdi,rax
+    pop rdx
+    pop rsi
+    call chat_enc_zstr
+
+    sub rax,rbp
+    shr rax,2
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; chat_fam_emit_asst_open(rdi=fam_desc, esi=no_think, rdx=out_ids, rcx=max_ids)
 ; -> rax = tokens_written
 ; Opens an assistant generation turn (including optional <think>\n\n</think>\n\n).

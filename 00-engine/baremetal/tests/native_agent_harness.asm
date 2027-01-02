@@ -192,12 +192,26 @@ fat_cd:
     test edi,edi
     jnz .accept_dir
     push rdi
+    push rsi
     mov rdi,rsi
     lea rsi,[k_os_prompts_dir]
     call cstr_eq
+    pop rsi
+    pop rdi
+    test eax,eax
+    jnz .in_prompts
+    push rdi
+    push rsi
+    mov rdi,rsi
+    lea rsi,[k_os_images_dir]
+    call cstr_eq
+    pop rsi
     pop rdi
     test eax,eax
     jz .nf
+    mov dword [mock_fat_in_prompts],2
+    jmp .accept_dir
+.in_prompts:
     mov dword [mock_fat_in_prompts],1
 .accept_dir:
     push rdi
@@ -251,6 +265,8 @@ fat_read:
     push r13
     mov r12,rdi
     mov r13d,edx
+    cmp dword [mock_fat_in_prompts],2
+    je .chk_img
     cmp dword [mock_fat_in_prompts],1
     jne .nf
     push rsi
@@ -267,10 +283,23 @@ fat_read:
     pop rsi
     test eax,eax
     jnz .do_task
+    jmp .nf
+.chk_img:
+    push rsi
+    mov rdi,rsi
+    lea rsi,[k_mock_img_fname]
+    call cstr_eq
+    pop rsi
+    test eax,eax
+    jnz .do_img
 .nf:
     mov eax,FAT_E_NOTFOUND
     xor edx,edx
     jmp .done
+.do_img:
+    lea rsi,[k_mock_img_body]
+    mov ecx,K_MOCK_IMG_LEN
+    jmp .copy
 .do_sys:
     lea rsi,[k_mock_sys_body]
     mov ecx,K_MOCK_SYS_LEN
@@ -1194,6 +1223,18 @@ _start:
     call cstr_eq
     test eax,eax
     jnz run_sampling_cmds
+
+    mov rdi,r12
+    lea rsi,[k_cmd_vis_cmds]
+    call cstr_eq
+    test eax,eax
+    jnz run_vision_cmds
+
+    mov rdi,r12
+    lea rsi,[k_cmd_vis_splice]
+    call cstr_eq
+    test eax,eax
+    jnz run_vision_turn_splice
 
     jmp fail
 
@@ -3480,6 +3521,340 @@ run_sampling_cmds:
     mov eax,60
     syscall
 
+; Mock vision encode: records len, checks byte[8]==0 (NUL preserved!), returns 16 tokens @ 0x12345000
+mock_vis_encode:
+    mov [mock_vis_enc_len],esi
+    xor eax,eax
+    cmp esi,16
+    jb .no_nul
+    cmp byte [rdi+8],0
+    jne .no_nul
+    mov eax,1
+.no_nul:
+    mov [mock_vis_enc_nul_ok],eax
+    mov eax,16
+    mov edx,0x12345000
+    ret
+
+; Mock vision turn prefill tracker: records 'T' (text), 'S' (vis_start), 'X' (vis_end)
+mock_vis_prefill:
+    push rcx
+    push rdx
+    mov ecx,[mock_vis_trace_len]
+    cmp ecx,30
+    jae .done
+    mov al,'T'
+    cmp rsi,1
+    jne .store
+    mov edx,[rdi]
+    cmp edx,255999
+    jne .chk_e
+    mov al,'S'
+    mov [mock_vis_saw_s],edx
+    jmp .store
+.chk_e:
+    cmp edx,256000
+    jne .store
+    mov al,'X'
+    mov [mock_vis_saw_e],edx
+.store:
+    lea rdx,[mock_vis_trace]
+    mov [rdx+rcx],al
+    inc ecx
+    mov byte [rdx+rcx],0
+    mov [mock_vis_trace_len],ecx
+.done:
+    pop rdx
+    pop rcx
+    ret
+
+mock_vis_prefill_embeds:
+    mov [mock_vis_emb_va],rdi
+    mov [mock_vis_emb_toks],esi
+    mov ecx,[mock_vis_trace_len]
+    cmp ecx,30
+    jae .done
+    lea rdx,[mock_vis_trace]
+    mov byte [rdx+rcx],'E'
+    inc ecx
+    mov byte [rdx+rcx],0
+    mov [mock_vis_trace_len],ecx
+.done:
+    ret
+
+; Helper: copy wm_cap_buf to a local dest buffer (rdi) and reset wm_cap
+snap_wm_cap:
+    push rsi
+    push rcx
+    lea rsi,[wm_cap_buf]
+    mov ecx,[wm_cap_len]
+    cmp ecx,250
+    jbe .ok
+    mov ecx,250
+.ok:
+    rep movsb
+    mov byte [rdi],0
+    mov dword [wm_cap_len],0
+    mov byte [wm_cap_buf],0
+    pop rcx
+    pop rsi
+    ret
+
+run_vision_cmds:
+    mov dword [wm_cap_on],1
+    mov dword [wm_cap_len],0
+    mov dword [llm_info_cur+LLM_INFO_FLAGS],0
+    mov dword [agent_vis_pending_toks],0
+    mov qword [llm_ops_table+LLM_OPS_VISION_ENCODE],0
+
+    ; 1. /vision when disabled
+    lea rdi,[k_t_vis_cmd]
+    call agent_cmd_vision
+    mov [mock_vis_rc0],eax
+    lea rdi,[mock_vis_out0]
+    call snap_wm_cap
+
+    ; 2. /image TEST.PNG when disabled
+    lea rdi,[k_t_img_ok]
+    call agent_cmd_vision
+    mov [mock_vis_rc1],eax
+    lea rdi,[mock_vis_out1]
+    call snap_wm_cap
+
+    ; Enable vision + mock encoder
+    mov dword [llm_info_cur+LLM_INFO_FLAGS],LLM_FLAG_VISION
+    lea rax,[mock_vis_encode]
+    mov [llm_ops_table+LLM_OPS_VISION_ENCODE],rax
+
+    ; 3. /image TEST.PNG (resolves via /IMAGES/TEST.PNG, preserves NUL bytes!)
+    lea rdi,[k_t_img_ok]
+    call agent_cmd_vision
+    mov [mock_vis_rc2],eax
+    mov eax,[agent_vis_pending_toks]
+    mov [mock_vis_pend1],eax
+    lea rdi,[mock_vis_out2]
+    call snap_wm_cap
+
+    ; 4. /vision when enabled with pending tokens
+    lea rdi,[k_t_vis_cmd]
+    call agent_cmd_vision
+    mov [mock_vis_rc3],eax
+    lea rdi,[mock_vis_out3]
+    call snap_wm_cap
+
+    ; 5. /image clear
+    lea rdi,[k_t_img_clr]
+    call agent_cmd_vision
+    mov [mock_vis_rc4],eax
+    mov eax,[agent_vis_pending_toks]
+    mov [mock_vis_pend2],eax
+    mov dword [wm_cap_len],0
+
+    ; 6. /image MISSING.PNG
+    lea rdi,[k_t_img_miss]
+    call agent_cmd_vision
+    mov [mock_vis_rc5],eax
+    lea rdi,[mock_vis_out4]
+    call snap_wm_cap
+
+    ; Emit JSON report
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+16384]
+    lea rsi,[k_vc_j0]
+    call http_buf_puts
+    mov eax,[mock_vis_rc0]
+    call http_buf_u64
+    lea rsi,[k_vc_j1]
+    call http_buf_puts
+    lea rsi,[mock_vis_out0]
+    push rdi
+    mov rdi,rsi
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    call json_escape_append
+    lea rsi,[k_vc_j2]
+    call http_buf_puts
+    mov eax,[mock_vis_rc1]
+    call http_buf_u64
+    lea rsi,[k_vc_j3]
+    call http_buf_puts
+    lea rsi,[mock_vis_out1]
+    push rdi
+    mov rdi,rsi
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    call json_escape_append
+    lea rsi,[k_vc_j4]
+    call http_buf_puts
+    mov eax,[mock_vis_rc2]
+    call http_buf_u64
+    lea rsi,[k_vc_j5]
+    call http_buf_puts
+    mov eax,[mock_vis_enc_len]
+    call http_buf_u64
+    lea rsi,[k_vc_j6]
+    call http_buf_puts
+    mov eax,[mock_vis_enc_nul_ok]
+    call http_buf_u64
+    lea rsi,[k_vc_j7]
+    call http_buf_puts
+    mov eax,[mock_vis_pend1]
+    call http_buf_u64
+    lea rsi,[k_vc_j8]
+    call http_buf_puts
+    lea rsi,[mock_vis_out2]
+    push rdi
+    mov rdi,rsi
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    call json_escape_append
+    lea rsi,[k_vc_j9]
+    call http_buf_puts
+    mov eax,[mock_vis_rc3]
+    call http_buf_u64
+    lea rsi,[k_vc_j10]
+    call http_buf_puts
+    lea rsi,[mock_vis_out3]
+    push rdi
+    mov rdi,rsi
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    call json_escape_append
+    lea rsi,[k_vc_j11]
+    call http_buf_puts
+    mov eax,[mock_vis_rc4]
+    call http_buf_u64
+    lea rsi,[k_vc_j12]
+    call http_buf_puts
+    mov eax,[mock_vis_pend2]
+    call http_buf_u64
+    lea rsi,[k_vc_j13]
+    call http_buf_puts
+    mov eax,[mock_vis_rc5]
+    call http_buf_u64
+    lea rsi,[k_vc_j14]
+    call http_buf_puts
+    lea rsi,[mock_vis_out4]
+    push rdi
+    mov rdi,rsi
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_vision_turn_splice:
+    ; Set up Gemma family + vision tokens + mock HAL hooks
+    mov dword [llm_info_cur+LLM_INFO_FAMILY_ID],FAM_GEMMA
+    mov dword [llm_info_cur+LLM_INFO_FLAGS],LLM_FLAG_VISION | LLM_FLAG_VIS_GEMMA3
+    mov dword [llm_info_cur+LLM_INFO_TOK_IM_START],105
+    mov dword [llm_info_cur+LLM_INFO_TOK_IM_END],106
+    mov dword [llm_info_cur+LLM_INFO_TOK_BOS],2
+    mov dword [llm_info_cur+LLM_INFO_TOK_VIS_S],255999
+    mov dword [llm_info_cur+LLM_INFO_TOK_VIS_E],256000
+    mov qword [llm_info_cur+LLM_INFO_CTX_POS],0
+    mov qword [llm_info_cur+LLM_INFO_CTX_MAX],4096
+    mov qword [q35_hud_metrics+HM_CTX_POS],0
+    mov qword [q35_hud_metrics+HM_CTX_MAX],4096
+    mov edi,FAM_GEMMA
+    call chat_fam_by_id
+    mov [agent_fam_ptr],rax
+    mov byte [agent_kv_started],0
+    mov byte [agent_need_im_end],0
+    mov byte [agent_no_think],1
+    mov byte [agent_tools_on],0
+    mov dword [agent_vis_pending_toks],16
+    mov qword [agent_vis_pending_va],0x12345000
+    mov dword [mock_vis_trace_len],0
+    mov byte [mock_vis_trace],0
+    lea rax,[mock_encode_1per8]
+    mov [llm_ops_table+LLM_OPS_ENCODE],rax
+    lea rax,[mock_vis_prefill]
+    mov [llm_ops_table+LLM_OPS_PREFILL],rax
+    lea rax,[mock_vis_prefill_embeds]
+    mov [llm_ops_table+LLM_OPS_PREFILL_EMBEDS],rax
+    lea rax,[mock_greedy_eos]
+    mov [llm_ops_table+LLM_OPS_GREEDY_HEAD],rax
+    lea rax,[mock_decode_piece]
+    mov [llm_ops_table+LLM_OPS_DECODE_PIECE],rax
+    lea rax,[mock_commit_noop]
+    mov [llm_ops_table+LLM_OPS_COMMIT_LAST],rax
+    lea rax,[mock_get_info_cur]
+    mov [llm_ops_table+LLM_OPS_GET_INFO],rax
+
+    lea rdi,[k_t_q1]
+    mov esi,16
+    xor edx,edx
+    call agent_run_tui_turn
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+16384]
+    lea rsi,[k_vs_j0]
+    call http_buf_puts
+    lea rsi,[mock_vis_trace]
+    call http_buf_puts
+    lea rsi,[k_vs_j1]
+    call http_buf_puts
+    mov eax,[mock_vis_emb_toks]
+    call http_buf_u64
+    lea rsi,[k_vs_j2]
+    call http_buf_puts
+    mov rax,[mock_vis_emb_va]
+    call http_buf_u64
+    lea rsi,[k_vs_j3]
+    call http_buf_puts
+    mov eax,[mock_vis_saw_s]
+    call http_buf_u64
+    lea rsi,[k_vs_j4]
+    call http_buf_puts
+    mov eax,[mock_vis_saw_e]
+    call http_buf_u64
+    lea rsi,[k_vs_j5]
+    call http_buf_puts
+    mov eax,[agent_vis_pending_toks]
+    call http_buf_u64
+    lea rsi,[k_vc_end]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+mock_greedy_eos:
+    mov eax,106
+    ret
+
+mock_get_info_cur:
+    push rsi
+    push rcx
+    lea rsi,[llm_info_cur]
+    mov ecx,128
+    rep movsb
+    pop rcx
+    pop rsi
+    ret
+
 fail:
     mov edi,1
     mov eax,60
@@ -3786,6 +4161,37 @@ k_sm_j9:            db ',"after_bad_k":',0
 k_sm_j10:           db ',"after_bad_p_milli":',0
 k_sm_j11:           db ',"after_bad_rp_milli":',0
 k_sm_j12:           db ',"show_out":"',0
+k_cmd_vis_cmds:     db 'vision_cmds',0
+k_cmd_vis_splice:   db 'vision_turn_splice',0
+k_mock_img_fname:   db 'TEST.PNG',0
+k_mock_img_body:    db 0x89,'PNG',13,10,26,10,0,0,0,13,'IHDR'
+K_MOCK_IMG_LEN      equ ($ - k_mock_img_body)
+k_t_vis_cmd:        db '/vision',0
+k_t_img_ok:         db '/image TEST.PNG',0
+k_t_img_clr:        db '/image clear',0
+k_t_img_miss:       db '/image MISSING.PNG',0
+k_vc_j0:            db '{"rc_vis_off":',0
+k_vc_j1:            db ',"out_off":"',0
+k_vc_j2:            db '","rc_img_off":',0
+k_vc_j3:            db ',"out_img_off":"',0
+k_vc_j4:            db '","rc_img_ok":',0
+k_vc_j5:            db ',"enc_len":',0
+k_vc_j6:            db ',"enc_nul_ok":',0
+k_vc_j7:            db ',"pending_after_load":',0
+k_vc_j8:            db ',"out_img_ok":"',0
+k_vc_j9:            db '","rc_vis_on":',0
+k_vc_j10:           db ',"out_on":"',0
+k_vc_j11:           db '","rc_img_clr":',0
+k_vc_j12:           db ',"pending_after_clr":',0
+k_vc_j13:           db ',"rc_img_miss":',0
+k_vc_j14:           db ',"out_img_miss":"',0
+k_vs_j0:            db '{"trace":"',0
+k_vs_j1:            db '","emb_toks":',0
+k_vs_j2:            db ',"emb_va":',0
+k_vs_j3:            db ',"vis_start_tok":',0
+k_vs_j4:            db ',"vis_end_tok":',0
+k_vs_j5:            db ',"pending_after_turn":',0
+k_vc_end:           db '}',10,0
 
 section .bss
 alignb 8
@@ -3833,3 +4239,25 @@ mock_samp_rp:       resd 1
 mock_bad_k_rc:      resd 1
 mock_bad_p_rc:      resd 1
 mock_bad_rp_rc:     resd 1
+mock_vis_enc_len:   resd 1
+mock_vis_enc_nul_ok: resd 1
+mock_vis_trace_len: resd 1
+mock_vis_saw_s:     resd 1
+mock_vis_saw_e:     resd 1
+mock_vis_emb_toks:  resd 1
+mock_vis_rc0:       resd 1
+mock_vis_rc1:       resd 1
+mock_vis_rc2:       resd 1
+mock_vis_rc3:       resd 1
+mock_vis_rc4:       resd 1
+mock_vis_rc5:       resd 1
+mock_vis_pend1:     resd 1
+mock_vis_pend2:     resd 1
+alignb 8
+mock_vis_emb_va:    resq 1
+mock_vis_trace:     resb 32
+mock_vis_out0:      resb 256
+mock_vis_out1:      resb 256
+mock_vis_out2:      resb 256
+mock_vis_out3:      resb 256
+mock_vis_out4:      resb 256
