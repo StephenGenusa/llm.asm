@@ -142,6 +142,15 @@ extern k_delta_gates_precompute,k_delta_gates_precompute_2d,k_delta128_prefill,k
 extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
 extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_moe_gate_up_swiglu_iq4xs_pairs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
 extern k_gemv_q5k_1w,k_mtp_pack_eh,k_mtp_pack_eh_1,k_vram_copy_128
+extern k_logit_scale_softcap,k_gemv_iq3s
+extern k_qk_norm_rope_norm_128,k_qk_norm_rope_norm_128_half,k_qk_norm_rope_norm_128_q8
+extern k_attn_swa_128,k_attn_swa_128_half,k_attn_swa_128_q8
+%ifdef SASS_SM89_FP8
+extern k_qk_norm_rope_norm_128_fp8,k_attn_swa_128_fp8
+%endif
+%ifndef SASS_SM120
+extern k_gemv_iq4xs_mmvq
+%endif
 %ifdef SASS_SM120
 extern k_gemv_q8_dp4a_pair,k_matvec_q6_k_pair,k_gemv_q5k_pair
 %endif

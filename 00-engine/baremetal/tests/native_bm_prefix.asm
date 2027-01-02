@@ -336,11 +336,12 @@ t_guard_ptr:
 section .bss
 alignb 64
 is_qwen4:           resb 1
+is_muse:            resb 1
 mtp_ready:          resb 1
 mtp_has_R:          resb 1
 mtp_verify_snap:    resb 1
 mock_alloc_fail:    resb 1
-resb 3
+resb 2
 tok_end:            resd 1
 mtp_q_head:         resd 1
 mtp_q_tail:         resd 1

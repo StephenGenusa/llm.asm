@@ -73,6 +73,7 @@ name_qwen2: db 'qwen2',0
 name_llama: db 'llama',0
 name_qwen35: db 'qwen35',0
 name_moe: db 'qwen35moe',0
+name_muse: db 'muse-glimmer',0
 no_backend: db 'llm-asm: backend unavailable; specify --backend PATH or its LLM_ASM environment variable',10,0
 bad_arch: db 'llm-asm: no built-in backend for this GGUF architecture or byte order',10,0
 bad_file: db 'llm-asm: cannot open or map model read-only',10,0
@@ -91,6 +92,7 @@ hybrid: resb 1
 multi_arch: resb 1
 known_arch: resb 1
 is_llama: resb 1
+is_muse: resb 1
 custom_backend: resb 1
 serve_engine: resq 1
 serve_engine_path: resb 4352
@@ -317,6 +319,7 @@ choose_arch:
 %endmacro
     ARCH_IS name_qwen35,.hybrid
     ARCH_IS name_moe,.hybrid
+    ARCH_IS name_muse,.muse
     ARCH_IS name_qwen3moe,.qwen3moe
     ARCH_IS name_llama,.llama
     ARCH_IS name_qwen3,.qwen3
@@ -333,6 +336,8 @@ choose_arch:
 .qwen3:
     mov qword [server_template],name_qwen3
     jmp .known
+.muse:
+    mov byte [is_muse],1
 .hybrid:
     mov byte [hybrid],1
 .known:

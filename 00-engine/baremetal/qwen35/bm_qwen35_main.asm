@@ -72,6 +72,17 @@ extern k_delta_gates_precompute,k_delta_gates_precompute_2d,k_delta128_prefill,k
 extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
 extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
 extern k_gemv_q5k_1w,k_mtp_pack_eh,k_mtp_pack_eh_1,k_vram_copy_128
+extern k_logit_scale_softcap,k_gemv_iq3s
+extern k_qk_norm_rope_norm_128,k_qk_norm_rope_norm_128_half,k_qk_norm_rope_norm_128_q8
+extern k_attn_swa_128,k_attn_swa_128_half,k_attn_swa_128_q8
+%ifdef SASS_SM89_FP8
+extern k_qk_norm_rope_norm_128_fp8,k_attn_swa_128_fp8
+%endif
+%ifndef SASS_SM120
+%ifndef GSQ_MMQ
+extern k_gemv_iq4xs_mmvq
+%endif
+%endif
 extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gemv_q6k_b2
 %ifndef NO_DELTA_WY
 extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chunk_prep,k_delta_chunk_state
@@ -160,6 +171,9 @@ extern k_delta_gates_log_precompute,k_delta_gates_log_precompute_2d,k_delta_chun
 %define LLM_INFO_KV_MB          88
 %define LLM_INFO_TOK_TR_OPEN    96
 %define LLM_INFO_TOK_TR_CLOSE   100
+%define LLM_INFO_TOK_BOS        104
+%define LLM_INFO_TOK_EOS        108
+%define LLM_INFO_TOK_MESSAGE    112
 
 global bm_qwen35_entry
 global sys_write_all
@@ -255,6 +269,19 @@ bm_qwen35_entry:
     mov rbx,[rax+ENV_VRAM_FREE]
     mov rcx,[data_bytes]
     add rcx,260*1024*1024               ; activations + DeltaNet + alignment headroom
+    cmp byte [is_muse],0
+    je .bm_not_muse_est
+    ; Muse-Glimmer: reserve fixed SWA ring-buffer VRAM (39 * 2 * 4096 * 256 * 2B ~= 156 MiB FP16)
+    ; + 180 MiB headroom; global layers scale with max_seq.
+    mov rax,[muse_n_swa]
+    shl rax,2                           ; 2 (K+V) * 2B (FP16 worst-case)
+    imul rax,[kvwidth]
+    imul rax,[muse_ring_cap]
+    add rcx,rax
+    xor edx,edx
+    mov dword [sample_k],64             ; Muse-Glimmer recommended top_k = 64
+    jmp .imma_est
+.bm_not_muse_est:
     cmp byte [is_qwen4],0
     je .bm_q35_est
     add rcx,320*1024*1024               ; Qwen4 HC/PLE/MTP activation + rollback buffers
@@ -276,11 +303,17 @@ bm_qwen35_entry:
     jbe .ctx_floor_q8
     mov r8,rbx
     sub r8,rcx
-    ; full_layers = nlayer - nlinear + mtp_ready
+    ; full_layers = nlayer - nlinear + mtp_ready (or nlayer - muse_n_swa for Muse-Glimmer)
     mov r9,[nlayer]
+    cmp byte [is_muse],0
+    je .bm_full_non_muse
+    sub r9,[muse_n_swa]
+    jmp .bm_full_ok
+.bm_full_non_muse:
     sub r9,[nlinear]
     movzx edx,byte [mtp_ready]
     add r9,rdx
+.bm_full_ok:
     ; FP16 bytes_per_token = full_layers * 2 (K+V) * kvwidth * 2
     mov rax,r9
     shl rax,2
@@ -404,6 +437,10 @@ bm_qwen35_entry:
     shl rax,1                           ; FP16 KV bytes per K or V buffer
     mov [kv_bytes],rax
 .ctx_done:
+    cmp byte [is_muse],0
+    je .ctx_done_non_muse
+    call muse_compute_kv_swa_bytes
+.ctx_done_non_muse:
 
     call tokenizer_init
     ; Optional non-fatal lookup of native <tool_response> / </tool_response> special IDs
@@ -461,7 +498,20 @@ bm_qwen35_entry:
     shr rax,20
     mov [rbx+HM_WTS_MB],rax
     mov [bm_wts_mb],rax
-    ; Exact FP16 KV MiB = (nlayer - nlinear + mtp_ready) * 2 * kv_bytes / 1 MiB
+    ; Exact KV MiB = (nlayer - nlinear + mtp_ready) * 2 * kv_bytes / 1 MiB
+    ; (or ((nlayer - muse_n_swa) * kv_bytes + muse_n_swa * muse_kv_swa_bytes) * 2 / 1 MiB for Muse)
+    cmp byte [is_muse],0
+    je .hud_kv_non_muse
+    mov rax,[nlayer]
+    sub rax,[muse_n_swa]
+    imul rax,[kv_bytes]
+    mov rdx,[muse_n_swa]
+    imul rdx,[muse_kv_swa_bytes]
+    add rax,rdx
+    shl rax,1
+    shr rax,20
+    jmp .hud_kv_store
+.hud_kv_non_muse:
     mov rax,[nlayer]
     sub rax,[nlinear]
     movzx edx,byte [mtp_ready]
@@ -469,6 +519,7 @@ bm_qwen35_entry:
     shl rax,1
     imul rax,[kv_bytes]
     shr rax,20
+.hud_kv_store:
     mov [rbx+HM_KV_MB],rax
     mov [bm_kv_mb],rax
     mov dword [rbx+HM_INFERRING],0
@@ -858,8 +909,24 @@ bm_llm_get_info:
     mov [rdi+LLM_INFO_TOK_THINK_S],eax
     mov eax,[tok_think_end]
     mov [rdi+LLM_INFO_TOK_THINK_E],eax
+    cmp byte [is_muse],0
+    jne .info_muse
     mov dword [rdi+LLM_INFO_FAMILY_ID],0 ; FAM_QWEN_CHATML
     mov dword [rdi+LLM_INFO_FLAGS],1     ; has_think_tokens
+    mov dword [rdi+LLM_INFO_TOK_BOS],0
+    mov dword [rdi+LLM_INFO_TOK_EOS],0
+    mov dword [rdi+LLM_INFO_TOK_MESSAGE],0
+    jmp .info_rest
+.info_muse:
+    mov dword [rdi+LLM_INFO_FAMILY_ID],5 ; FAM_MUSE
+    mov dword [rdi+LLM_INFO_FLAGS],0     ; Muse uses channel framing, not <think>
+    mov eax,[tok_bos]
+    mov [rdi+LLM_INFO_TOK_BOS],eax
+    mov eax,[tok_eos]
+    mov [rdi+LLM_INFO_TOK_EOS],eax
+    mov eax,[tok_message]
+    mov [rdi+LLM_INFO_TOK_MESSAGE],eax
+.info_rest:
     lea rax,[bm_model_short]
     mov [rdi+LLM_INFO_SHORT_PTR],rax
     mov rax,[bm_wts_mb]

@@ -27,9 +27,11 @@ section .rodata
 %define FAM_GEMMA       2
 %define FAM_DEEPSEEK    3
 %define FAM_QWEN4       4
+%define FAM_MUSE        5
 %define CF_FLAG_IM_TOKS 1
 %define CF_FLAG_THINK   2
 %define CF_FLAG_QWEN4   4
+%define CF_FLAG_MUSE    8
 %include "os/os_data.inc"
 
 section .bss

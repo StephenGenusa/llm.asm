@@ -942,6 +942,12 @@ compact_run:
 .dec_lp:
     cmp r13d,[llm_info_cur+LLM_INFO_TOK_IM_END]
     je .dec_done
+    mov eax,[llm_info_cur+LLM_INFO_TOK_EOS]
+    test eax,eax
+    jz .chk_te
+    cmp r13d,eax
+    je .dec_done
+.chk_te:
     mov eax,[llm_info_cur+LLM_INFO_TOK_THINK_E]
     test eax,eax
     jz .emit_tok

@@ -112,6 +112,8 @@ plan:
 .layer:
     cmp byte [hybrid],0
     je .attention
+    cmp byte [is_muse],0
+    jne .attention
     cmp qword [params+8*8],0
     je .interval
     mov edi,8
@@ -191,6 +193,45 @@ plan:
     PRODUCT r13
     add rax,rax
     jc plan_error
+    cmp byte [is_muse],0
+    je .attn_global
+    push rax
+    cmp qword [params+14*8],0
+    je .muse_def_pat
+    mov edi,14
+    call parameter
+    jmp .muse_pat_have
+.muse_def_pat:
+    mov eax,r14d
+    and eax,3
+    cmp eax,3
+    setne al
+    movzx eax,al
+.muse_pat_have:
+    test eax,eax
+    jz .muse_global_pop
+    mov edi,13
+    call parameter
+    mov ecx,2048
+    test rax,rax
+    cmovz rax,rcx
+    lea rdx,[rax+512]               ; ring_cap = next_pow2(window + CHUNK)
+.muse_ring_pow2:
+    cmp rax,rdx
+    jae .muse_ring_ok
+    shl rax,1
+    jc plan_error
+    jmp .muse_ring_pow2
+.muse_ring_ok:
+    pop rcx
+    PRODUCT rcx
+    mov [r15+16],rax
+    add [total_state],rax
+    jc plan_error
+    jmp .next
+.muse_global_pop:
+    pop rax
+.attn_global:
     mov [r15+8],rax
     add [total_kv],rax
     jc plan_error
@@ -396,7 +437,9 @@ device_plan:
     je .fits
     cmp qword [card_count],1
     jne .fits
-    mov ebx,32768                   ; phase 08's compiled single-device context ceiling
+    mov rbx,32768                   ; phase 08's compiled single-device context ceiling
+    cmp byte [is_muse],0
+    cmovne rbx,[train_limit]
     cmp rbx,[max32]
     cmova rbx,[max32]
     FIELD_NUM l_native_max,rbx

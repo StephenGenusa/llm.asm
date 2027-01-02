@@ -25,6 +25,7 @@ file_end: resq 1
 data_base: resq 1
 data_bytes: resq 1
 is_qwen4: resb 1
+is_muse: resb 1
 %ifdef QWEN4_GSQ
 gsq_iq: resb 1
 %endif
@@ -44,7 +45,7 @@ packing: dw 1,4, 1,2, 32,18, 32,20, 0,0, 0,0, 32,22, 32,24, 32,34, 32,36
          dw 0,0, 256,66, 256,74, 256,98, 0,0, 32,18, 256,110, 256,82, 256,136
          dw 0,0, 0,0, 0,0, 0,0, 0,0, 256,56, 1,2
 %else
-         dw 0,0, 0,0, 0,0, 0,0, 0,0, 32,18, 0,0, 0,0, 256,136
+         dw 0,0, 0,0, 0,0, 0,0, 0,0, 32,18, 256,110, 0,0, 256,136
          dw 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 1,2
 %endif
 key_alignment: db 'general.alignment',0
@@ -52,6 +53,7 @@ key_arch: db 'general.architecture',0
 arch_dense: db 'qwen35',0
 arch_moe: db 'qwen35moe',0
 arch_qwen4: db 'qwen4exp',0
+arch_muse: db 'muse-glimmer',0
 ple_tensor_name: db 'per_layer_token_embd.weight',0
 bad_gguf: db 'Invalid or unsupported GGUF header, tensor layout or architecture',10,0
 section .text
@@ -164,7 +166,7 @@ gg_open:
     NEED 4
     lodsd
     lea ecx,[rax-1]
-    cmp ecx,2
+    cmp ecx,3
     ja fail_gguf
     mov ecx,eax
     mov dword [r15+tensor.n],1
@@ -177,7 +179,14 @@ gg_open:
     jz fail_gguf
     cmp rax,0x7fffffff
     ja fail_gguf
+    cmp edi,3
+    jb .dim_store
+    cmp rax,1
+    jne fail_gguf
+    jmp .dim_next
+.dim_store:
     mov [r15+tensor.k+rdi*4],eax
+.dim_next:
     inc edi
     loop .dim
     NEED 12
@@ -263,6 +272,7 @@ gg_open:
     jne fail_gguf
     lea rsi,[rax+4]
     mov byte [is_qwen4],0
+    mov byte [is_muse],0
     mov qword [extra_tensor_count],0
     lea rdi,[arch_dense]
     call gg_equal
@@ -270,10 +280,16 @@ gg_open:
     lea rdi,[arch_moe]
     call gg_equal
     je .ok
+    lea rdi,[arch_muse]
+    call gg_equal
+    je .is_muse_arch
     lea rdi,[arch_qwen4]
     call gg_equal
     jne fail_gguf
     mov byte [is_qwen4],1
+    jmp .ok
+.is_muse_arch:
+    mov byte [is_muse],1
 .ok:
 %ifdef QWEN4_GSQ
     cmp byte [gsq_iq],0

@@ -28,6 +28,9 @@
 ; "tool" turn with no <tool_response> wrapper. Sent the Qwen3.5 form, Qwen4 ignores
 ; the system prompt.
 %define CF_FLAG_QWEN4       4
+; Muse-Glimmer / Muse Spark Open framing: <|begin_of_text|> before system,
+; <|start|>role<|message|>body<|eot|>, assistant open: <|start|>assistant[ to=user<|message|>].
+%define CF_FLAG_MUSE        8
 
 %define CHAT_ROLE_SYSTEM    0
 %define CHAT_ROLE_USER      1
@@ -102,7 +105,7 @@ chat_fam_contains_ci:
 ; ----------------------------------------------------------------------------
 chat_fam_by_id:
     lea rax,[chat_fam_table]
-    cmp edi,FAM_QWEN4
+    cmp edi,FAM_MUSE
     ja .def
     imul rcx,rdi,CF_ENTRY_SIZE
     add rax,rcx
@@ -157,6 +160,18 @@ chat_fam_select:
     test eax,eax
     jnz .sel_ds
 
+    ; Check muse (Muse-Glimmer / Muse Spark Open)
+    mov rdi,r12
+    lea rsi,[k_cf_match_muse]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_muse
+    mov rdi,r13
+    lea rsi,[k_cf_match_muse]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_muse
+
     ; Check qwen4 before the generic qwen match
     mov rdi,r12
     lea rsi,[k_cf_match_qwen4]
@@ -191,6 +206,10 @@ chat_fam_select:
     jmp .out
 .sel_qwen4:
     mov edi,FAM_QWEN4
+    call chat_fam_by_id
+    jmp .out
+.sel_muse:
+    mov edi,FAM_MUSE
     call chat_fam_by_id
     jmp .out
 .sel_llama:
@@ -277,6 +296,18 @@ chat_fam_emit_turn:
     mov rsi,r8                          ; cur out_ids
     mov rdx,r9                          ; rem_cap
 
+    ; 0. Optional <|begin_of_text|> prefix on initial Muse system turn
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    jz .im_start
+    cmp ebx,CHAT_ROLE_SYSTEM
+    jne .im_start
+    mov edi,[llm_info_cur+LLM_INFO_TOK_BOS]
+    test edi,edi
+    jz .im_start
+    call chat_push_tok
+    mov rsi,rax
+
+.im_start:
     ; 1. Start-of-turn special token if CF_FLAG_IM_TOKS
     test dword [r12+CF_FLAGS],CF_FLAG_IM_TOKS
     jz .role_hdr
@@ -307,6 +338,16 @@ chat_fam_emit_turn:
     call chat_enc_zstr
     mov rsi,rax
 
+    ; 2b. Muse <|message|> token separating role header from body
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    jz .body
+    mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
+    test edi,edi
+    jz .body
+    call chat_push_tok
+    mov rsi,rax
+
+.body:
     ; 3. Message body bytes (encoded via llm_hal_encode)
     test r14,r14
     jz .end_turn
@@ -387,6 +428,22 @@ chat_fam_emit_asst_open:
     call chat_enc_zstr
     mov rsi,rax
 
+    ; Muse-Glimmer / Muse Spark Open assistant turn framing
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    jz .chk_think
+    test ebx,ebx
+    jz .done                            ; thinking enabled: leave open at <|start|>assistant
+    lea rdi,[k_cf_muse_to_usr]
+    call chat_enc_zstr
+    mov rsi,rax
+    mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
+    test edi,edi
+    jz .done
+    call chat_push_tok
+    mov rsi,rax
+    jmp .done
+
+.chk_think:
     ; Optional Qwen3/3.5/3.6 <think> framing
     test dword [r12+CF_FLAGS],CF_FLAG_THINK
     jz .done
@@ -531,7 +588,17 @@ chat_fam_emit_tool_resp:
     call chat_enc_zstr
     mov rsi,rax
     mov r15,rdx
+    test dword [r12+CF_FLAGS],CF_FLAG_MUSE
+    jz .tr_open_chk
+    mov edi,[llm_info_cur+LLM_INFO_TOK_MESSAGE]
+    test edi,edi
+    jz .tr_open_chk
+    mov rdx,r15
+    call chat_push_tok
+    mov rsi,rax
+    mov r15,rdx
 
+.tr_open_chk:
     ; <tool_response>\n (use native special token ID when present in vocab!)
     mov edi,[llm_info_cur+LLM_INFO_TOK_TR_OPEN]
     test edi,edi

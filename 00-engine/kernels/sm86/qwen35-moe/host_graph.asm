@@ -123,7 +123,10 @@ final_norm_name: db 'output_norm.weight',0
     dq 0,0,0,0,0,0,0,0,%1 %+ _iq4xs,0,0,0,0,0,0,%1 %+ _bf16
 %endif
 %endmacro
-gemv_types: TABLE k_gemv
+gemv_types:
+    dq k_gemv_f32,k_gemv_f16,0,0,0,0,0,0,k_gemv_q8,0,0,0
+    dq k_gemv_q4k,k_gemv_q5k,k_gemv_q6k
+    dq 0,0,0,0,0,0,k_gemv_iq3s,0,k_gemv_iq4xs,0,0,0,0,0,0,k_gemv_bf16
 embed_types: TABLE k_embed
 %ifdef QWEN4_GSQ
 expert_gate_up_types: TABLE k_moe_expert_gate_up_swiglu,1
@@ -327,6 +330,8 @@ graph_init:
     PARAM nlayer,'block_count'
     cmp byte [is_qwen4],0
     jne .nlayer_adj_done
+    cmp byte [is_muse],0
+    jne .nlayer_adj_done
     call qwen35_adjust_nlayer
 .nlayer_adj_done:
     PARAM interval,'full_attention_interval'
@@ -377,16 +382,27 @@ graph_init:
     RANGE ffwidth,32,MAX_WIDTH
     test byte [ffwidth],31
     jnz bad_shape
+    cmp byte [is_muse],0
+    jne .muse_skip_ssm
     PARAM temp,'ssm.state_size'
     RANGE temp,128,128
     PARAM temp,'ssm.conv_kernel'
     RANGE temp,4,4
+    RANGE hkey,1,32
+    RANGE hvalue,1,64
+    jmp .ssm_checked
+.muse_skip_ssm:
+    mov qword [hkey],0
+    mov qword [hvalue],0
+    cmp qword [rope_dim],0
+    jne .ssm_checked
+    mov rax,[hdim]
+    mov [rope_dim],rax
+.ssm_checked:
     RANGE nlayer,1,64
     RANGE dim,32,8192
     RANGE nhead,1,64
     RANGE nkv,1,64
-    RANGE hkey,1,32
-    RANGE hvalue,1,64
     RANGE rope_dim,2,256
 %ifdef Q4_BLOCKS
     RANGE max_seq,1,65536
@@ -450,6 +466,17 @@ graph_init:
     imul rax,rax,9
 .kv_sz_ok:
     mov [kv_bytes],rax
+    cmp byte [is_muse],0
+    je .q35_ssm_widths
+    mov qword [keywidth],0
+    mov qword [valuewidth],0
+    mov qword [convwidth],0
+    mov qword [conv_bytes],0
+    mov qword [ssm_bytes],0
+    mov qword [nlinear],0
+    call muse_init_meta
+    jmp .ssm_widths_done
+.q35_ssm_widths:
     mov rax,[hkey]
     lea rcx,[rax-1]
     test rax,rcx
@@ -465,6 +492,7 @@ graph_init:
     mov [conv_bytes],rax
     shl rcx,9
     mov [ssm_bytes],rcx
+.ssm_widths_done:
     mov rax,[nhead]
     xor edx,edx
     div qword [nkv]
@@ -488,6 +516,8 @@ graph_init:
     cmp byte [is_qwen4],0
     jne .q4_meta
     REQUIRED final_norm,final_norm_name
+    cmp byte [is_muse],0
+    jne .meta_done
     call qwen35_init_mtp
     jmp .meta_done
 .q4_meta:
@@ -617,6 +647,8 @@ section .text
     FIELD SROUTER,'ffn_gate_inp_shexp.weight'
     %xdefine HC_AN (8*28)
     %xdefine HC_AD (8*29)
+    %xdefine FFN_NORM (8*28)
+    %xdefine FFN_POST_NORM (8*29)
     %xdefine HC_AI (8*30)
     %xdefine HC_AU (8*31)
     %xdefine HC_FN (8*32)
@@ -631,6 +663,34 @@ section .text
     je .no_q4_layer
     call qwen4_init_layer
 .no_q4_layer:
+    cmp byte [is_muse],0
+    je .not_muse_layer
+    ; Load extra muse-glimmer pre/post FFN norms into slots 28 & 29 (unused when !is_qwen4)
+    mov rdi,r14
+    lea rsi,[muse_fn_name]
+    call append_str
+    lea rdi,[keybuf]
+    call gg_tensor
+    mov [r13+FFN_NORM],rax
+    mov rdi,r14
+    lea rsi,[muse_fpn_name]
+    call append_str
+    lea rdi,[keybuf]
+    call gg_tensor
+    mov [r13+FFN_POST_NORM],rax
+    SHAPE [r13+AN],[dim],1,1,1
+    SHAPE [r13+PN],[dim],1,1,1
+    SHAPE [r13+FFN_NORM],[dim],1,1,1
+    SHAPE [r13+FFN_POST_NORM],[dim],1,1,1
+    SHAPE [r13+WQ],[dim],[qwidth],1
+    SHAPE [r13+WK],[dim],[kvwidth],1
+    SHAPE [r13+WV],[dim],[kvwidth],1
+    SHAPE [r13+WO],[qwidth],[dim],1
+    SHAPE [r13+Z],[dim],[qwidth],1
+    SHAPE [r13+QN],[hdim],1,1,1
+    SHAPE [r13+KN],[hdim],1,1,1
+    jmp .ff_dense
+.not_muse_layer:
     cmp r12,[nlayer]
     jae .mtp_layer_flag
     mov rcx,[recurrent_flags]
@@ -1148,6 +1208,7 @@ graph_alloc:
     mov esi,2|16                    ; BAR-mapped WC VRAM for fast GPU RoPE reads + NT burst writes
     call alloc_checked
     mov [rope_va],rax
+    call muse_alloc_tables
 %ifdef Q4_MIXED
     call allocate_history
     jmp graph_alloc_frequencies
@@ -1203,6 +1264,12 @@ allocate_history:
 .recurrent:
 %endif
     mov rdi,[kv_bytes]
+    cmp byte [is_muse],0
+    je .kv_sz_layer_ok
+    cmp byte [muse_swa_flags+r12],0
+    je .kv_sz_layer_ok
+    mov rdi,[muse_kv_swa_bytes]
+.kv_sz_layer_ok:
     mov r15,rdi
     cmp qword [r13+QKV],0
     je .alloc
@@ -4142,11 +4209,11 @@ emit_fast_gemv:
     je .try_q5k
     cmp eax,14
     je .try_q6k
-%ifdef GSQ_MMQ
+    cmp eax,21
+    je .try_iq3s
 %ifndef SASS_SM120
     cmp eax,23
     je .try_iq4xs
-%endif
 %endif
     test r14d,r14d
     jnz .fallback                   ; F32/F16/Q5K with add_res -> fallback
@@ -4156,12 +4223,37 @@ emit_fast_gemv:
     je .try_bf16
     jmp .fallback
 
-%ifdef GSQ_MMQ
+.try_iq3s:
+    cmp r14d,1
+    ja .fallback
+    test ecx,255
+    jnz .fallback
+    cmp qword [muse_iq3s_grid_va],0
+    je .fallback
+    mov rax,[rbx+tensor.offset]
+    add rax,[weights]
+    mov [args+0x00],rax             ; w_va
+    mov [args+0x08],r12             ; x_va
+    mov [args+0x10],r13             ; y_va
+    ARG64_AT 0x18,[muse_iq3s_grid_va]
+    ARG32_AT 0x20,[rbx+tensor.k]
+    ARG32_AT 0x24,[rbx+tensor.row]
+    ARG32_AT 0x28,[rbx+tensor.n]
+    mov dword [args+0x2c],1
+    mov dword [args+0x30],1
+    mov [args+0x34],r14d            ; flags (bit0 = add_res)
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    mov esi,[rbx+tensor.n]
+    OP_EX k_gemv_iq3s,rsi,32,64,1024
+    jmp .done
+
 %ifndef SASS_SM120
 .try_iq4xs:
     cmp qword [batch],1
     jne .fallback
-    cmp byte [gsq_iq],0
+    cmp byte [use_imma],0
     je .fallback
     cmp r14d,1
     ja .fallback
@@ -4176,22 +4268,35 @@ emit_fast_gemv:
     ARG64_AT 0x08,[imma_q]
     ARG64_AT 0x10,[imma_sc]
     mov [args+0x18],r13             ; y_va
+%ifdef GSQ_MMQ
+    cmp byte [gsq_iq],0
+    je .iq4xs_muse_lut
     ARG64_AT 0x20,[iq_va]
+    jmp .iq4xs_lut_ok
+.iq4xs_muse_lut:
+%endif
+    mov rax,[muse_iq4nl_lut_va]
+    test rax,rax
+    jz .fallback
+    sub rax,33920                   ; k_gemv_iq4xs_mmvq reads [iq_va + 33920]
+    mov [args+0x20],rax
+.iq4xs_lut_ok:
     ARG32_AT 0x28,[rbx+tensor.n]
     ARG32_AT 0x2c,[rbx+tensor.k]
     ARG32_AT 0x30,[rbx+tensor.row]
     mov eax,r14d
+%ifdef GSQ_MMQ
     cmp byte [gsq_mmvq_nw2],0
     je .iq4xs_f_ok
     or eax,4                        ; bit2: nwarps=2 (mmvq.cu ncols=5..8)
 .iq4xs_f_ok:
+%endif
     mov [args+0x34],eax             ; flags (bit0=add_res, bit2=nwarps2)
     mov esi,[rbx+tensor.n]
     mov dword [grid_y],1
     mov dword [grid_z],1
     OP_EX k_gemv_iq4xs_mmvq,rsi,128,48,1024
     jmp .done
-%endif
 %endif
 
 .try_q8:
@@ -5879,6 +5984,16 @@ emit_forward_layers:
     shr rsi,8
     OP_EX k_hc_broadcast,rsi,256,32,1024
 .emb_q35:
+    cmp byte [is_muse],0
+    je .emb_done
+    ; Muse-Glimmer: weightless RMSNorm(embd, eps) before layer 0!
+    mov rdi,[sx]
+    mov rsi,[muse_ones_va]
+    mov rdx,[sx]
+    mov rcx,[batch]
+    mov r8d,[epsilon]
+    call emit_rmsnorm_va
+.emb_done:
 
     ; 2. Layer loop
     mov dword [cur_gdn_idx],0
@@ -5911,6 +6026,20 @@ emit_one_layer:
     push qword [batch]
     push qword [sR]
 %endif
+    cmp byte [is_muse],0
+    je .not_muse_one
+    call emit_muse_layer
+%ifdef GSQ_MMQ
+    pop qword [sR]
+    pop qword [batch]
+%endif
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.not_muse_one:
     cmp byte [is_qwen4],0
     je .q35_attn_norm
     cmp r12,1
@@ -9443,7 +9572,10 @@ emit_project_head:
     xor ecx,ecx
     xor r8d,r8d
     xor r9d,r9d
-    jmp emit_fast_gemv
+    cmp byte [is_muse],0
+    je emit_fast_gemv
+    call emit_fast_gemv
+    jmp emit_muse_logit_post
 
 %ifdef SASS_SM120
 ; Greedy head: final norm + LM head + argmax (RDI = head input, as emit_project_head).
@@ -10114,6 +10246,7 @@ d3_router_emit:
 %endif
 %endif
 %include "host_qwen4.asm"
+%include "host_muse.inc"
 
 %ifdef PAGED_KV
 extern gpu_reserve_kv, gpu_commit_kv, gpu_free_kv

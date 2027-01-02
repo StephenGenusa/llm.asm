@@ -28,6 +28,7 @@ speed_na: db 'tok/s unavailable (fewer than two token writes)',10,0
 sparks: db '▁▂▃▄▅▆▇█'
 chat_roles: dq q_sys,q_user,q_assistant,q_end
 llama_roles: dq l_sys,l_user,l_assistant,l_end
+muse_roles: dq m_sys,m_user,m_assistant,m_end
 q_sys: db '<|im_start|>system',10,0
 q_user: db '<|im_start|>user',10,0
 q_assistant: db '<|im_start|>assistant',10,0
@@ -36,6 +37,10 @@ l_sys: db '<|start_header_id|>system<|end_header_id|>',10,10,0
 l_user: db '<|start_header_id|>user<|end_header_id|>',10,10,0
 l_assistant: db '<|start_header_id|>assistant<|end_header_id|>',10,10,0
 l_end: db '<|eot_id|>',0
+m_sys: db '<|begin_of_text|><|start|>system<|message|>',0
+m_user: db '<|start|>user<|message|>',0
+m_assistant: db '<|start|>assistant to=user<|message|>',0
+m_end: db '<|eot|>',0
 dev_null: db '/dev/null',0
 align 8
 signal_action: dq tui_signal,0x04000000,signal_return,0
@@ -142,6 +147,9 @@ interactive:
     mov eax,chat_roles
     mov edx,llama_roles
     cmp byte [is_llama],0
+    cmovne rax,rdx
+    mov edx,muse_roles
+    cmp byte [is_muse],0
     cmovne rax,rdx
     mov [role_table],rax
     mov esi,tty_saved

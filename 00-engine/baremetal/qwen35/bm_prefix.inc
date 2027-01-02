@@ -33,6 +33,10 @@ bm_prefix_init:
     mov [bm_prefix_head],rax
     mov [bm_prefix_hits],rax
     mov [bm_prefix_saves],rax
+    ; Muse-Glimmer SWA ring buffers wrap past 2048 tokens, so in-place KV rows
+    ; [0..prefix) may be overwritten on long turns; cold re-prefill stays exact.
+    cmp byte [is_muse],0
+    jne .done
 
     ; bytes = (conv_bytes + ssm_bytes) * nlinear + tail_state
     mov rdi,[conv_bytes]

@@ -2,6 +2,10 @@ section .rodata
 system_role: db 'system',10
 user_role: db 'user',10
 assistant_role: db 'assistant',10
+muse_sys_role: db 'system'
+muse_usr_role: db 'user'
+muse_ast_role: db 'assistant'
+muse_to_user: db ' to=user'
 lf: db 10
 double_lf: db 10,10
 prompt_default: db 'Name the capital of France.',0
@@ -154,11 +158,45 @@ build_turn:
     lea rdi,[text_ids]
     cmp byte [raw_mode],0
     jne .content
+    cmp byte [is_muse],0
+    jne .muse_hdr
     cmp qword [position],0
     je .first
     PUSH_ID tok_end
     LITERAL lf,1
     jmp .user_hdr
+.muse_hdr:
+    cmp qword [position],0
+    je .muse_first
+    PUSH_ID tok_end
+    jmp .muse_user_hdr
+.muse_first:
+    PUSH_ID tok_bos
+    mov rax,[system_text]
+    test rax,rax
+    jz .muse_user_hdr
+    cmp byte [rax],0
+    je .muse_user_hdr
+    mov rdi,rax
+    call str_len
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov [sys_len_cur],rax
+    lea rdi,[text_ids]
+    PUSH_ID tok_bos
+    PUSH_ID tok_start
+    LITERAL muse_sys_role,6
+    PUSH_ID tok_message
+    mov rsi,[system_text]
+    mov rdx,[sys_len_cur]
+    call encode_text
+    PUSH_ID tok_end
+.muse_user_hdr:
+    PUSH_ID tok_start
+    LITERAL muse_usr_role,4
+    PUSH_ID tok_message
+    mov [out_end],rdi
+    jmp .content
 .first:
     mov rax,[system_text]
     test rax,rax
@@ -213,6 +251,8 @@ build_turn:
     call encode_text
     cmp byte [raw_mode],0
     jne .done
+    cmp byte [is_muse],0
+    jne .muse_close
     PUSH_ID tok_end
     LITERAL lf,1
     PUSH_ID tok_start
@@ -226,6 +266,15 @@ build_turn:
     jmp .done
 .think:
     LITERAL lf,1
+    jmp .done
+.muse_close:
+    PUSH_ID tok_end
+    PUSH_ID tok_start
+    LITERAL muse_ast_role,9
+    cmp byte [no_think],0
+    je .done
+    LITERAL muse_to_user,8
+    PUSH_ID tok_message
 .done:
     sub rdi,text_ids
     shr rdi,2
@@ -323,6 +372,11 @@ run_turn:
 .got_t1:
     cmp eax,[tok_end]
     je .end
+    cmp byte [is_muse],0
+    je .not_muse_eos
+    cmp eax,[tok_eos]
+    je .end
+.not_muse_eos:
     inc qword [turn_gen]
     cmp byte [show_ids],0
     jne .id

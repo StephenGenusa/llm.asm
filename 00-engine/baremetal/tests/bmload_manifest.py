@@ -10,7 +10,7 @@ import os
 import struct
 import sys
 
-PARSERS = {b"qwen3": 1, b"qwen35": 2, b"qwen35moe": 2, b"qwen4exp": 2}
+PARSERS = {b"qwen3": 1, b"qwen35": 2, b"qwen35moe": 2, b"qwen4exp": 2, b"muse-glimmer": 2}
 WIDTH = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 

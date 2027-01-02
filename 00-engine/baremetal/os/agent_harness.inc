@@ -4002,6 +4002,12 @@ agent_run_steps:
 .dec_lp:
     cmp r13d,[llm_info_cur+LLM_INFO_TOK_IM_END]
     je .step_eos
+    mov eax,[llm_info_cur+LLM_INFO_TOK_EOS]
+    test eax,eax
+    jz .dec_not_eos
+    cmp r13d,eax
+    je .step_eos
+.dec_not_eos:
 
     ; In TUI mode: cleanly close visible violet [THINK] block on </think> token!
     cmp dword [rsp+40],0

@@ -6,10 +6,18 @@ section .rodata
 token_types_key: db 'tokenizer.ggml.token_type',0
 tokens_key: db 'tokenizer.ggml.tokens',0
 merges_key: db 'tokenizer.ggml.merges',0
+pre_tok_key: db 'tokenizer.ggml.pre',0
+pre_inkling2: db 'inkling2',0
 im_start: db '<|im_start|>'
 im_end: db '<|im_end|>'
 think: db '<think>'
 think_end: db '</think>'
+muse_bos_s: db '<|begin_of_text|>'
+muse_eos_s: db '<|end_of_text|>'
+muse_eom_s: db '<|eom|>'
+muse_eot_s: db '<|eot|>'
+muse_start_s: db '<|start|>'
+muse_msg_s: db '<|message|>'
 tok_err: db 'Unsupported GGUF vocabulary or input length',10,0
 align 4
 %include "unicode.inc"
@@ -33,6 +41,12 @@ tok_start: resd 1
 tok_end: resd 1
 tok_think: resd 1
 tok_think_end: resd 1
+tok_bos: resd 1
+tok_eos: resd 1
+tok_eom: resd 1
+tok_message: resd 1
+is_inkling2: resb 1
+alignb 8
 section .text
 bad_vocab:
     lea rdi,[tok_err]
@@ -229,10 +243,51 @@ tokenizer_init:
     call vid
     mov [%3],eax
 %endmacro
+    mov byte [is_inkling2],0
+    mov dword [tok_bos],0
+    mov dword [tok_eos],0
+    mov dword [tok_eom],0
+    mov dword [tok_message],0
+    lea rdi,[pre_tok_key]
+    call gg_meta
+    test rax,rax
+    jz .no_pre
+    cmp dword [rax],8
+    jne .no_pre
+    cmp qword [rax+4],8
+    jne .no_pre
+    mov rcx,[pre_inkling2]
+    cmp [rax+12],rcx
+    jne .no_pre
+    mov byte [is_inkling2],1
+.no_pre:
+    cmp byte [is_inkling2],0
+    jne .muse_specials
+    lea rsi,[im_start]
+    mov edx,12
+    call vslot
+    test edx,edx
+    jnz .qwen_specials
+    lea rsi,[muse_start_s]
+    mov edx,9
+    call vslot
+    test edx,edx
+    jnz .muse_specials
+.qwen_specials:
     SPECIAL_ID im_start,12,tok_start
     SPECIAL_ID im_end,10,tok_end
     SPECIAL_ID think,7,tok_think
     SPECIAL_ID think_end,8,tok_think_end
+    ret
+.muse_specials:
+    SPECIAL_ID muse_bos_s,17,tok_bos
+    SPECIAL_ID muse_eos_s,15,tok_eos
+    SPECIAL_ID muse_eom_s,7,tok_eom
+    SPECIAL_ID muse_eot_s,7,tok_end
+    SPECIAL_ID muse_start_s,9,tok_start
+    SPECIAL_ID muse_msg_s,11,tok_message
+    mov dword [tok_think],0
+    mov dword [tok_think_end],0
     ret
 string_array:
     test rax,rax
@@ -366,7 +421,22 @@ encode_text:
 .word:
     movzx eax,byte [classes+r12]
     cmp eax,3
+    jne .not_digit
+    cmp byte [is_inkling2],0
     je .emit
+    ; inkling2 (o200k): \p{N}{1,3} — group up to 3 consecutive digits
+    cmp r13,[nchar]
+    jae .emit
+    cmp byte [classes+r13],3
+    jne .emit
+    inc r13
+    cmp r13,[nchar]
+    jae .emit
+    cmp byte [classes+r13],3
+    jne .emit
+    inc r13
+    jmp .emit
+.not_digit:
     cmp eax,5
     je .whitespace
     movzx ecx,byte [classes+r13]
@@ -427,6 +497,54 @@ encode_text:
     mov esi,[offsets+r13*4]
     sub rsi,rdi
     add rdi,[text_base]
+    ; inkling2 ignore_merges: if whole GPT-2 byte-mapped piece is in vocab, emit directly!
+    cmp byte [is_inkling2],0
+    je .emit_bpe
+    cmp rsi,512
+    ja .emit_bpe
+    push rdi
+    push rsi
+    ; Map raw bytes [rdi..rdi+rsi) -> GPT-2 UTF-8 in merge_buf
+    xor ecx,ecx                     ; src idx
+    xor r8d,r8d                     ; dst len
+.im_map:
+    cmp rcx,rsi
+    jae .im_probe
+    movzx eax,byte [rdi+rcx]
+    mov eax,[byte_ids+rax*4]
+    mov r9,[vstrings+rax*8]
+    mov r10,[r9]                    ; byte len (1 or 2)
+    add r9,8
+    lea r11,[r8+r10]
+    cmp r11,4096
+    ja .im_miss
+.im_cp:
+    mov al,[r9]
+    mov [merge_buf+r8],al
+    inc r9
+    inc r8
+    dec r10
+    jnz .im_cp
+    inc rcx
+    jmp .im_map
+.im_probe:
+    lea rsi,[merge_buf]
+    mov rdx,r8
+    call vslot
+    test edx,edx
+    jz .im_miss
+    pop rsi
+    pop rdi
+    dec edx
+    mov rax,[out_end]
+    mov [rax],edx
+    add qword [out_end],4
+    mov r12,r13
+    jmp .piece
+.im_miss:
+    pop rsi
+    pop rdi
+.emit_bpe:
     mov rdx,[out_end]
     mov rcx,rsi
     call tok_encode_bpe

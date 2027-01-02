@@ -81,6 +81,26 @@ chat_fam_table:
     dd k_cf_tr_close   - chat_fam_table
     dd k_cf_empty      - chat_fam_table
 
+    ; Entry 5: FAM_MUSE (Muse-Glimmer / Muse Spark Open)
+    dd FAM_MUSE
+    dd CF_FLAG_IM_TOKS | CF_FLAG_MUSE
+    dd k_cf_muse_name  - chat_fam_table
+    dd k_cf_muse_sys   - chat_fam_table
+    dd k_cf_muse_usr   - chat_fam_table
+    dd k_cf_muse_ast   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+    dd k_cf_tc_open    - chat_fam_table
+    dd k_cf_tc_close   - chat_fam_table
+    dd k_cf_tr_open    - chat_fam_table
+    dd k_cf_tr_close   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+
+k_cf_muse_name:   db 'muse_spark',0
+k_cf_muse_sys:    db 'system',0
+k_cf_muse_usr:    db 'user',0
+k_cf_muse_ast:    db 'assistant',0
+k_cf_muse_to_usr: db ' to=user',0
+k_cf_match_muse:  db 'muse',0
 k_cf_qwen4_name:  db 'qwen4_chatml',0
 k_cf_qwen4_tool:  db 'tool',10,0
 k_cf_match_qwen4: db 'qwen4',0

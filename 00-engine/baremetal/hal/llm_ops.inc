@@ -53,6 +53,9 @@
 %define LLM_INFO_KV_MB          88      ; u64 -> KV cache MiB
 %define LLM_INFO_TOK_TR_OPEN    96      ; u32 -> optional <tool_response> special token ID
 %define LLM_INFO_TOK_TR_CLOSE   100     ; u32 -> optional </tool_response> special token ID
+%define LLM_INFO_TOK_BOS        104     ; u32 -> optional <|begin_of_text|> special token ID
+%define LLM_INFO_TOK_EOS        108     ; u32 -> optional <|end_of_text|> special stop token ID
+%define LLM_INFO_TOK_MESSAGE    112     ; u32 -> optional <|message|> header separator token ID
 %define LLM_INFO_SIZE           128
 
 ; Chat family IDs (shared with os/chat_families.inc)
@@ -61,6 +64,7 @@
 %define FAM_GEMMA               2
 %define FAM_DEEPSEEK            3
 %define FAM_QWEN4               4
+%define FAM_MUSE                5
 
 ; ----------------------------------------------------------------------------
 ; Thin HAL dispatch wrappers (all SysV ABI, 100% PIC-safe via llm_ops_table)

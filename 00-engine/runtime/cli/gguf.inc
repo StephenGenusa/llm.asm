@@ -25,7 +25,9 @@ p_state: db 'ssm.state_size',0
 p_group: db 'ssm.group_count',0
 p_rank: db 'ssm.time_step_rank',0
 p_conv: db 'ssm.conv_kernel',0
-param_keys: dq p_layers,p_train,p_embed,p_heads,p_kv,p_key,p_val,p_interval,p_recur,p_state,p_group,p_rank,p_conv
+p_swa: db 'attention.sliding_window',0
+p_swa_pat: db 'attention.sliding_window_pattern',0
+param_keys: dq p_layers,p_train,p_embed,p_heads,p_kv,p_key,p_val,p_interval,p_recur,p_state,p_group,p_rank,p_conv,p_swa,p_swa_pat
 param_count equ ($-param_keys)/8
 unknown: db 'unknown',0
 section .data

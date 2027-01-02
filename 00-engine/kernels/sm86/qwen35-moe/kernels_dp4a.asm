@@ -800,6 +800,8 @@ KERNEL k_gemv_q8_mmvq_small
     S_STG_E R24, 0, R29, CTRL_ALU(6)
     FINISH
 
+%endif ; GSQ_MMQ (keep k_gemv_iq4xs_mmvq always available on SM86/SM89)
+%ifndef SASS_SM120
 ; =============================================================================
 ; k_gemv_iq4xs_mmvq — Bit-exact llama.cpp mmvq.cu IQ4_XS x Q8_1 DP4A GEMV
 ;   VDR=4, QI/VDR=8, nwarps=4, block_x=128, grid_x=N, regs=48, shmem=1024
@@ -994,6 +996,8 @@ KERNEL k_gemv_q8_mmvq_small
 %endmacro
 KERNEL k_gemv_iq4xs_mmvq
     GSQ_XS_MMVQ 1
+%endif ; !SASS_SM120
+%ifdef GSQ_MMQ
 
 ; =============================================================================
 ; EMIT_MV_Q45K_MMVQ %1 (4=Q4_K, 5=Q5_K) — Bit-exact llama.cpp mmvq.cu DP4A GEMV
