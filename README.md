@@ -14,7 +14,7 @@ Boots straight onto an **RTX 4090 (`AD102`, 24 GB)** from UEFI with **zero Linux
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20libc%20%C2%B7%200%20CUDA%20%C2%B7%200%20Linux-22d3ee?style=flat-square)](CONTRIBUTING.md)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)](LICENSE)
 
-[What This Fork Adds](#what-this-edition-adds-over-upstream) · [Flagship OS](#beyond-the-os-llm-programmable-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [Roadmap](ROADMAP.md) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
+[What This Fork Adds](#what-this-edition-adds-over-upstream) · [Flagship OS](#beyond-the-os-llm-programmable-bare-metal-ai) · [RTX 4090 Performance](#verified-rtx-4090-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Contributing](#contributing)
 
 <!-- Drop upcoming bare-metal Qwen4-35B-A3B live coding & hot-reload demo video/GIF here -->
 <img src="assets/llm-asm-qwen4-cyberpunk.png" alt="llm.asm running Qwen4-35B-A3B bare-metal on RTX 3090 with live cyberpunk theme and nvtop GPU HUD" width="900" />
@@ -84,7 +84,7 @@ Modern AI stacks pull in gigabytes of Linux, Python, PyTorch, CUDA runtime, and 
 
 ## Verified RTX 4090 Performance
 
-All primary benchmarks below were measured on a single **NVIDIA GeForce RTX 4090 (`AD102`, `SM89`, 128 SMs, 72 MiB L2, 24 GB GDDR6X)** with zero `libc` and zero `libcuda.so` (see [ROADMAP.md](ROADMAP.md) for full A/B methodology and per-feature deltas):
+All primary benchmarks below were measured on a single **NVIDIA GeForce RTX 4090 (`AD102`, `SM89`, 128 SMs, 72 MiB L2, 24 GB GDDR6X)** with zero `libc` and zero `libcuda.so`:
 
 ### Flagship on RTX 4090: `Qwen4-35B-A3B` (`UD-IQ4_XS` + PLE, Adaptive K=1 MTP, `64K` FP16 KV)
 

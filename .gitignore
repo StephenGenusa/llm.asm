@@ -19,3 +19,4 @@ checkpoints/
 __pycache__/
 *.log
 .tools/
+ROADMAP.md
