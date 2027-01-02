@@ -20,6 +20,7 @@
 %define AGENT_CUSTOM_SYS_CAP    4096    ; 4 KiB custom /system prompt buffer
 %define AGENT_PROMPT_FILE_CAP   16384   ; 16 KiB /prompt <file> buffer
 %define AGENT_HIST_TOK_CAP      65536   ; 64K token history for /undo & /retry
+%define AGENT_LAST_REPLY_CAP    65536   ; 64 KiB last assistant reply for /export
 %define AGENT_TURN_MAX          64
 %define AGENT_MAX_KV_PAIRS      16
 %ifndef COMPACT_BUILD_CAP
@@ -3793,7 +3794,28 @@ agent_tui_out_cb:
     jne .done
     cmp byte [ag_tc_state],0
     jne .done
+    push rdi
+    push rsi
     call compact_tail_append_asst
+    pop rsi
+    pop rdi
+    ; Also capture full user-visible assistant reply into agent_last_reply for /export
+    mov eax,[agent_last_reply_len]
+    mov ecx,AGENT_LAST_REPLY_CAP
+    sub ecx,eax
+    jbe .done
+    cmp esi,ecx
+    cmova esi,ecx
+    test esi,esi
+    jz .done
+    push rsi
+    mov rcx,rsi
+    mov rsi,rdi
+    lea rdi,[agent_last_reply]
+    add rdi,rax
+    rep movsb
+    pop rsi
+    add [agent_last_reply_len],esi
 .done:
     mov eax,1
     ret
@@ -4771,6 +4793,7 @@ agent_run_tui_turn:
     call wm_chat_set_tag
 
     ; Run prefill + decode + multi-step tool loop!
+    mov dword [agent_last_reply_len],0
     mov rdi,r12
     call compact_tail_begin_turn
     mov rdi,rbx
@@ -5047,6 +5070,7 @@ os_main_run:
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     mov byte [agent_custom_sys],0
+    mov dword [agent_last_reply_len],0
     mov byte [agent_effort],1
     mov byte [agent_no_think],0
     mov dword [q35_hud_metrics+HM_THINK_ON],1
@@ -5086,6 +5110,7 @@ os_main_run:
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     mov byte [agent_custom_sys],0
+    mov dword [agent_last_reply_len],0
     mov byte [agent_effort],1
     mov byte [agent_no_think],0
     mov dword [q35_hud_metrics+HM_THINK_ON],1
@@ -5119,6 +5144,7 @@ os_main_run:
     call llm_hal_reset
     call agent_hist_reset
     call compact_clear_tail
+    mov dword [agent_last_reply_len],0
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
     call wm_clear_chat
@@ -6241,6 +6267,10 @@ os_main_run:
     call agent_run_tui_turn
     jmp .os_lp
 .chk_reboot_cmd3:
+    lea rdi,[agent_input_buf]
+    call agent_cmd_export
+    test eax,eax
+    jnz .os_lp
 %endif
     lea rdi,[agent_input_buf]
     lea rsi,[k_os_c_reboot]
@@ -7084,3 +7114,378 @@ agent_cmd_retry:
 .no:
     xor eax,eax
     ret
+
+; ----------------------------------------------------------------------------
+; /export [code] <file> — Save last assistant reply or fenced code block
+; ----------------------------------------------------------------------------
+; agent_extract_last_code_block(rdi=src, esi=len) -> rax=ptr (0 if none), edx=len
+agent_extract_last_code_block:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    mov r13d,esi
+    xor r14d,r14d
+    xor ebp,ebp
+    xor ebx,ebx
+.find_open:
+    lea eax,[ebx+3]
+    cmp eax,r13d
+    ja .done
+    cmp byte [r12+rbx],'`'
+    jne .fo_nxt
+    cmp byte [r12+rbx+1],'`'
+    jne .fo_nxt
+    cmp byte [r12+rbx+2],'`'
+    jne .fo_nxt
+    add ebx,3
+.skip_lang:
+    cmp ebx,r13d
+    jae .done
+    mov al,[r12+rbx]
+    inc ebx
+    cmp al,10
+    jne .skip_lang
+    mov ecx,ebx
+.find_close:
+    lea eax,[ebx+3]
+    cmp eax,r13d
+    ja .done
+    cmp byte [r12+rbx],'`'
+    jne .fc_nxt
+    cmp byte [r12+rbx+1],'`'
+    jne .fc_nxt
+    cmp byte [r12+rbx+2],'`'
+    jne .fc_nxt
+    lea r14,[r12+rcx]
+    mov ebp,ebx
+    sub ebp,ecx
+    add ebx,3
+    jmp .find_open
+.fc_nxt:
+    inc ebx
+    jmp .find_close
+.fo_nxt:
+    inc ebx
+    jmp .find_open
+.done:
+    mov rax,r14
+    mov edx,ebp
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+%ifdef USB_MSC
+; agent_fat_write_path(rdi=path_zstr, rsi=data, edx=len) -> eax = FAT_OK/err
+agent_fat_write_path:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,40
+    mov r12,rdi
+    mov r13,rsi
+    mov r14d,edx
+
+.skip_sp:
+    mov al,[r12]
+    cmp al,' '
+    je .sp_inc
+    cmp al,9
+    jne .sp_done
+.sp_inc:
+    inc r12
+    jmp .skip_sp
+.sp_done:
+    cmp byte [r12],0
+    je .bad_name
+
+    mov rdi,r12
+    call ag_zlen
+    mov rbx,rax
+.trim_r:
+    test rbx,rbx
+    jz .bad_name
+    mov al,[r12+rbx-1]
+    cmp al,' '
+    je .trim_dec
+    cmp al,9
+    jne .trim_ok
+.trim_dec:
+    dec rbx
+    jmp .trim_r
+.trim_ok:
+    mov dword [rsp+32],0
+    xor ecx,ecx
+.chk_sl:
+    cmp rcx,rbx
+    jae .walk_start
+    mov al,[r12+rcx]
+    cmp al,'/'
+    je .mark_sl
+    cmp al,'\'
+    jne .nxt_sl
+.mark_sl:
+    mov dword [rsp+32],1
+    jmp .walk_start
+.nxt_sl:
+    inc rcx
+    jmp .chk_sl
+
+.walk_start:
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    test eax,eax
+    jnz .ret
+
+    cmp dword [rsp+32],0
+    jne .walk_path
+    lea rsi,[k_os_exports_dir]
+    mov edi,1
+    call fat_cd
+    test eax,eax
+    jnz .out_root
+
+.walk_path:
+    mov rbp,r12
+    lea r15,[r12+rbx]
+.lead_sl:
+    cmp rbp,r15
+    jae .bad_name_root
+    mov al,[rbp]
+    cmp al,'/'
+    je .lead_inc
+    cmp al,'\'
+    jne .seg_lp
+.lead_inc:
+    inc rbp
+    jmp .lead_sl
+
+.seg_lp:
+    xor ecx,ecx
+.seg_cp:
+    cmp rbp,r15
+    jae .seg_end
+    mov al,[rbp]
+    cmp al,'/'
+    je .seg_end
+    cmp al,'\'
+    je .seg_end
+    cmp ecx,30
+    jae .bad_name_root
+    mov [rsp+rcx],al
+    inc ecx
+    inc rbp
+    jmp .seg_cp
+.seg_end:
+    test ecx,ecx
+    jz .bad_name_root
+    mov byte [rsp+rcx],0
+    xor edx,edx
+.after_sl:
+    cmp rbp,r15
+    jae .seg_dispatch
+    mov al,[rbp]
+    cmp al,'/'
+    je .asl_inc
+    cmp al,'\'
+    jne .seg_dispatch
+.asl_inc:
+    mov edx,1
+    inc rbp
+    jmp .after_sl
+.seg_dispatch:
+    cmp rbp,r15
+    jae .final_file
+    mov rsi,rsp
+    mov edi,1
+    call fat_cd
+    test eax,eax
+    jnz .out_root
+    jmp .seg_lp
+
+.final_file:
+    test edx,edx
+    jnz .bad_name_root
+    mov rsi,rsp
+    mov rdi,r13
+    mov edx,r14d
+    call fat_write
+    jmp .out_root
+
+.bad_name:
+    mov eax,FAT_E_NOTFOUND
+    jmp .ret
+.bad_name_root:
+    mov eax,FAT_E_NOTFOUND
+.out_root:
+    push rax
+    xor esi,esi
+    xor edi,edi
+    call fat_cd
+    pop rax
+.ret:
+    add rsp,40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; agent_cmd_export(rdi=cmd_zstr) -> eax = 1 if /export handled, 0 otherwise
+agent_cmd_export:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    lea rsi,[k_os_c_export]
+    call tc_streq
+    test eax,eax
+    jnz .usage
+    mov rdi,r12
+    lea rsi,[k_os_c_export_sp]
+    mov ecx,8
+    call http_istarts
+    test eax,eax
+    jz .not_mine
+
+    lea rbx,[r12+8]
+.sp1:
+    cmp byte [rbx],' '
+    je .sp1_inc
+    cmp byte [rbx],9
+    jne .sp1_done
+.sp1_inc:
+    inc rbx
+    jmp .sp1
+.sp1_done:
+    cmp byte [rbx],0
+    je .usage
+
+    xor r14d,r14d
+    mov rdi,rbx
+    lea rsi,[k_os_exp_code_eq]
+    call tc_streq
+    test eax,eax
+    jnz .usage
+    mov rdi,rbx
+    lea rsi,[k_os_exp_code]
+    mov ecx,5
+    call http_istarts
+    test eax,eax
+    jz .have_path
+    mov r14d,1
+    lea rbx,[rbx+5]
+.sp2:
+    cmp byte [rbx],' '
+    je .sp2_inc
+    cmp byte [rbx],9
+    jne .sp2_done
+.sp2_inc:
+    inc rbx
+    jmp .sp2
+.sp2_done:
+    cmp byte [rbx],0
+    je .usage
+
+.have_path:
+    mov r13d,[agent_last_reply_len]
+    test r13d,r13d
+    jz .empty
+    lea r12,[agent_last_reply]
+    test r14d,r14d
+    jz .do_write
+    mov rdi,r12
+    mov esi,r13d
+    call agent_extract_last_code_block
+    test rax,rax
+    jz .nocode
+    mov r12,rax
+    mov r13d,edx
+.do_write:
+    mov rdi,rbx
+    mov rsi,r12
+    mov edx,r13d
+    call agent_fat_write_path
+    test eax,eax
+    jnz .err
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_exp_ok0]
+    call wm_chat_puts
+    mov edi,r13d
+    call wm_chat_print_u64
+    lea rdi,[k_os_exp_ok1]
+    call wm_chat_puts
+    mov rdi,rbx
+    call wm_chat_puts
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+
+.empty:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_exp_empty]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.nocode:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_exp_nocode]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.err:
+    push rax
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_exp_err]
+    call wm_chat_puts
+    pop rax
+    call app_store_err_text
+    mov rdi,rsi
+    call wm_chat_puts
+    lea rdi,[k_os_stat3]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.usage:
+    mov edi,CTAG_MUTED
+    call wm_chat_set_tag
+    lea rdi,[k_os_exp_use]
+    call wm_chat_puts
+    mov edi,CTAG_TEXT
+    call wm_chat_set_tag
+    mov eax,1
+    jmp .ret
+.not_mine:
+    xor eax,eax
+.ret:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif

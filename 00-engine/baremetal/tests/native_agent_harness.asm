@@ -179,14 +179,18 @@ http_istarts:
     pop rbx
     ret
 
-; Mock FAT32 directory + file reader for /system load & /prompt tests
+; Mock FAT32 directory + file reader/writer for /system load, /prompt & /export tests
 fat_cd:
     test rsi,rsi
     jnz .dir
     mov dword [mock_fat_in_prompts],0
+    mov byte [mock_fat_cwd],0
     xor eax,eax
     ret
 .dir:
+    ; If create=1 (edi != 0), accept and record directory name in mock_fat_cwd
+    test edi,edi
+    jnz .accept_dir
     push rdi
     mov rdi,rsi
     lea rsi,[k_os_prompts_dir]
@@ -195,10 +199,49 @@ fat_cd:
     test eax,eax
     jz .nf
     mov dword [mock_fat_in_prompts],1
+.accept_dir:
+    push rdi
+    push rsi
+    lea rdi,[mock_fat_cwd]
+    call copy_zstr
+    pop rsi
+    pop rdi
     xor eax,eax
     ret
 .nf:
     mov eax,FAT_E_NOTFOUND
+    ret
+
+fat_write:
+    ; rsi = name, rdi = from, edx = bytes -> eax = 0
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13d,edx
+    inc dword [mock_fat_write_cnt]
+    ; Save cwd, filename, and body
+    push rsi
+    lea rdi,[mock_fat_w_dir]
+    lea rsi,[mock_fat_cwd]
+    call copy_zstr
+    pop rsi
+    lea rdi,[mock_fat_w_name]
+    call copy_zstr
+    mov ecx,r13d
+    cmp ecx,4095
+    jbe .w_ok
+    mov ecx,4095
+.w_ok:
+    mov [mock_fat_w_len],ecx
+    lea rdi,[mock_fat_w_body]
+    mov rsi,r12
+    rep movsb
+    mov byte [rdi],0
+    xor eax,eax
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 fat_read:
@@ -1133,6 +1176,18 @@ _start:
     call cstr_eq
     test eax,eax
     jnz run_retry_turn
+
+    mov rdi,r12
+    lea rsi,[k_cmd_exp_full]
+    call cstr_eq
+    test eax,eax
+    jnz run_export_full_and_code
+
+    mov rdi,r12
+    lea rsi,[k_cmd_exp_edge]
+    call cstr_eq
+    test eax,eax
+    jnz run_export_edge_cases
 
     jmp fail
 
@@ -3099,6 +3154,200 @@ run_retry_turn:
     mov eax,60
     syscall
 
+run_export_full_and_code:
+    mov dword [agent_last_reply_len],0
+    mov dword [mock_fat_write_cnt],0
+
+    ; 1. /export with empty reply -> handled=1, 0 writes
+    lea rdi,[k_t_exp_full]
+    call agent_cmd_export
+    mov r12d,eax                        ; rc_empty
+    mov r13d,[mock_fat_write_cnt]       ; writes_after_empty
+
+    ; 2. Feed thinking chunk (must be excluded) + real reply with 2 code blocks
+    mov byte [ag_in_think],1
+    lea rdi,[k_t_exp_think]
+    mov esi,K_T_EXP_THINK_LEN
+    xor edx,edx
+    call agent_tui_out_cb
+    mov byte [ag_in_think],0
+    mov byte [ag_tc_state],0
+    lea rdi,[k_t_exp_reply]
+    mov esi,K_T_EXP_REPLY_LEN
+    xor edx,edx
+    call agent_tui_out_cb
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+32000]
+    lea rsi,[k_ex_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ex_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+
+    ; 3. /export REPLY.TXT (defaults to /EXPORTS/REPLY.TXT)
+    push rdi
+    lea rdi,[k_t_exp_full]
+    call agent_cmd_export
+    mov r12d,eax
+    pop rdi
+    lea rsi,[k_ex_j2]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ex_j3]
+    call http_buf_puts
+    push rdi
+    lea rdi,[mock_fat_w_dir]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[mock_fat_w_dir]
+    call json_escape_append
+    lea rsi,[k_ex_j4]
+    call http_buf_puts
+    push rdi
+    lea rdi,[mock_fat_w_name]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[mock_fat_w_name]
+    call json_escape_append
+    lea rsi,[k_ex_j5]
+    call http_buf_puts
+    lea rsi,[mock_fat_w_body]
+    mov edx,[mock_fat_w_len]
+    call json_escape_append
+
+    ; 4. /export code FINAL.PY (extracts LAST fenced block)
+    push rdi
+    lea rdi,[k_t_exp_code]
+    call agent_cmd_export
+    mov r12d,eax
+    pop rdi
+    lea rsi,[k_ex_j6]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ex_j7]
+    call http_buf_puts
+    push rdi
+    lea rdi,[mock_fat_w_dir]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[mock_fat_w_dir]
+    call json_escape_append
+    lea rsi,[k_ex_j8]
+    call http_buf_puts
+    push rdi
+    lea rdi,[mock_fat_w_name]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[mock_fat_w_name]
+    call json_escape_append
+    lea rsi,[k_ex_j9]
+    call http_buf_puts
+    lea rsi,[mock_fat_w_body]
+    mov edx,[mock_fat_w_len]
+    call json_escape_append
+
+    ; 5. /export /CUSTOM/OUT.TXT (explicit subdir)
+    push rdi
+    lea rdi,[k_t_exp_sub]
+    call agent_cmd_export
+    mov r12d,eax
+    pop rdi
+    lea rsi,[k_ex_j10]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ex_j11]
+    call http_buf_puts
+    push rdi
+    lea rdi,[mock_fat_w_dir]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[mock_fat_w_dir]
+    call json_escape_append
+    lea rsi,[k_ex_j12]
+    call http_buf_puts
+    push rdi
+    lea rdi,[mock_fat_w_name]
+    call ag_zlen
+    mov edx,eax
+    pop rdi
+    lea rsi,[mock_fat_w_name]
+    call json_escape_append
+    lea rsi,[k_ov_j4]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
+run_export_edge_cases:
+    mov dword [agent_last_reply_len],0
+    mov dword [mock_fat_write_cnt],0
+    mov byte [ag_in_think],0
+    mov byte [ag_tc_state],0
+    lea rdi,[k_t_q1]
+    mov esi,14
+    xor edx,edx
+    call agent_tui_out_cb
+
+    lea rdi,[k_t_exp_code]
+    call agent_cmd_export
+    mov r12d,eax
+    lea rdi,[k_os_c_export]
+    call agent_cmd_export
+    mov r13d,eax
+    lea rdi,[k_t_exp_code_only]
+    call agent_cmd_export
+    mov r15d,eax
+
+    lea rdi,[http_resp_buf]
+    lea r14,[rdi+4096]
+    lea rsi,[k_ee_j0]
+    call http_buf_puts
+    mov eax,r12d
+    call http_buf_u64
+    lea rsi,[k_ee_j1]
+    call http_buf_puts
+    mov eax,r13d
+    call http_buf_u64
+    lea rsi,[k_ee_j2]
+    call http_buf_puts
+    mov eax,r15d
+    call http_buf_u64
+    lea rsi,[k_ee_j3]
+    call http_buf_puts
+    mov eax,[mock_fat_write_cnt]
+    call http_buf_u64
+    lea rsi,[k_poll_j1]
+    call http_buf_puts
+    mov byte [rdi],0
+    lea rsi,[http_resp_buf]
+    mov rdx,rdi
+    sub rdx,rsi
+    mov eax,1
+    mov edi,1
+    syscall
+    xor edi,edi
+    mov eax,60
+    syscall
+
 fail:
     mov edi,1
     mov eax,60
@@ -3358,6 +3607,33 @@ k_rt_j3:            db '","after_t1_hist":',0
 k_rt_j4:            db ',"turns_after_rewind":',0
 k_rt_j5:            db ',"hist_after_rewind":',0
 k_rt_j6:            db ',"turns_after_rerun":',0
+k_cmd_exp_full:     db 'export_full_and_code',0
+k_cmd_exp_edge:     db 'export_edge_cases',0
+k_t_exp_full:       db '/export REPLY.TXT',0
+k_t_exp_code:       db '/export code FINAL.PY',0
+k_t_exp_sub:        db '/export /CUSTOM/OUT.TXT',0
+k_t_exp_code_only:  db '/export code',0
+k_t_exp_think:      db 'secret thought'
+K_T_EXP_THINK_LEN   equ ($ - k_t_exp_think)
+k_t_exp_reply:      db 'Here is code:',10,'```c',10,'int a=1;',10,'```',10,'And final:',10,'```python',10,'def hi():',10,'    return 42',10,'```',10
+K_T_EXP_REPLY_LEN   equ ($ - k_t_exp_reply)
+k_ex_j0:            db '{"rc_empty":',0
+k_ex_j1:            db ',"writes_after_empty":',0
+k_ex_j2:            db ',"rc_full":',0
+k_ex_j3:            db ',"full_dir":"',0
+k_ex_j4:            db '","full_file":"',0
+k_ex_j5:            db '","full_body":"',0
+k_ex_j6:            db '","rc_code":',0
+k_ex_j7:            db ',"code_dir":"',0
+k_ex_j8:            db '","code_file":"',0
+k_ex_j9:            db '","code_body":"',0
+k_ex_j10:           db '","rc_subdir":',0
+k_ex_j11:           db ',"sub_dir":"',0
+k_ex_j12:           db '","sub_file":"',0
+k_ee_j0:            db '{"rc_nocode":',0
+k_ee_j1:            db ',"rc_usage1":',0
+k_ee_j2:            db ',"rc_usage2":',0
+k_ee_j3:            db ',"total_writes":',0
 
 section .bss
 alignb 8
@@ -3392,3 +3668,9 @@ wm_cap_on:          resd 1
 wm_cap_len:         resd 1
 wm_cap_buf:         resb 4096
 mock_prefill_toks:  resd 1
+mock_fat_write_cnt: resd 1
+mock_fat_w_len:     resd 1
+mock_fat_cwd:       resb 64
+mock_fat_w_dir:     resb 64
+mock_fat_w_name:    resb 64
+mock_fat_w_body:    resb 4096

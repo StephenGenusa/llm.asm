@@ -420,6 +420,30 @@ class AgentHarnessJsonTests(unittest.TestCase):
         # Re-running the turn with retry_prompt restores 2 turns cleanly
         self.assertEqual(data["turns_after_rerun"], 2)
 
+    def test_slash_export_full_reply_and_code_block(self):
+        data = self.run_tool("export_full_and_code")
+        self.assertEqual(data["rc_empty"], 1)
+        self.assertEqual(data["writes_after_empty"], 0)
+        self.assertEqual(data["rc_full"], 1)
+        self.assertEqual(data["full_dir"], "EXPORTS")
+        self.assertEqual(data["full_file"], "REPLY.TXT")
+        self.assertNotIn("secret thought", data["full_body"])
+        self.assertIn("Here is code:", data["full_body"])
+        self.assertEqual(data["rc_code"], 1)
+        self.assertEqual(data["code_dir"], "EXPORTS")
+        self.assertEqual(data["code_file"], "FINAL.PY")
+        self.assertEqual(data["code_body"], "def hi():\n    return 42\n")
+        self.assertEqual(data["rc_subdir"], 1)
+        self.assertEqual(data["sub_dir"], "CUSTOM")
+        self.assertEqual(data["sub_file"], "OUT.TXT")
+
+    def test_slash_export_code_missing_and_usage(self):
+        data = self.run_tool("export_edge_cases")
+        self.assertEqual(data["rc_nocode"], 1)
+        self.assertEqual(data["rc_usage1"], 1)
+        self.assertEqual(data["rc_usage2"], 1)
+        self.assertEqual(data["total_writes"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

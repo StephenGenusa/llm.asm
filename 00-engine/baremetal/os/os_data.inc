@@ -735,7 +735,7 @@ k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(sto
                    db 'Cmds: /reset /clear /compact [focus|auto on|off] /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /savelog /reboot /shutdown',10
                    db '      /system [show|clear|<text>|load <file>]  /undo  /retry  /delete name (the app, the doc and the saved files of that name)',10
 %ifdef USB_MSC
-                   db '      /prompt <file> (load a UTF-8 prompt file from USB FAT32, e.g. /PROMPTS/TASK.TXT)',10
+                   db '      /prompt <file>  /export [code] <file> (load prompt / save last reply or code block to USB FAT32)',10
                    db '      /save (the apps and docs, to the boot drive: they are loaded again at every boot)',10
                    db '      /unload name (out of RAM when it is saved; the files stay)  /rename old > new',10
                    db '      /checkpoint [list|save on|off|save <name>|load <name>|delete <name>]  /transcript save <name>',10
@@ -795,6 +795,17 @@ k_os_pf_ok0:       db '[prompt: loaded ',0
 k_os_pf_ok1:       db ' bytes from ',0
 k_os_pf_err:       db '[prompt file error: ',0
 k_os_pf_empty:     db '[prompt file is empty]',10,0
+k_os_exports_dir:  db 'EXPORTS',0
+k_os_c_export:     db '/export',0
+k_os_c_export_sp:  db '/export ',0
+k_os_exp_code:     db 'code ',0
+k_os_exp_code_eq:  db 'code',0
+k_os_exp_use:      db 'Usage: /export [code] <file>  (saves last reply or fenced code block to /EXPORTS/<file>)',10,0
+k_os_exp_empty:    db '[export: no reply to export]',10,0
+k_os_exp_nocode:   db '[export: no fenced code block in last reply]',10,0
+k_os_exp_ok0:      db '[exported ',0
+k_os_exp_ok1:      db ' bytes -> ',0
+k_os_exp_err:      db '[export error: ',0
 %endif
 k_os_sys_nl2:      db 10,10,0
 k_os_c_undo:       db '/undo',0

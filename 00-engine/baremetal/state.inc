@@ -498,6 +498,8 @@ agent_turn_need_end: resb 64
 alignb 4
 agent_turn_starts:  resd 64
 agent_hist_toks:    resd 65536
+agent_last_reply_len: resd 1
+agent_last_reply:   resb 65536
 %ifdef USB_MSC
 agent_prompt_file_buf: resb 16384
 %endif
