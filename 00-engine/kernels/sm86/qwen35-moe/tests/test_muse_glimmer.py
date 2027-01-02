@@ -305,6 +305,77 @@ def q4_k_random(rng: np.random.Generator, N: int, K: int, scale: float = 0.04) -
     return bytes(out), deq
 
 
+def q5_k_random(rng: np.random.Generator, N: int, K: int, scale: float = 0.04) -> tuple[bytes, np.ndarray]:
+    """Generate valid random Q5_K blocks (type 13, 176 bytes / 256 elems) + exact FP64 dequant."""
+    assert K % 256 == 0
+    nb = K // 256
+    d_f16 = rng.uniform(scale * 0.4, scale * 1.2, size=(N, nb)).astype(np.float16) / np.float16(32.0)
+    dm_f16 = rng.uniform(scale * 0.2, scale * 0.8, size=(N, nb)).astype(np.float16) / np.float16(32.0)
+    d = d_f16.astype(np.float64)
+    dm = dm_f16.astype(np.float64)
+    sc = rng.integers(1, 32, size=(N, nb, 8), dtype=np.uint8)
+    mn = rng.integers(0, 32, size=(N, nb, 8), dtype=np.uint8)
+    scales = np.zeros((N, nb, 12), dtype=np.uint8)
+    for j in range(4):
+        scales[..., j] = (sc[..., j] & 63) | ((sc[..., j + 4] >> 4) << 6)
+        scales[..., j + 4] = (mn[..., j] & 63) | ((mn[..., j + 4] >> 4) << 6)
+        scales[..., j + 8] = (sc[..., j + 4] & 15) | ((mn[..., j + 4] & 15) << 4)
+    qh = rng.integers(0, 256, size=(N, nb, 32), dtype=np.uint8)
+    qs = rng.integers(0, 256, size=(N, nb, 128), dtype=np.uint8)
+    packed = np.concatenate([
+        d_f16.view(np.uint8).reshape(N, nb, 2),
+        dm_f16.view(np.uint8).reshape(N, nb, 2),
+        scales,
+        qh,
+        qs,
+    ], axis=-1)
+    deq = np.zeros((N, nb, 256), dtype=np.float64)
+    for j in range(4):
+        d1 = (d * sc[..., 2 * j])[..., None]
+        m1 = (dm * mn[..., 2 * j])[..., None]
+        d2 = (d * sc[..., 2 * j + 1])[..., None]
+        m2 = (dm * mn[..., 2 * j + 1])[..., None]
+        q_slice = qs[..., j * 32:(j + 1) * 32]
+        hi1 = ((qh >> (2 * j)) & 1) << 4
+        hi2 = ((qh >> (2 * j + 1)) & 1) << 4
+        deq[..., j * 64:j * 64 + 32] = d1 * ((q_slice & 0xF) | hi1).astype(np.float64) - m1
+        deq[..., j * 64 + 32:j * 64 + 64] = d2 * ((q_slice >> 4) | hi2).astype(np.float64) - m2
+    return packed.tobytes(), deq.reshape(N, K)
+
+
+def q6_k_random(rng: np.random.Generator, N: int, K: int, scale: float = 0.04) -> tuple[bytes, np.ndarray]:
+    """Generate valid random Q6_K blocks (type 14, 210 bytes / 256 elems) + exact FP64 dequant."""
+    assert K % 256 == 0
+    nb = K // 256
+    ql = rng.integers(0, 256, size=(N, nb, 128), dtype=np.uint8)
+    qh = rng.integers(0, 256, size=(N, nb, 64), dtype=np.uint8)
+    sc = rng.integers(-32, 32, size=(N, nb, 16), dtype=np.int8)
+    d_f16 = rng.uniform(scale * 0.4, scale * 1.2, size=(N, nb)).astype(np.float16) / np.float16(64.0)
+    d = d_f16.astype(np.float64)
+    packed = np.concatenate([
+        ql,
+        qh,
+        sc.view(np.uint8),
+        d_f16.view(np.uint8).reshape(N, nb, 2),
+    ], axis=-1)
+    deq = np.zeros((N, nb, 256), dtype=np.float64)
+    is_idx = np.arange(32) // 16
+    for half in range(2):
+        ql_h = ql[..., half * 64:(half + 1) * 64]
+        qh_h = qh[..., half * 32:(half + 1) * 32]
+        sc_h = sc[..., half * 8:(half + 1) * 8].astype(np.float64)
+        q1 = ((ql_h[..., 0:32] & 0xF) | (((qh_h >> 0) & 3) << 4)).astype(np.int32) - 32
+        q2 = ((ql_h[..., 32:64] & 0xF) | (((qh_h >> 2) & 3) << 4)).astype(np.int32) - 32
+        q3 = ((ql_h[..., 0:32] >> 4) | (((qh_h >> 4) & 3) << 4)).astype(np.int32) - 32
+        q4 = ((ql_h[..., 32:64] >> 4) | (((qh_h >> 6) & 3) << 4)).astype(np.int32) - 32
+        base = half * 128
+        deq[..., base + 0:base + 32] = d[..., None] * sc_h[..., is_idx + 0] * q1
+        deq[..., base + 32:base + 64] = d[..., None] * sc_h[..., is_idx + 2] * q2
+        deq[..., base + 64:base + 96] = d[..., None] * sc_h[..., is_idx + 4] * q3
+        deq[..., base + 96:base + 128] = d[..., None] * sc_h[..., is_idx + 6] * q4
+    return packed.tobytes(), deq.reshape(N, K)
+
+
 def rmsnorm_fp64(x: np.ndarray, w: np.ndarray | None, eps: float) -> np.ndarray:
     ms = np.mean(x * x, axis=-1, keepdims=True)
     y = x / np.sqrt(ms + eps)
@@ -458,6 +529,12 @@ def build_muse_fixture(path: Path, quant_mode: str = "q4k", seed: int = 42,
         if kind == "q4k":
             b, d = q4_k_random(rng, N, K)
             return 12, b, d
+        if kind == "q5k":
+            b, d = q5_k_random(rng, N, K)
+            return 13, b, d
+        if kind == "q6k":
+            b, d = q6_k_random(rng, N, K)
+            return 14, b, d
         if kind == "iq4xs":
             b, d = iq4_xs_random(rng, N, K)
             return 23, b, d
@@ -473,7 +550,12 @@ def build_muse_fixture(path: Path, quant_mode: str = "q4k", seed: int = 42,
         tensors.append((name, shape4, dtype, buf))
 
     emb_kind = "iq4xs" if quant_mode in ("ud_iq4xs", "iq4xs") else ("q4k" if quant_mode == "q4k" else "q8")
-    lm_kind = "q4k" if quant_mode in ("q4k", "ud_iq4xs") else ("iq4xs" if quant_mode == "iq4xs" else "q8")
+    if quant_mode in ("q4k", "ud_iq4xs"):
+        lm_kind = "q4k"
+    elif quant_mode in ("q5k", "q6k", "iq3s", "iq4xs"):
+        lm_kind = quant_mode
+    else:
+        lm_kind = "q8"
     et, eb, edeq = make_mat(vocab, dim, emb_kind)
     lt, lb, ldeq = make_mat(vocab, dim, lm_kind)
     out_norm = rng.uniform(0.7, 1.3, size=(dim,)).astype(np.float32)
@@ -493,10 +575,8 @@ def build_muse_fixture(path: Path, quant_mode: str = "q4k", seed: int = 42,
 
         if quant_mode == "ud_iq4xs":
             k_q, k_kv, k_o, k_g, k_fg, k_fu, k_fd = "q4k", "q8", "q4k", "iq3s", "q4k", "q4k", "iq3s"
-        elif quant_mode == "iq4xs":
-            k_q = k_kv = k_o = k_g = k_fg = k_fu = k_fd = "iq4xs"
-        elif quant_mode == "q4k":
-            k_q = k_kv = k_o = k_g = k_fg = k_fu = k_fd = "q4k"
+        elif quant_mode in ("q4k", "q5k", "q6k", "iq3s", "iq4xs"):
+            k_q = k_kv = k_o = k_g = k_fg = k_fu = k_fd = quant_mode
         else:
             k_q = k_kv = k_o = k_g = k_fg = k_fu = k_fd = "q8"
 
@@ -558,7 +638,23 @@ def run_qwen35_logits(bin_path: Path, model_path: Path, token_ids: list[int],
         p = subprocess.run(cmd, capture_output=True)
         if p.returncode != 0:
             raise AssertionError(f"qwen35 failed ({p.returncode}): {p.stdout.decode(errors='replace')} {p.stderr.decode(errors='replace')}")
-        return np.frombuffer(p.stdout, dtype=np.float32).copy()
+        return np.frombuffer(p.stdout, dtype=np.float32)
+
+
+def run_qwen35_tokens(bin_path: Path, model_path: Path, token_ids: list[int], n_gen: int,
+                      extra_args: list[str] | None = None, gpu: int = 0) -> list[int]:
+    with tempfile.TemporaryDirectory() as td:
+        ids_path = Path(td) / "ids.bin"
+        ids_path.write_bytes(struct.pack(f"<{len(token_ids)}I", *token_ids))
+        cmd = [
+            str(bin_path), "-m", str(model_path), "--gpu", str(gpu),
+            "--input-ids", str(ids_path), "-n", str(n_gen), "--temp", "0", "--tokens",
+            *(extra_args or []),
+        ]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode != 0:
+            raise AssertionError(f"qwen35 failed ({p.returncode}): {p.stdout} {p.stderr}")
+        return [int(tok) for tok in p.stdout.strip().split() if tok.isdigit()].copy()
 
 
 def load_emu_kernels(obj: Path):
@@ -781,6 +877,59 @@ class TestMuseGlimmerGPU(unittest.TestCase):
             err_17 = float(np.max(np.abs(got_17 - ref_17)))
             self.assertLess(err_17, 0.1, f"IQ4_XS B=1 nblks=17 DP4A logit err {err_17:.5f}")
             self.assertEqual(int(np.argmax(got_17)), int(np.argmax(ref_17)))
+
+    def test_b1_decode_all_quants_non_pow2_nblks(self):
+        """B=1 decode GEMV parity across Q8_0, Q4_K, Q5_K, Q6_K, IQ3_S, IQ4_XS with odd/non-pow2 nblks."""
+        # dim=1280 (nblks=5, >=1024 so Q6_K also exercises 4-warp k_matvec_q6_k_q8_1_4w),
+        # qwidth=512 (nblks=2), ffwidth=4352 (nblks=17 > 16, odd, %4==1).
+        cases = [
+            ("q8", 1280, 4352, 601, 2e-2),
+            ("q4k", 1280, 4352, 602, 5e-2),
+            ("q5k", 1280, 4352, 603, 5e-2),
+            ("q6k", 1280, 4352, 604, 5e-2),
+            ("iq3s", 1280, 4352, 605, 1e-2),
+            ("iq4xs", 1280, 4352, 606, 2e-1),
+            # nblks=3 (%4==3) and nblks=18 (%4==2, >16, matching real Muse-Glimmer dim=6656/ffwidth=19968)
+            ("iq4xs", 768, 4608, 607, 2e-1),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for qmode, dim, ffw, seed, tol in cases:
+                with self.subTest(quant=qmode, dim=dim, ffwidth=ffw):
+                    gguf = Path(td) / f"muse_b1_{qmode}_{dim}_{ffw}.gguf"
+                    model = build_muse_fixture(
+                        gguf, quant_mode=qmode, seed=seed,
+                        dim=dim, ffwidth=ffw, nlayer=2, sliding_window=8,
+                    )
+                    ref = muse_forward_fp64(model, [5])
+                    got = run_qwen35_logits(self.BIN, gguf, [5], ["--kv-fp32"], gpu=self.GPU)
+                    err = float(np.max(np.abs(got - ref)))
+                    cos = float(np.dot(got, ref) / (np.linalg.norm(got) * np.linalg.norm(ref)))
+                    self.assertLess(err, tol, f"{qmode} B=1 ({dim}x{ffw}) logit err {err:.5f} >= {tol}")
+                    self.assertGreater(cos, 0.9995, f"{qmode} B=1 ({dim}x{ffw}) cos {cos:.6f} <= 0.9995")
+                    self.assertEqual(int(np.argmax(got)), int(np.argmax(ref)), f"{qmode} B=1 argmax mismatch")
+
+    def test_multistep_decode_crossing_swa_all_quants(self):
+        """Prefill + 5 greedy B=1 decode steps crossing sliding_window=8 across all quant paths."""
+        # 6 prompt tokens + 5 generated tokens -> positions 0..10 crossing sliding_window=8
+        with tempfile.TemporaryDirectory() as td:
+            for idx, qmode in enumerate(("q8", "q4k", "q5k", "q6k", "iq3s", "iq4xs", "ud_iq4xs")):
+                with self.subTest(quant=qmode):
+                    gguf = Path(td) / f"muse_dec_{qmode}.gguf"
+                    model = build_muse_fixture(
+                        gguf, quant_mode=qmode, seed=700 + idx,
+                        dim=768, ffwidth=4352, nlayer=2, sliding_window=8,
+                    )
+                    prompt = [model["sp_ids"]["<|begin_of_text|>"], 65, 66, 67, 68, 69]
+                    # Compute FP64 greedy reference for 5 steps
+                    seq = list(prompt)
+                    ref_gen = []
+                    for _ in range(5):
+                        logits = muse_forward_fp64(model, seq)
+                        nxt = int(np.argmax(logits))
+                        ref_gen.append(nxt)
+                        seq.append(nxt)
+                    got_gen = run_qwen35_tokens(self.BIN, gguf, prompt, 5, ["--kv-fp16"], gpu=self.GPU)
+                    self.assertEqual(got_gen, ref_gen, f"{qmode} decode tokens {got_gen} != ref {ref_gen}")
 
     def test_inkling2_tokenizer_and_muse_chat_framing(self):
         """Verify inkling2 3-digit chunking and Muse Spark Open chat framing (--encode)."""

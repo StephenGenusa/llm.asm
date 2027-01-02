@@ -3891,15 +3891,19 @@ KERNEL k_argmax_fast_p1
 
     ; Global stride = 128 CTAs * 256 threads = 32768 elements!
     S_IMAD_I            R12, R1, 256, R0, CTRL_WAIT(3, 6) ; idx
+    S_LOP3_I            R13, R12, 0xffffffe0, LOP3_AND, CTRL_ALU(6) ; warp_idx0 (warp-uniform!)
 .am1_lp:
-    S_ISETP_U32_R       CMP_GE, P0, R12, R8, CTRL_YLD(13)
+    S_ISETP_U32_R       CMP_GE, P0, R13, R8, CTRL_YLD(13)
     S_BRA               .am1_reduce, PRED_P0, CTRL_ALU(5)
-    S_IMAD_WIDE_U32_I   R14, R12, 4, R4, CTRL_ALU(6)
-    S_LDG_E             R16, R14, 0, CTRL_WR(0, 4)
+    S_ISETP_U32_R       CMP_LT, P2, R12, R8, CTRL_YLD(13) ; per-lane in-bounds predicate
+    S_IMAD_WIDE_U32_I   R14, R12, 4, R4, CTRL_ALU(1)
+    S_MOV_I             R16, F32_NEG_INF, CTRL_ALU(6)   ; out-of-bounds lanes stay -inf
+    S_LDG_E             R16, R14, 0, CTRL_WR(0, 4), PRED_P2
     S_FSETP_R           CMP_GT, P1, R16, R10, CTRL_WAIT_YLD(1, 13)
     S_MOV_R             R10, R16, CTRL_ALU(1), PRED_P1
     S_MOV_R             R11, R12, CTRL_ALU(1), PRED_P1
-    S_IADD3_I           R12, R12, 32768, RZ, CTRL_ALU(6)
+    S_IADD3_I           R12, R12, 32768, RZ, CTRL_ALU(1)
+    S_IADD3_I           R13, R13, 32768, RZ, CTRL_ALU(6)
     S_BRA               .am1_lp, PRED_PT, CTRL_ALU(5)
 
 .am1_reduce:
