@@ -26,6 +26,7 @@ data_base: resq 1
 data_bytes: resq 1
 is_qwen4: resb 1
 is_muse: resb 1
+gen_arch: resb 1
 %ifdef QWEN4_GSQ
 gsq_iq: resb 1
 %endif
@@ -38,7 +39,7 @@ ple_row_bytes: resq 1
 section .rodata
 meta_width: db 1,1,2,2,4,4,4,1,0,0,8,8,8
 align 4
-; Each pair describes elements and bytes per GGML block (types 0..30).
+; Each pair describes elements and bytes per GGML block (types 0..39).
 packing: dw 1,4, 1,2, 32,18, 32,20, 0,0, 0,0, 32,22, 32,24, 32,34, 32,36
          dw 256,84, 256,110, 256,144, 256,176, 256,210
 %ifdef QWEN4_GSQ
@@ -48,12 +49,29 @@ packing: dw 1,4, 1,2, 32,18, 32,20, 0,0, 0,0, 32,22, 32,24, 32,34, 32,36
          dw 0,0, 0,0, 0,0, 0,0, 0,0, 32,18, 256,110, 0,0, 256,136
          dw 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 1,2
 %endif
+         dw 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 32,17
 key_alignment: db 'general.alignment',0
 key_arch: db 'general.architecture',0
 arch_dense: db 'qwen35',0
 arch_moe: db 'qwen35moe',0
 arch_qwen4: db 'qwen4exp',0
 arch_muse: db 'muse-glimmer',0
+arch_llama: db 'llama',0
+arch_mistral3: db 'mistral3',0
+arch_qwen2: db 'qwen2',0
+arch_qwen3: db 'qwen3',0
+arch_qwen3moe: db 'qwen3moe',0
+arch_smollm3: db 'smollm3',0
+arch_olmo2: db 'olmo2',0
+arch_granite: db 'granite',0
+arch_granitemoe: db 'granitemoe',0
+arch_cohere2: db 'cohere2',0
+arch_phi3: db 'phi3',0
+arch_gemma2: db 'gemma2',0
+arch_gemma3: db 'gemma3',0
+arch_glm4: db 'glm4',0
+arch_glm4moe: db 'glm4moe',0
+arch_gptoss: db 'gpt-oss',0
 ple_tensor_name: db 'per_layer_token_embd.weight',0
 bad_gguf: db 'Invalid or unsupported GGUF header, tensor layout or architecture',10,0
 section .text
@@ -191,7 +209,7 @@ gg_open:
     loop .dim
     NEED 12
     lodsd
-    cmp eax,30
+    cmp eax,39
     ja fail_gguf
     mov [r15+tensor.type],eax
 %ifdef QWEN4_GSQ
@@ -273,6 +291,7 @@ gg_open:
     lea rsi,[rax+4]
     mov byte [is_qwen4],0
     mov byte [is_muse],0
+    mov byte [gen_arch],0
     mov qword [extra_tensor_count],0
     lea rdi,[arch_dense]
     call gg_equal
@@ -285,11 +304,82 @@ gg_open:
     je .is_muse_arch
     lea rdi,[arch_qwen4]
     call gg_equal
-    jne fail_gguf
+    je .is_qwen4_arch
+    ; Tier 1 general architectures
+    lea rdi,[arch_llama]
+    call gg_equal
+    mov edx,1
+    je .is_gen_arch
+    lea rdi,[arch_mistral3]
+    call gg_equal
+    mov edx,2
+    je .is_gen_arch
+    lea rdi,[arch_qwen2]
+    call gg_equal
+    mov edx,3
+    je .is_gen_arch
+    lea rdi,[arch_qwen3]
+    call gg_equal
+    mov edx,4
+    je .is_gen_arch
+    lea rdi,[arch_qwen3moe]
+    call gg_equal
+    mov edx,5
+    je .is_gen_arch
+    lea rdi,[arch_smollm3]
+    call gg_equal
+    mov edx,6
+    je .is_gen_arch
+    lea rdi,[arch_olmo2]
+    call gg_equal
+    mov edx,7
+    je .is_gen_arch
+    lea rdi,[arch_granite]
+    call gg_equal
+    mov edx,8
+    je .is_gen_arch
+    lea rdi,[arch_granitemoe]
+    call gg_equal
+    mov edx,8
+    je .is_gen_arch
+    lea rdi,[arch_cohere2]
+    call gg_equal
+    mov edx,9
+    je .is_gen_arch
+    ; Tier 2 general architectures
+    lea rdi,[arch_phi3]
+    call gg_equal
+    mov edx,10
+    je .is_gen_arch
+    lea rdi,[arch_gemma2]
+    call gg_equal
+    mov edx,11
+    je .is_gen_arch
+    lea rdi,[arch_gemma3]
+    call gg_equal
+    mov edx,12
+    je .is_gen_arch
+    lea rdi,[arch_glm4]
+    call gg_equal
+    mov edx,13
+    je .is_gen_arch
+    lea rdi,[arch_glm4moe]
+    call gg_equal
+    mov edx,13
+    je .is_gen_arch
+    lea rdi,[arch_gptoss]
+    call gg_equal
+    mov edx,14
+    je .is_gen_arch
+    jmp fail_gguf
+.is_qwen4_arch:
     mov byte [is_qwen4],1
     jmp .ok
 .is_muse_arch:
     mov byte [is_muse],1
+    jmp .ok
+.is_gen_arch:
+    mov [gen_arch],dl
 .ok:
 %ifdef QWEN4_GSQ
     cmp byte [gsq_iq],0

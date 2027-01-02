@@ -16,16 +16,16 @@ rng_state:      resq 1
 mtp_sampled_id: resd 1
 mtp_sampled_ready: resb 1
 alignb 8
-sample_heap:    resq 262144
-sample_mass:    resq 262144
-sample_ids:     resd 262144
+sample_heap:    resq 266240
+sample_mass:    resq 266240
+sample_ids:     resd 266240
 sample_history: resd 131072
 sample_seen:    resd 8192
 %ifndef BAREMETAL_BRIDGE
 sample_logit_sys: resq 1                ; cached sysmem logits: 0 = not tried yet, -1 = allocation failed
 %endif
 alignb 64
-sample_logit_buf: resd 262144           ; host-RAM copy of the logits (see sample_logits)
+sample_logit_buf: resd 266240           ; host-RAM copy of the logits (see sample_logits)
 section .text
 
 %ifndef BAREMETAL_BRIDGE
@@ -257,7 +257,7 @@ resident_result:
 %ifdef GPU_SAMPLE
 extern k_sample_bounds,k_sample_gather
 ; 262144 FP32 scores plus 4096 tile bounds (reused for the selected IDs).
-%define TILE_IDS (262144*4)
+%define TILE_IDS (266240*4)
 section .bss
 sample_host: resq 1
 section .text

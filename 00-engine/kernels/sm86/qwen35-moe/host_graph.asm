@@ -114,7 +114,7 @@ emb_name: db 'token_embd.weight',0
 lm_name: db 'output.weight',0
 final_norm_name: db 'output_norm.weight',0
 %macro TABLE 1-2 0
-    dq %1 %+ _f32,%1 %+ _f16,0,0,0,0,0,0,%1 %+ _q8,0,0,0
+    dq %1 %+ _f32,%1 %+ _f16,0,0,0,0,%1 %+ _q5_0,0,%1 %+ _q8,0,0,0
     dq %1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k
 %if %2
     dq 0,%1 %+ _iq2xxs,%1 %+ _iq2xs,%1 %+ _iq3xxs,0,0,%1 %+ _iq3s,%1 %+ _iq2s
@@ -122,11 +122,13 @@ final_norm_name: db 'output_norm.weight',0
 %else
     dq 0,0,0,0,0,0,0,0,%1 %+ _iq4xs,0,0,0,0,0,0,%1 %+ _bf16
 %endif
+    dq 0,0,0,0,0,0,0,0,%1 %+ _mxfp4
 %endmacro
 gemv_types:
-    dq k_gemv_f32,k_gemv_f16,0,0,0,0,0,0,k_gemv_q8,0,0,0
+    dq k_gemv_f32,k_gemv_f16,0,0,0,0,k_gemv_q5_0,0,k_gemv_q8,0,0,0
     dq k_gemv_q4k,k_gemv_q5k,k_gemv_q6k
     dq 0,0,0,0,0,0,k_gemv_iq3s,0,k_gemv_iq4xs,0,0,0,0,0,0,k_gemv_bf16
+    dq 0,0,0,0,0,0,0,0,k_gemv_mxfp4
 embed_types: TABLE k_embed
 %ifdef QWEN4_GSQ
 expert_gate_up_types: TABLE k_moe_expert_gate_up_swiglu,1
@@ -332,6 +334,8 @@ graph_init:
     jne .nlayer_adj_done
     cmp byte [is_muse],0
     jne .nlayer_adj_done
+    cmp byte [gen_arch],0
+    jne .nlayer_adj_done
     call qwen35_adjust_nlayer
 .nlayer_adj_done:
     PARAM interval,'full_attention_interval'
@@ -355,9 +359,29 @@ graph_init:
     PARAM dim,'embedding_length'
     PARAM nhead,'attention.head_count'
     PARAM nkv,'attention.head_count_kv'
+    cmp qword [nkv],0
+    jne .nkv_ok
+    mov rax,[nhead]
+    mov [nkv],rax
+.nkv_ok:
     PARAM hdim,'attention.key_length'
+    cmp qword [hdim],0
+    jne .hdim_meta_ok
+    cmp qword [nhead],0
+    je bad_shape
+    mov rax,[dim]
+    xor edx,edx
+    div qword [nhead]
+    test rdx,rdx
+    jnz bad_shape
+    mov [hdim],rax
+.hdim_meta_ok:
     PARAM rope_dim,'rope.dimension_count'
     PARAM theta,'rope.freq_base'
+    cmp dword [theta],0
+    jne .theta_ok
+    mov dword [theta],0x461c4000    ; default 10000.0f
+.theta_ok:
     PARAM epsilon,'attention.layer_norm_rms_epsilon'
     PARAM hkey,'ssm.group_count'
     PARAM hvalue,'ssm.time_step_rank'
@@ -374,7 +398,16 @@ graph_init:
     jmp .ff_size
 .expert_width:
     PARAM ffwidth,'expert_feed_forward_length'
+    cmp qword [ffwidth],0
+    jne .have_exp_ff
+    PARAM ffwidth,'feed_forward_length'
+.have_exp_ff:
     PARAM sharedwidth,'expert_shared_feed_forward_length'
+    cmp byte [gen_arch],0
+    je .req_shared
+    cmp qword [sharedwidth],0
+    je .ff_size
+.req_shared:
     RANGE sharedwidth,32,MAX_WIDTH
     test byte [sharedwidth],31
     jnz bad_shape
@@ -383,6 +416,8 @@ graph_init:
     test byte [ffwidth],31
     jnz bad_shape
     cmp byte [is_muse],0
+    jne .muse_skip_ssm
+    cmp byte [gen_arch],0
     jne .muse_skip_ssm
     PARAM temp,'ssm.state_size'
     RANGE temp,128,128
@@ -438,6 +473,10 @@ graph_init:
     cmp qword [hdim],128
     je .hdim
     cmp qword [hdim],256
+    je .hdim
+    cmp byte [gen_arch],0
+    je bad_shape
+    cmp qword [hdim],64
     jne bad_shape
 .hdim:
     mov rax,[hdim]
@@ -467,7 +506,18 @@ graph_init:
 .kv_sz_ok:
     mov [kv_bytes],rax
     cmp byte [is_muse],0
+    jne .muse_ssm_zero
+    cmp byte [gen_arch],0
     je .q35_ssm_widths
+    mov qword [keywidth],0
+    mov qword [valuewidth],0
+    mov qword [convwidth],0
+    mov qword [conv_bytes],0
+    mov qword [ssm_bytes],0
+    mov qword [nlinear],0
+    call gen_init_meta
+    jmp .ssm_widths_done
+.muse_ssm_zero:
     mov qword [keywidth],0
     mov qword [valuewidth],0
     mov qword [convwidth],0
@@ -498,15 +548,19 @@ graph_init:
     div qword [nkv]
     test rdx,rdx
     jnz bad_shape
+    mov [gen_gqa_ratio],rax
+    cmp byte [gen_arch],0
+    jne .gqa_done
     lea rcx,[rax-1]
     test rax,rcx
     jnz bad_shape
     bsf rax,rax
     mov [gqa_shift],rax
+.gqa_done:
     REQUIRED embed,emb_name
     mov ecx,[rax+tensor.n]
     mov [vocab],rcx
-    cmp ecx,262144
+    cmp ecx,266240
     ja bad_shape
     lea rdi,[lm_name]
     call gg_tensor
@@ -517,6 +571,8 @@ graph_init:
     jne .q4_meta
     REQUIRED final_norm,final_norm_name
     cmp byte [is_muse],0
+    jne .meta_done
+    cmp byte [gen_arch],0
     jne .meta_done
     call qwen35_init_mtp
     jmp .meta_done
@@ -691,6 +747,11 @@ section .text
     SHAPE [r13+KN],[hdim],1,1,1
     jmp .ff_dense
 .not_muse_layer:
+    cmp byte [gen_arch],0
+    je .not_gen_layer
+    call gen_init_layer
+    jmp .checked
+.not_gen_layer:
     cmp r12,[nlayer]
     jae .mtp_layer_flag
     mov rcx,[recurrent_flags]
@@ -970,6 +1031,11 @@ graph_alloc:
     imul rcx,r11
     cmp rcx,[sharedwidth]
     cmovb rcx,[sharedwidth]
+    cmp byte [gen_arch],0
+    je .w_ff_no_gen
+    cmp rcx,[gen_dense_ffwidth]
+    cmovb rcx,[gen_dense_ffwidth]
+.w_ff_no_gen:
     cmp rcx,256
     jae .w_ff_ok
     mov ecx,256                     ; >= 1024B for argmax scratch in sgate
@@ -1209,6 +1275,7 @@ graph_alloc:
     call alloc_checked
     mov [rope_va],rax
     call muse_alloc_tables
+    call gen_alloc_tables
 %ifdef Q4_MIXED
     call allocate_history
     jmp graph_alloc_frequencies
@@ -1265,10 +1332,17 @@ allocate_history:
 %endif
     mov rdi,[kv_bytes]
     cmp byte [is_muse],0
-    je .kv_sz_layer_ok
+    je .chk_gen_swa_kv
     cmp byte [muse_swa_flags+r12],0
     je .kv_sz_layer_ok
     mov rdi,[muse_kv_swa_bytes]
+    jmp .kv_sz_layer_ok
+.chk_gen_swa_kv:
+    cmp byte [gen_arch],0
+    je .kv_sz_layer_ok
+    cmp byte [gen_swa_flags+r12],0
+    je .kv_sz_layer_ok
+    mov rdi,[gen_kv_swa_bytes]
 .kv_sz_layer_ok:
     mov r15,rdi
     cmp qword [r13+QKV],0
@@ -5985,7 +6059,12 @@ emit_forward_layers:
     OP_EX k_hc_broadcast,rsi,256,32,1024
 .emb_q35:
     cmp byte [is_muse],0
+    jne .emb_muse
+    cmp byte [gen_arch],0
     je .emb_done
+    call gen_post_embed
+    jmp .emb_done
+.emb_muse:
     ; Muse-Glimmer: weightless RMSNorm(embd, eps) before layer 0!
     mov rdi,[sx]
     mov rsi,[muse_ones_va]
@@ -6029,6 +6108,12 @@ emit_one_layer:
     cmp byte [is_muse],0
     je .not_muse_one
     call emit_muse_layer
+    jmp .layer_ret
+.not_muse_one:
+    cmp byte [gen_arch],0
+    je .not_gen_one
+    call emit_gen_layer
+.layer_ret:
 %ifdef GSQ_MMQ
     pop qword [sR]
     pop qword [batch]
@@ -6039,7 +6124,7 @@ emit_one_layer:
     pop r12
     pop rbx
     ret
-.not_muse_one:
+.not_gen_one:
     cmp byte [is_qwen4],0
     je .q35_attn_norm
     cmp r12,1
@@ -9573,7 +9658,12 @@ emit_project_head:
     xor r8d,r8d
     xor r9d,r9d
     cmp byte [is_muse],0
+    jne .ph_muse_post
+    cmp byte [gen_arch],0
     je emit_fast_gemv
+    call emit_fast_gemv
+    jmp emit_gen_logit_post
+.ph_muse_post:
     call emit_fast_gemv
     jmp emit_muse_logit_post
 
@@ -10247,6 +10337,7 @@ d3_router_emit:
 %endif
 %include "host_qwen4.asm"
 %include "host_muse.inc"
+%include "host_generic.inc"
 
 %ifdef PAGED_KV
 extern gpu_reserve_kv, gpu_commit_kv, gpu_free_kv

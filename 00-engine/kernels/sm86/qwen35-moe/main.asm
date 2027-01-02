@@ -94,7 +94,7 @@ extern sass_begin,sass_end
 extern k_profile_marker
 %endif
 %macro DECLARE_TYPES 1
-extern %1 %+ _f32,%1 %+ _f16,%1 %+ _q8,%1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k,%1 %+ _iq4xs,%1 %+ _bf16
+extern %1 %+ _f32,%1 %+ _f16,%1 %+ _q5_0,%1 %+ _q8,%1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k,%1 %+ _iq4xs,%1 %+ _bf16,%1 %+ _mxfp4
 %endmacro
 DECLARE_TYPES k_gemv
 DECLARE_TYPES k_embed
@@ -145,8 +145,14 @@ extern k_gemv_q5k_1w,k_mtp_pack_eh,k_mtp_pack_eh_1,k_vram_copy_128
 extern k_logit_scale_softcap,k_gemv_iq3s
 extern k_qk_norm_rope_norm_128,k_qk_norm_rope_norm_128_half,k_qk_norm_rope_norm_128_q8
 extern k_attn_swa_128,k_attn_swa_128_half,k_attn_swa_128_q8
+extern k_add_bias_rows,k_axpy_scale,k_geglu,k_swiglu_clamp,k_moe_add_bias,k_moe_add_weighted_bias
+extern k_qk_rope_kv_gen,k_qk_rope_kv_gen_half,k_qk_rope_kv_gen_q8
+extern k_attn_gen64,k_attn_gen64_half,k_attn_gen64_q8
+extern k_attn_gen128,k_attn_gen128_half,k_attn_gen128_q8
+extern k_attn_gen256,k_attn_gen256_half,k_attn_gen256_q8
 %ifdef SASS_SM89_FP8
 extern k_qk_norm_rope_norm_128_fp8,k_attn_swa_128_fp8
+extern k_qk_rope_kv_gen_fp8,k_attn_gen64_fp8,k_attn_gen128_fp8,k_attn_gen256_fp8
 %endif
 %ifndef SASS_SM120
 extern k_gemv_iq4xs_mmvq

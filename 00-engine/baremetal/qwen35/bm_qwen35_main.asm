@@ -27,7 +27,7 @@ extern exp_f64
 extern sass_begin,sass_end
 
 %macro DECLARE_TYPES 1
-extern %1 %+ _f32,%1 %+ _f16,%1 %+ _q8,%1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k,%1 %+ _iq4xs,%1 %+ _bf16
+extern %1 %+ _f32,%1 %+ _f16,%1 %+ _q5_0,%1 %+ _q8,%1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k,%1 %+ _iq4xs,%1 %+ _bf16,%1 %+ _mxfp4
 %endmacro
 DECLARE_TYPES k_gemv
 DECLARE_TYPES k_embed
@@ -75,8 +75,14 @@ extern k_gemv_q5k_1w,k_mtp_pack_eh,k_mtp_pack_eh_1,k_vram_copy_128
 extern k_logit_scale_softcap,k_gemv_iq3s
 extern k_qk_norm_rope_norm_128,k_qk_norm_rope_norm_128_half,k_qk_norm_rope_norm_128_q8
 extern k_attn_swa_128,k_attn_swa_128_half,k_attn_swa_128_q8
+extern k_add_bias_rows,k_axpy_scale,k_geglu,k_swiglu_clamp,k_moe_add_bias,k_moe_add_weighted_bias
+extern k_qk_rope_kv_gen,k_qk_rope_kv_gen_half,k_qk_rope_kv_gen_q8
+extern k_attn_gen64,k_attn_gen64_half,k_attn_gen64_q8
+extern k_attn_gen128,k_attn_gen128_half,k_attn_gen128_q8
+extern k_attn_gen256,k_attn_gen256_half,k_attn_gen256_q8
 %ifdef SASS_SM89_FP8
 extern k_qk_norm_rope_norm_128_fp8,k_attn_swa_128_fp8
+extern k_qk_rope_kv_gen_fp8,k_attn_gen64_fp8,k_attn_gen128_fp8,k_attn_gen256_fp8
 %endif
 %ifndef SASS_SM120
 %ifndef GSQ_MMQ
@@ -282,6 +288,22 @@ bm_qwen35_entry:
     mov dword [sample_k],64             ; Muse-Glimmer recommended top_k = 64
     jmp .imma_est
 .bm_not_muse_est:
+    cmp byte [gen_arch],0
+    je .bm_not_gen_est
+    mov rax,[gen_n_swa]
+    test rax,rax
+    jz .bm_gen_no_swa
+    shl rax,2                           ; 2 (K+V) * 2B (FP16 worst-case)
+    imul rax,[kvwidth]
+    imul rax,[gen_ring_cap]
+    add rcx,rax
+.bm_gen_no_swa:
+    mov rdx,350*1024*1024
+    cmp qword [experts],0
+    je .imma_est
+    mov rdx,1460*1024*1024
+    jmp .imma_est
+.bm_not_gen_est:
     cmp byte [is_qwen4],0
     je .bm_q35_est
     add rcx,320*1024*1024               ; Qwen4 HC/PLE/MTP activation + rollback buffers
@@ -310,6 +332,11 @@ bm_qwen35_entry:
     sub r9,[muse_n_swa]
     jmp .bm_full_ok
 .bm_full_non_muse:
+    cmp byte [gen_arch],0
+    je .bm_full_q35
+    sub r9,[gen_n_swa]
+    jmp .bm_full_ok
+.bm_full_q35:
     sub r9,[nlinear]
     movzx edx,byte [mtp_ready]
     add r9,rdx
@@ -441,6 +468,12 @@ bm_qwen35_entry:
     je .ctx_done_non_muse
     call muse_compute_kv_swa_bytes
 .ctx_done_non_muse:
+    cmp byte [gen_arch],0
+    je .ctx_done_non_gen
+    cmp qword [gen_n_swa],0
+    je .ctx_done_non_gen
+    call gen_compute_kv_swa_bytes
+.ctx_done_non_gen:
 
     call tokenizer_init
     ; Optional non-fatal lookup of native <tool_response> / </tool_response> special IDs
@@ -512,6 +545,20 @@ bm_qwen35_entry:
     shr rax,20
     jmp .hud_kv_store
 .hud_kv_non_muse:
+    cmp byte [gen_arch],0
+    je .hud_kv_q35
+    cmp qword [gen_n_swa],0
+    je .hud_kv_q35
+    mov rax,[nlayer]
+    sub rax,[gen_n_swa]
+    imul rax,[kv_bytes]
+    mov rdx,[gen_n_swa]
+    imul rdx,[gen_kv_swa_bytes]
+    add rax,rdx
+    shl rax,1
+    shr rax,20
+    jmp .hud_kv_store
+.hud_kv_q35:
     mov rax,[nlayer]
     sub rax,[nlinear]
     movzx edx,byte [mtp_ready]
@@ -911,10 +958,38 @@ bm_llm_get_info:
     mov [rdi+LLM_INFO_TOK_THINK_E],eax
     cmp byte [is_muse],0
     jne .info_muse
+    cmp byte [gen_arch],0
+    jne .info_gen
     mov dword [rdi+LLM_INFO_FAMILY_ID],0 ; FAM_QWEN_CHATML
     mov dword [rdi+LLM_INFO_FLAGS],1     ; has_think_tokens
     mov dword [rdi+LLM_INFO_TOK_BOS],0
     mov dword [rdi+LLM_INFO_TOK_EOS],0
+    mov dword [rdi+LLM_INFO_TOK_MESSAGE],0
+    jmp .info_rest
+.info_gen:
+    xor eax,eax                          ; default FAM_QWEN_CHATML (0)
+    cmp dword [tok_hdr_start],-1
+    je .info_gen_not_l3
+    mov eax,1                            ; FAM_LLAMA3
+    jmp .info_gen_fam
+.info_gen_not_l3:
+    cmp dword [tok_sot],-1
+    je .info_gen_fam
+    mov eax,2                            ; FAM_GEMMA
+.info_gen_fam:
+    mov [rdi+LLM_INFO_FAMILY_ID],eax
+    xor edx,edx
+    cmp dword [tok_think],0
+    je .info_gen_flags
+    cmp dword [tok_think_end],0
+    je .info_gen_flags
+    mov edx,1
+.info_gen_flags:
+    mov [rdi+LLM_INFO_FLAGS],edx
+    mov eax,[tok_bos]
+    mov [rdi+LLM_INFO_TOK_BOS],eax
+    mov eax,[tok_eos]
+    mov [rdi+LLM_INFO_TOK_EOS],eax
     mov dword [rdi+LLM_INFO_TOK_MESSAGE],0
     jmp .info_rest
 .info_muse:

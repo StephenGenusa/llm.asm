@@ -8,6 +8,8 @@ tokens_key: db 'tokenizer.ggml.tokens',0
 merges_key: db 'tokenizer.ggml.merges',0
 pre_tok_key: db 'tokenizer.ggml.pre',0
 pre_inkling2: db 'inkling2',0
+pre_o200k_harmony: db 'o200k_harmony',0
+pre_gpt4o: db 'gpt-4o',0
 im_start: db '<|im_start|>'
 im_end: db '<|im_end|>'
 think: db '<think>'
@@ -23,7 +25,7 @@ align 4
 %include "unicode.inc"
 section .bss
 g_ctx: resb CTX_SIZE
-vstrings: resq 262144
+vstrings: resq 266240
 vtable: resd 524288
 mtable: resb 524288*16
 byte_ids: resd 256
@@ -90,11 +92,40 @@ vid:
     jz bad_vocab
     lea eax,[rdx-1]
     ret
+
+tok_ggstr_eq:
+    ; rsi -> {u64 len, bytes}, rdi -> NUL-terminated ASCII; preserves rsi, sets ZF on equal
+    push rsi
+    push rcx
+    mov rcx,[rsi]
+    add rsi,8
+.lp:
+    test rcx,rcx
+    jz .end
+    mov al,[rdi]
+    test al,al
+    jz .ne
+    cmp al,[rsi]
+    jne .ne
+    inc rdi
+    inc rsi
+    dec rcx
+    jmp .lp
+.end:
+    cmp byte [rdi],0
+    pop rcx
+    pop rsi
+    ret
+.ne:
+    or al,1
+    pop rcx
+    pop rsi
+    ret
 tokenizer_init:
     lea rdi,[tokens_key]
     call gg_meta
     call string_array
-    cmp r12,262144
+    cmp r12,266240
     ja bad_vocab
     cmp qword [vocab],0
     je .size_ok
@@ -117,6 +148,39 @@ tokenizer_init:
     inc rbx
     cmp rbx,r12
     jb .vocab
+    ; Detect SentencePiece (LLAMA_VOCAB_TYPE_SPM): tokenizer.ggml.model in
+    ; {"llama", "gemma", "spm"}, OR merges absent while scores is present.
+    mov byte [is_spm],0
+    mov byte [is_inkling2],0
+    lea rdi,[tok_model_key]
+    call gg_meta
+    test rax,rax
+    jz .chk_no_merges
+    cmp dword [rax],8
+    jne .chk_no_merges
+    lea rsi,[rax+4]
+    lea rdi,[tok_model_llama]
+    call tok_ggstr_eq
+    je .enter_spm
+    lea rdi,[tok_model_gemma]
+    call tok_ggstr_eq
+    je .enter_spm
+    lea rdi,[tok_model_spm]
+    call tok_ggstr_eq
+    je .enter_spm
+.chk_no_merges:
+    lea rdi,[merges_key]
+    call gg_meta
+    test rax,rax
+    jnz .enter_bpe
+    lea rdi,[tok_scores_key]
+    call gg_meta
+    test rax,rax
+    jz bad_vocab
+.enter_spm:
+    mov byte [is_spm],1
+    jmp spm_tokenizer_init
+.enter_bpe:
     mov edi,mtable
     mov rcx,524288*2
     mov rax,-1
@@ -141,14 +205,20 @@ tokenizer_init:
     mov rdx,rdi
     sub rdx,rsi
     dec rdx
-    call vid
+    call vslot
+    test edx,edx
+    jz .merge_skip_adv
+    lea rax,[rdx-1]
     shl rax,32
     push rax
     mov rsi,r14
     lea rdx,[r13+8+r15]
     sub rdx,rsi
-    call vid
+    call vslot
     pop r10
+    test edx,edx
+    jz .merge_skip_adv
+    lea rax,[rdx-1]
     or r10,rax
     push r10
     lea rsi,[r13+8]
@@ -164,8 +234,11 @@ tokenizer_init:
     rep movsb
     lea rdx,[r15-1]
     lea rsi,[merge_buf]
-    call vid
+    call vslot
     pop r10
+    test edx,edx
+    jz .merge_next
+    lea eax,[rdx-1]
     mov rdx,FIB_MULT_64
     imul rdx,r10
     shr rdx,HT_SHIFT
@@ -181,6 +254,10 @@ tokenizer_init:
     mov [mtable+rcx],r10
     mov [mtable+rcx+HT_RANK],ebx
     mov [mtable+rcx+HT_MERGED],eax
+    jmp .merge_next
+.merge_skip_adv:
+    lea r13,[r13+8+r15]
+.merge_next:
     inc rbx
     cmp rbx,r12
     jb .merge
@@ -243,41 +320,98 @@ tokenizer_init:
     call vid
     mov [%3],eax
 %endmacro
+%macro PROBE_OPT 3
+    lea rsi,[%1]
+    mov edx,%2
+    call tok_probe_id
+    cmp eax,-1
+    je %%skip
+    mov [%3],eax
+%%skip:
+%endmacro
     mov byte [is_inkling2],0
     mov dword [tok_bos],0
     mov dword [tok_eos],0
     mov dword [tok_eom],0
     mov dword [tok_message],0
+    mov dword [tok_start],0
+    mov dword [tok_end],0
+    mov dword [tok_think],0
+    mov dword [tok_think_end],0
+    mov dword [tok_sot],-1
+    mov dword [tok_eot_gemma],-1
+    mov dword [tok_hdr_start],-1
+    mov dword [tok_hdr_end],-1
+    mov dword [tok_inst_start],-1
+    mov dword [tok_inst_end],-1
+    mov dword [tok_harmony_end],-1
+    mov byte [tok_add_bos],0
+    mov byte [spm_add_space_prefix],0
+    mov byte [spm_use_prefix],0
+    ; Read generic GGUF BOS/EOS/add_bos defaults (overridden below for Qwen/Muse)
+    lea rdi,[tok_bos_id_key]
+    xor esi,esi
+    call tok_opt_u32_id
+    mov [tok_bos],eax
+    lea rdi,[tok_eos_id_key]
+    xor esi,esi
+    call tok_opt_u32_id
+    mov [tok_eos],eax
+    mov [tok_end],eax
+    lea rdi,[tok_add_bos_key]
+    xor esi,esi
+    call tok_opt_bool
+    mov [tok_add_bos],al
+    ; Check tokenizer.ggml.pre (inkling2 / o200k_harmony / gpt-4o 3-digit grouping)
     lea rdi,[pre_tok_key]
     call gg_meta
     test rax,rax
     jz .no_pre
     cmp dword [rax],8
     jne .no_pre
-    cmp qword [rax+4],8
+    lea rsi,[rax+4]
+    lea rdi,[pre_inkling2]
+    call tok_ggstr_eq
+    je .set_o200k
+    lea rdi,[pre_o200k_harmony]
+    call tok_ggstr_eq
+    je .set_o200k
+    lea rdi,[pre_gpt4o]
+    call tok_ggstr_eq
     jne .no_pre
-    mov rcx,[pre_inkling2]
-    cmp [rax+12],rcx
-    jne .no_pre
+.set_o200k:
     mov byte [is_inkling2],1
 .no_pre:
-    cmp byte [is_inkling2],0
-    jne .muse_specials
+    ; Distinguish Muse-Glimmer (<|eot|>) from GPT-OSS Harmony (<|start|> + <|end|>)
+    lea rsi,[muse_eot_s]
+    mov edx,7
+    call vslot
+    test edx,edx
+    jnz .muse_specials
     lea rsi,[im_start]
     mov edx,12
     call vslot
     test edx,edx
     jnz .qwen_specials
-    lea rsi,[muse_start_s]
-    mov edx,9
-    call vslot
-    test edx,edx
-    jnz .muse_specials
+    ; Generic BPE specials (Llama 3 / Mistral Tekken / Phi-4 / OLMo2 / Granite / Cohere / GLM-4 / GPT-OSS Harmony)
+    PROBE_OPT llama3_sh_s,19,tok_hdr_start
+    PROBE_OPT llama3_eh_s,17,tok_hdr_end
+    PROBE_OPT llama3_eot_s,10,tok_end
+    PROBE_OPT mistral_inst_s,6,tok_inst_start
+    PROBE_OPT mistral_einst_s,7,tok_inst_end
+    PROBE_OPT gemma_sot_s,15,tok_sot
+    PROBE_OPT gemma_eot_s,13,tok_eot_gemma
+    PROBE_OPT muse_start_s,9,tok_start
+    PROBE_OPT muse_msg_s,11,tok_message
+    PROBE_OPT harmony_end_s,7,tok_harmony_end
+    PROBE_OPT think,7,tok_think
+    PROBE_OPT think_end,8,tok_think_end
+    ret
 .qwen_specials:
     SPECIAL_ID im_start,12,tok_start
     SPECIAL_ID im_end,10,tok_end
-    SPECIAL_ID think,7,tok_think
-    SPECIAL_ID think_end,8,tok_think_end
+    PROBE_OPT think,7,tok_think
+    PROBE_OPT think_end,8,tok_think_end
     ret
 .muse_specials:
     SPECIAL_ID muse_bos_s,17,tok_bos
@@ -345,6 +479,8 @@ utf8:
     ret
 ; Encode RSI, RDX bytes to RDI (caller reserves one ID per byte).
 encode_text:
+    cmp byte [is_spm],0
+    jne spm_encode_text
     mov [text_base],rsi
     mov [out_end],rdi
     cmp rdx,TEXT_CAP
@@ -555,8 +691,11 @@ encode_text:
 .done:
     mov rdi,[out_end]
     ret
-; Decode one token to stdout. Vocabulary symbols use the GPT byte mapping.
+; Decode one token to stdout. Vocabulary symbols use the GPT byte mapping
+; (or U+2581 / <0xXX> decoding for SentencePiece models).
 decode_token_piece:
+    cmp byte [is_spm],0
+    jne spm_decode_token_piece
     mov rax,[vstrings+rdi*8]
     lea rsi,[rax+8]
     mov rdx,[rax]
@@ -590,28 +729,37 @@ raw_end: resq 1
 raw_out: resq 1
 raw_id: resd 1
 section .text
-; Tokenize an explicitly formatted raw ChatML string. Chat user messages use
-; encode_text directly, so literal role markers there stay ordinary text.
+; Tokenize an explicitly formatted raw string (ChatML, Gemma, Llama3, Mistral).
+; Chat user messages use encode_text directly, so literal markers stay text.
 encode_raw:
     mov [raw_cursor],rsi
     mov [raw_start],rsi
     add rdx,rsi
     mov [raw_end],rdx
     mov [raw_out],rdi
+    mov al,[spm_add_space_prefix]
+    mov [spm_raw_prefix],al
 .scan:
     mov rsi,[raw_cursor]
     cmp rsi,[raw_end]
     jae .tail
     inc qword [raw_cursor]
-    cmp byte [rsi],'<'
+    movzx eax,byte [rsi]
+    cmp al,'<'
+    je .scan_angle
+    cmp al,'['
     jne .scan
+    mov al,']'
+    jmp .scan_close
+.scan_angle:
+    mov al,'>'
+.scan_close:
     mov rdi,rsi
     mov rcx,[raw_end]
     sub rcx,rsi
-    mov eax,256
-    cmp rcx,rax
-    cmova rcx,rax
-    mov al,'>'
+    mov edx,256
+    cmp rcx,rdx
+    cmova rcx,rdx
     repne scasb
     jne .scan
     mov rdx,rdi
@@ -624,11 +772,19 @@ encode_raw:
     test edx,edx
     jz .scan
     dec edx
+    cmp dword [tok_think],0
+    je .not_think_tok
     cmp edx,[tok_think]
     je .marker
+.not_think_tok:
+    cmp dword [tok_think_end],0
+    je .not_think_end_tok
     cmp edx,[tok_think_end]
     je .marker
+.not_think_end_tok:
     mov rcx,[token_types]
+    test rcx,rcx
+    jz .scan
     mov ecx,[rcx+rdx*4]
     sub ecx,3
     cmp ecx,1
@@ -639,11 +795,24 @@ encode_raw:
     mov rdx,rsi
     mov rsi,[raw_start]
     sub rdx,rsi
+    test rdx,rdx
+    jz .emit_marker
+    mov al,[spm_raw_prefix]
+    mov [spm_use_prefix],al
+    mov byte [spm_raw_prefix],0
     mov rdi,[raw_out]
     call encode_text
+    mov [raw_out],rdi
+.emit_marker:
+    mov rdi,[raw_out]
     mov eax,[raw_id]
     stosd
     mov [raw_out],rdi
+    ; After any non-BOS special token (e.g. [INST]), do not prepend an extra ▁
+    cmp eax,[tok_bos]
+    je .after_marker
+    mov byte [spm_raw_prefix],0
+.after_marker:
     mov rax,[raw_cursor]
     mov [raw_start],rax
     jmp .scan
@@ -651,5 +820,12 @@ encode_raw:
     mov rsi,[raw_start]
     mov rdx,[raw_end]
     sub rdx,rsi
+    mov al,[spm_raw_prefix]
+    mov [spm_use_prefix],al
     mov rdi,[raw_out]
-    jmp encode_text
+    call encode_text
+    mov al,[spm_add_space_prefix]
+    mov [spm_use_prefix],al
+    ret
+
+%include "host_spm.inc"

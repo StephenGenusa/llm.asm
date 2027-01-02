@@ -2026,30 +2026,33 @@ KERNEL k_gemv_f32_4w
 .f32_4w_w0:
     S_IMAD_WIDE_U32_R   R6, R1, R4, R6, CTRL_ALU(6)
 .f32_4w_ptr:
-    ; Each thread steps by 128*4 = 512 floats (128 threads x 4 floats via LDG.E.128)
+    ; Each thread steps by 128*4 = 512 floats (128 threads x 4 floats via LDG.E.128).
+    ; Use a uniform trip count R15 = ceil(K / 512) with predicated loads/FMAs so
+    ; warps never diverge before S_SHFL_BFLY when K % 512 != 0 (e.g. K = 2880).
     S_IMAD_R            R10, R36, R3, RZ, CTRL_WAIT(4, 6)
     S_IMAD_WIDE_U32_I   R8, R10, 4, R8, CTRL_ALU(6)
     S_SHL_I             R11, R38, 5, CTRL_ALU(6)        ; warp * 32
     S_IADD3_R           R11, R11, R0, RZ, CTRL_ALU(6)   ; tid (0..127)
     S_SHL_I             R11, R11, 2, CTRL_ALU(6)        ; elem = tid * 4
 
-    S_ISETP_U32_R       CMP_GE, P0, R11, R3, CTRL_YLD(13)
-    S_BRA               .f32_4w_reduce, PRED_P0, CTRL_ALU(5)
-
+    S_IADD3_I           R15, R3, 511, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I       R15, R15, 9, CTRL_ALU(6)        ; uniform iters = ceil(K / 512)
     S_IMAD_WIDE_U32_I   R6, R11, 4, R6, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R8, R11, 4, R8, CTRL_ALU(6)
 
 .f32_4w_lp:
-    S_LDG_E_128         R16, R6, 0, CTRL_WR_RD_WAIT(1, 0, 0, 1)
-    S_LDG_E_128         R20, R8, 0, CTRL_WR_RD_WAIT(2, 0, 0, 2)
+    S_ISETP_U32_R       CMP_LT, P0, R11, R3, CTRL_YLD(13)
+    S_LDG_E_128         R16, R6, 0, CTRL_WR_RD_WAIT(1, 0, 0, 1), PRED_P0
+    S_LDG_E_128         R20, R8, 0, CTRL_WR_RD_WAIT(2, 0, 0, 2), PRED_P0
     S_IMAD_WIDE_U32_I   R6, R28, 2048, R6, CTRL_WAIT(1, 1)
     S_IMAD_WIDE_U32_I   R8, R28, 2048, R8, CTRL_ALU(1)
-    S_IADD3_I           R11, R11, 512, RZ, CTRL_ALU(PAD120(4, 1))
-    S_ISETP_U32_R       CMP_LT, P1, R11, R3, CTRL_ALU(4)
-    S_FFMA_R            R29, R16, R20, R29, CTRL_WAIT(6, 1)
-    S_FFMA_R            R30, R17, R21, R30, CTRL_ALU(3)
-    S_FFMA_R            R29, R18, R22, R29, CTRL_ALU(1)
-    S_FFMA_R            R30, R19, R23, R30, CTRL_ALU(4)
+    S_IADD3_I           R11, R11, 512, RZ, CTRL_ALU(1)
+    S_IADD3_I           R15, R15, -1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R15, 0, CTRL_ALU(4)
+    S_FFMA_R            R29, R16, R20, R29, CTRL_WAIT(6, 1), PRED_P0
+    S_FFMA_R            R30, R17, R21, R30, CTRL_ALU(3), PRED_P0
+    S_FFMA_R            R29, R18, R22, R29, CTRL_ALU(1), PRED_P0
+    S_FFMA_R            R30, R19, R23, R30, CTRL_ALU(4), PRED_P0
     S_BRA               .f32_4w_lp, PRED_P1, CTRL_ALU(5)
 
     S_FADD_R            R29, R29, R30, CTRL_ALU(6)
@@ -2220,16 +2223,22 @@ KERNEL %1
     S_BRA               .rms256_reduce, PRED_PT, CTRL_ALU(5)
 
 .rms256_gen_ss:
-    S_ISETP_U32_R       CMP_GE, P0, R15, R10, CTRL_YLD(13)
-    S_BRA               .rms256_reduce, PRED_P0, CTRL_ALU(5)
+    ; Uniform trip count R14 = ceil(dim / 1024) with predicated loads/FMAs so
+    ; warps never diverge before S_SHFL_BFLY when dim % 1024 != 0 (e.g. dim = 2880).
+    S_IADD3_I           R14, R10, 1023, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I       R14, R14, 10, CTRL_ALU(6)
+.rms256_gen_ss_lp:
+    S_ISETP_U32_R       CMP_LT, P0, R15, R10, CTRL_YLD(13)
     S_IMAD_WIDE_U32_I   R32, R15, 4, R4, CTRL_ALU(6)
-    S_LDG_E_128         R16, R32, 0, CTRL_WR(1, 2)
+    S_LDG_E_128         R16, R32, 0, CTRL_WR(1, 2), PRED_P0
     S_IADD3_I           R15, R15, 1024, RZ, CTRL_ALU(1)
-    S_FFMA_R            R13, R16, R16, R13, CTRL_WAIT(2, 4)
-    S_FFMA_R            R13, R17, R17, R13, CTRL_ALU(4)
-    S_FFMA_R            R13, R18, R18, R13, CTRL_ALU(4)
-    S_FFMA_R            R13, R19, R19, R13, CTRL_ALU(4)
-    S_BRA               .rms256_gen_ss, PRED_PT, CTRL_ALU(5)
+    S_IADD3_I           R14, R14, -1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R14, 0, CTRL_ALU(4)
+    S_FFMA_R            R13, R16, R16, R13, CTRL_WAIT(2, 4), PRED_P0
+    S_FFMA_R            R13, R17, R17, R13, CTRL_ALU(4), PRED_P0
+    S_FFMA_R            R13, R18, R18, R13, CTRL_ALU(4), PRED_P0
+    S_FFMA_R            R13, R19, R19, R13, CTRL_ALU(4), PRED_P0
+    S_BRA               .rms256_gen_ss_lp, PRED_P1, CTRL_ALU(5)
 
 .rms256_reduce:
     %assign _d 16

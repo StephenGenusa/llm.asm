@@ -6,6 +6,7 @@ muse_sys_role: db 'system'
 muse_usr_role: db 'user'
 muse_ast_role: db 'assistant'
 muse_to_user: db ' to=user'
+gemma_model_role: db 'model',10
 lf: db 10
 double_lf: db 10,10
 prompt_default: db 'Name the capital of France.',0
@@ -160,11 +161,175 @@ build_turn:
     jne .content
     cmp byte [is_muse],0
     jne .muse_hdr
+    cmp byte [gen_arch],0
+    jne .gen_hdr
     cmp qword [position],0
     je .first
     PUSH_ID tok_end
     LITERAL lf,1
     jmp .user_hdr
+.gen_hdr:
+    ; Dispatch generic architecture chat template by probed special tokens
+    cmp dword [tok_hdr_start],-1
+    jne .gen_llama3_hdr
+    cmp dword [tok_sot],-1
+    jne .gen_gemma_hdr
+    cmp dword [tok_inst_start],-1
+    jne .gen_mistral_hdr
+    cmp dword [tok_harmony_end],-1
+    jne .gen_harmony_hdr
+    cmp dword [tok_start],0
+    jne .gen_chatml_hdr
+    ; Plain/base model fallback (e.g. Llama 2 SPM): optional BOS on first turn
+    cmp qword [position],0
+    jne .gen_plain_go
+    cmp byte [tok_add_bos],0
+    je .gen_plain_go
+    PUSH_ID tok_bos
+.gen_plain_go:
+    mov [out_end],rdi
+    jmp .content
+.gen_chatml_hdr:
+    cmp qword [position],0
+    je .first
+    PUSH_ID tok_end
+    LITERAL lf,1
+    jmp .user_hdr
+.gen_llama3_hdr:
+    cmp qword [position],0
+    je .gen_l3_first
+    PUSH_ID tok_end
+    jmp .gen_l3_usr
+.gen_l3_first:
+    cmp dword [tok_bos],0
+    je .gen_l3_nosys_bos
+    PUSH_ID tok_bos
+.gen_l3_nosys_bos:
+    mov rax,[system_text]
+    test rax,rax
+    jz .gen_l3_usr
+    cmp byte [rax],0
+    je .gen_l3_usr
+    push rdi
+    mov rdi,rax
+    call str_len
+    pop rdi
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov [sys_len_cur],rax
+    PUSH_ID tok_hdr_start
+    LITERAL muse_sys_role,6
+    PUSH_ID tok_hdr_end
+    LITERAL double_lf,2
+    mov rsi,[system_text]
+    mov rdx,[sys_len_cur]
+    call encode_text
+    PUSH_ID tok_end
+.gen_l3_usr:
+    PUSH_ID tok_hdr_start
+    LITERAL muse_usr_role,4
+    PUSH_ID tok_hdr_end
+    LITERAL double_lf,2
+    mov [out_end],rdi
+    jmp .content
+.gen_gemma_hdr:
+    cmp qword [position],0
+    je .gen_gm_first
+    PUSH_ID tok_eot_gemma
+    LITERAL lf,1
+    jmp .gen_gm_usr
+.gen_gm_first:
+    cmp dword [tok_bos],0
+    je .gen_gm_usr
+    PUSH_ID tok_bos
+.gen_gm_usr:
+    PUSH_ID tok_sot
+    LITERAL user_role,5
+    cmp qword [position],0
+    jne .gen_gm_done
+    mov rax,[system_text]
+    test rax,rax
+    jz .gen_gm_done
+    cmp byte [rax],0
+    je .gen_gm_done
+    push rdi
+    mov rdi,rax
+    call str_len
+    pop rdi
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov [sys_len_cur],rax
+    mov rsi,[system_text]
+    mov rdx,[sys_len_cur]
+    call encode_text
+    LITERAL double_lf,2
+.gen_gm_done:
+    mov [out_end],rdi
+    jmp .content
+.gen_mistral_hdr:
+    cmp qword [position],0
+    je .gen_mi_first
+    PUSH_ID tok_eos
+    jmp .gen_mi_usr
+.gen_mi_first:
+    cmp dword [tok_bos],0
+    je .gen_mi_usr
+    PUSH_ID tok_bos
+.gen_mi_usr:
+    PUSH_ID tok_inst_start
+    cmp qword [position],0
+    jne .gen_mi_done
+    mov rax,[system_text]
+    test rax,rax
+    jz .gen_mi_done
+    cmp byte [rax],0
+    je .gen_mi_done
+    push rdi
+    mov rdi,rax
+    call str_len
+    pop rdi
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov [sys_len_cur],rax
+    mov rsi,[system_text]
+    mov rdx,[sys_len_cur]
+    call encode_text
+    LITERAL double_lf,2
+.gen_mi_done:
+    mov [out_end],rdi
+    jmp .content
+.gen_harmony_hdr:
+    ; OpenAI Harmony format (gpt-oss): <|start|>user<|message|>{prompt}<|end|><|start|>assistant
+    cmp qword [position],0
+    je .gen_hm_first
+    PUSH_ID tok_harmony_end
+    jmp .gen_hm_usr
+.gen_hm_first:
+    mov rax,[system_text]
+    test rax,rax
+    jz .gen_hm_usr
+    cmp byte [rax],0
+    je .gen_hm_usr
+    push rdi
+    mov rdi,rax
+    call str_len
+    pop rdi
+    cmp rax,TEXT_CAP-64
+    ja bad_vocab
+    mov [sys_len_cur],rax
+    PUSH_ID tok_start
+    LITERAL muse_sys_role,6
+    PUSH_ID tok_message
+    mov rsi,[system_text]
+    mov rdx,[sys_len_cur]
+    call encode_text
+    PUSH_ID tok_harmony_end
+.gen_hm_usr:
+    PUSH_ID tok_start
+    LITERAL muse_usr_role,4
+    PUSH_ID tok_message
+    mov [out_end],rdi
+    jmp .content
 .muse_hdr:
     cmp qword [position],0
     je .muse_first
@@ -253,6 +418,8 @@ build_turn:
     jne .done
     cmp byte [is_muse],0
     jne .muse_close
+    cmp byte [gen_arch],0
+    jne .gen_close
     PUSH_ID tok_end
     LITERAL lf,1
     PUSH_ID tok_start
@@ -263,6 +430,54 @@ build_turn:
     LITERAL double_lf,2
     PUSH_ID tok_think_end
     LITERAL double_lf,2
+    jmp .done
+.gen_close:
+    cmp dword [tok_hdr_start],-1
+    jne .gen_l3_close
+    cmp dword [tok_sot],-1
+    jne .gen_gm_close
+    cmp dword [tok_inst_start],-1
+    jne .gen_mi_close
+    cmp dword [tok_harmony_end],-1
+    jne .gen_hm_close
+    cmp dword [tok_start],0
+    je .done
+    ; ChatML generic (only push <think> if both tokens exist in vocab)
+    PUSH_ID tok_end
+    LITERAL lf,1
+    PUSH_ID tok_start
+    LITERAL assistant_role,10
+    cmp dword [tok_think],0
+    je .done
+    cmp dword [tok_think_end],0
+    je .done
+    PUSH_ID tok_think
+    cmp byte [no_think],0
+    je .think
+    LITERAL double_lf,2
+    PUSH_ID tok_think_end
+    LITERAL double_lf,2
+    jmp .done
+.gen_l3_close:
+    PUSH_ID tok_end
+    PUSH_ID tok_hdr_start
+    LITERAL muse_ast_role,9
+    PUSH_ID tok_hdr_end
+    LITERAL double_lf,2
+    jmp .done
+.gen_gm_close:
+    PUSH_ID tok_eot_gemma
+    LITERAL lf,1
+    PUSH_ID tok_sot
+    LITERAL gemma_model_role,6
+    jmp .done
+.gen_mi_close:
+    PUSH_ID tok_inst_end
+    jmp .done
+.gen_hm_close:
+    PUSH_ID tok_harmony_end
+    PUSH_ID tok_start
+    LITERAL muse_ast_role,9
     jmp .done
 .think:
     LITERAL lf,1
@@ -373,7 +588,14 @@ run_turn:
     cmp eax,[tok_end]
     je .end
     cmp byte [is_muse],0
+    jne .chk_eos_stop
+    cmp byte [gen_arch],0
     je .not_muse_eos
+    cmp dword [tok_eot_gemma],-1
+    je .chk_eos_stop
+    cmp eax,[tok_eot_gemma]
+    je .end
+.chk_eos_stop:
     cmp eax,[tok_eos]
     je .end
 .not_muse_eos:

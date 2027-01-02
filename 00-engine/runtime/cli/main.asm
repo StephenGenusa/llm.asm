@@ -74,6 +74,18 @@ name_llama: db 'llama',0
 name_qwen35: db 'qwen35',0
 name_moe: db 'qwen35moe',0
 name_muse: db 'muse-glimmer',0
+name_mistral3: db 'mistral3',0
+name_smollm3: db 'smollm3',0
+name_olmo2: db 'olmo2',0
+name_granite: db 'granite',0
+name_granitemoe: db 'granitemoe',0
+name_cohere2: db 'cohere2',0
+name_phi3: db 'phi3',0
+name_gemma2: db 'gemma2',0
+name_gemma3: db 'gemma3',0
+name_glm4: db 'glm4',0
+name_glm4moe: db 'glm4moe',0
+name_gptoss: db 'gpt-oss',0
 no_backend: db 'llm-asm: backend unavailable; specify --backend PATH or its LLM_ASM environment variable',10,0
 bad_arch: db 'llm-asm: no built-in backend for this GGUF architecture or byte order',10,0
 bad_file: db 'llm-asm: cannot open or map model read-only',10,0
@@ -93,6 +105,8 @@ multi_arch: resb 1
 known_arch: resb 1
 is_llama: resb 1
 is_muse: resb 1
+is_gen_attn: resb 1
+swa_mode: resb 1                    ; 0=none, 1=muse(3:1,2048), 2=cohere2(3:1,4096), 3=1:1(4096), 4=5:1(1024)
 custom_backend: resb 1
 serve_engine: resq 1
 serve_engine_path: resb 4352
@@ -320,6 +334,18 @@ choose_arch:
     ARCH_IS name_qwen35,.hybrid
     ARCH_IS name_moe,.hybrid
     ARCH_IS name_muse,.muse
+    ARCH_IS name_mistral3,.gen_attn
+    ARCH_IS name_smollm3,.gen_llama
+    ARCH_IS name_olmo2,.gen_attn
+    ARCH_IS name_granite,.gen_attn
+    ARCH_IS name_granitemoe,.gen_attn
+    ARCH_IS name_cohere2,.cohere2
+    ARCH_IS name_phi3,.gen_attn
+    ARCH_IS name_gemma2,.swa_1to1
+    ARCH_IS name_gemma3,.swa_5to1
+    ARCH_IS name_glm4,.gen_attn
+    ARCH_IS name_glm4moe,.gen_attn
+    ARCH_IS name_gptoss,.swa_1to1
     ARCH_IS name_qwen3moe,.qwen3moe
     ARCH_IS name_llama,.llama
     ARCH_IS name_qwen3,.qwen3
@@ -336,8 +362,30 @@ choose_arch:
 .qwen3:
     mov qword [server_template],name_qwen3
     jmp .known
+.gen_llama:
+    mov qword [server_template],tmpl_llama
+    mov byte [is_llama],1
+    mov byte [is_gen_attn],1
+    jmp .hybrid
+.cohere2:
+    mov byte [swa_mode],2
+    mov byte [is_gen_attn],1
+    jmp .hybrid
+.swa_1to1:
+    mov byte [swa_mode],3
+    mov byte [is_gen_attn],1
+    jmp .hybrid
+.swa_5to1:
+    mov byte [swa_mode],4
+    mov byte [is_gen_attn],1
+    jmp .hybrid
+.gen_attn:
+    mov byte [is_gen_attn],1
+    jmp .hybrid
 .muse:
     mov byte [is_muse],1
+    mov byte [is_gen_attn],1
+    mov byte [swa_mode],1
 .hybrid:
     mov byte [hybrid],1
 .known:

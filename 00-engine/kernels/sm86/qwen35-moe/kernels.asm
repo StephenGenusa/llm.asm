@@ -357,6 +357,59 @@ KERNEL %1
             %assign g g+1
         %endrep
         ARG32 R12,4
+    %elif %2 = 6
+        ; block_q5_0 (22 B / 32 elems): u16 d at +0, u32 qh at +2 (2x u16 for 2B align), u8 qs[16] at +6
+        LOAD R24,R4,0,S_LDG_E_U16
+        HALF R24,R24
+        LOAD R26,R4,2,S_LDG_E_U16
+        LOAD R27,R4,4,S_LDG_E_U16
+        S_SHL_I R27,R27,16,ALU
+        S_LOP3_R R26,R26,R27,LOP3_OR,ALU
+        S_LOP3_I R27,R0,15,LOP3_AND,ALU
+        ADDR R22,R4,R27,1
+        LOAD R25,R22,6,S_LDG_E_U8
+        S_ISETP_U32_I CMP_GE,P1,R0,16,CTRL_YLD(13)
+        S_SHF_R_U32_I R25,R25,4,ALU,PRED_P1
+        S_LOP3_I R25,R25,15,LOP3_AND,ALU
+        S_SHF_R_U32_R R26,R26,R0,ALU
+        S_LOP3_I R26,R26,1,LOP3_AND,ALU
+        S_SHL_I R26,R26,4,ALU
+        S_LOP3_R R25,R25,R26,LOP3_OR,ALU
+        S_IADD3_I R25,R25,-16,RZ,ALU
+        TOFLOAT R25,R25
+        S_FMUL_R R25,R25,R24,ALU
+        %define GROUPS 1
+        %define PACK_SIZE 22
+    %elif %2 = 39
+        ; block_mxfp4 (17 B / 32 elems): u8 e at +0 (E8M0), u8 qs[16] at +1 (FP4 E2M1 split-half)
+        LOAD R24,R4,0,S_LDG_E_U8
+        S_ISETP_U32_I CMP_LT,P1,R24,2,CTRL_YLD(13)
+        S_ISETP_U32_I CMP_EQ,P2,R24,0,CTRL_YLD(13)
+        S_IADD3_I R26,R24,-1,RZ,ALU
+        S_SHL_I R26,R26,23,ALU
+        S_MOV_I R27,0x00200000,ALU
+        S_MOV_I R28,0x00400000,ALU
+        S_SEL_R R27,R27,R28,P2,ALU
+        S_SEL_R R24,R27,R26,P1,ALU
+        S_LOP3_I R27,R0,15,LOP3_AND,ALU
+        ADDR R22,R4,R27,1
+        LOAD R25,R22,1,S_LDG_E_U8
+        S_ISETP_U32_I CMP_GE,P1,R0,16,CTRL_YLD(13)
+        S_SHF_R_U32_I R25,R25,4,ALU,PRED_P1
+        S_LOP3_I R26,R25,8,LOP3_AND,ALU
+        S_SHL_I R26,R26,28,ALU
+        S_LOP3_I R25,R25,7,LOP3_AND,ALU
+        S_ISETP_U32_I CMP_LT,P1,R25,2,CTRL_YLD(13)
+        S_ISETP_U32_I CMP_EQ,P2,R25,0,CTRL_YLD(13)
+        S_SHL_I R27,R25,22,ALU
+        S_IADD3_I R27,R27,0x3f800000,RZ,ALU
+        S_MOV_I R28,0x3f800000,ALU
+        S_SEL_R R28,RZ,R28,P2,ALU
+        S_SEL_R R25,R28,R27,P1,ALU
+        S_LOP3_R R25,R25,R26,LOP3_OR,ALU
+        S_FMUL_R R25,R25,R24,ALU
+        %define GROUPS 1
+        %define PACK_SIZE 17
     %elif %2 = 8
         LOAD R24,R4,0,S_LDG_E_U16
         HALF R24,R24
@@ -634,12 +687,14 @@ KERNEL %1
 %macro TYPES 2-3 0
     MATVEC %1 %+ _f32,0,%2,%3
     MATVEC %1 %+ _f16,1,%2,%3
+    MATVEC %1 %+ _q5_0,6,%2,%3
     MATVEC %1 %+ _q8,8,%2,%3
     MATVEC %1 %+ _q4k,12,%2,%3
     MATVEC %1 %+ _q5k,13,%2,%3
     MATVEC %1 %+ _q6k,14,%2,%3
     MATVEC %1 %+ _iq4xs,23,%2,%3
     MATVEC %1 %+ _bf16,30,%2,%3
+    MATVEC %1 %+ _mxfp4,39,%2,%3
 %endmacro
 TYPES k_gemv,0
 TYPES k_embed,1
@@ -1498,6 +1553,7 @@ KERNEL k_gemm_q4k_hmma_sm86
 %endif
 %include "kernels_mtp_pair.asm"
 %include "kernels_muse.asm"
+%include "kernels_generic.asm"
 %ifdef PROFILE_QMD
 KERNEL k_profile_marker
     FINISH
